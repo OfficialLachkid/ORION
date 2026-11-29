@@ -29,6 +29,17 @@ import {
   fetchYoutubePublicationMetrics,
   fetchYoutubeVideoStatisticsMap,
 } from '../../src/analytics/youtube-adapter.mjs';
+import {
+  FACEBOOK_REELS_PLATFORM,
+  INSTAGRAM_REELS_PLATFORM,
+  TIKTOK_VIDEO_PLATFORM,
+  buildSocialAccountDigests,
+  buildSocialOverviewEmbed,
+  buildTikTokCadenceDigest,
+  buildTikTokCadenceEmbed,
+  fetchSocialPlatformData,
+  listSocialDigestAccounts,
+} from '../../src/analytics/social-digest.mjs';
 import { sendDiscordChannelMessage } from '../../../../scripts/lib/discord-post.mjs';
 import {
   getBooleanOption,
@@ -720,6 +731,108 @@ async function fetchVideoRowsById(store, publications = []) {
   );
 }
 
+async function buildSocialDigestBundles({
+  store,
+  profiles,
+  asOf,
+  windowDays,
+  digestMode,
+}) {
+  if (normalizeDigestMode(digestMode) !== 'weekly') {
+    return [];
+  }
+
+  const bundles = [];
+  const fullPlatforms = [INSTAGRAM_REELS_PLATFORM, FACEBOOK_REELS_PLATFORM];
+  for (const platform of fullPlatforms) {
+    const accounts = listSocialDigestAccounts(profiles, platform);
+    if (accounts.length === 0) continue;
+    try {
+      const { publications, latestSnapshotsByPublicationId } = await fetchSocialPlatformData({
+        store,
+        platform,
+        accounts,
+        asOf,
+        windowDays,
+      });
+      const accountDigests = buildSocialAccountDigests({
+        accounts,
+        publications,
+        latestSnapshotsByPublicationId,
+        platform,
+        asOf,
+        windowDays,
+      });
+      bundles.push({ kind: 'full', platform, accountDigests });
+    } catch (error) {
+      printWarn(`Failed to build ${platform} digest: ${error?.message || error}`);
+    }
+  }
+
+  const tiktokAccounts = listSocialDigestAccounts(profiles, TIKTOK_VIDEO_PLATFORM);
+  if (tiktokAccounts.length > 0) {
+    try {
+      const { publications } = await fetchSocialPlatformData({
+        store,
+        platform: TIKTOK_VIDEO_PLATFORM,
+        accounts: tiktokAccounts,
+        asOf,
+        windowDays,
+        withSnapshots: false,
+      });
+      const cadenceDigest = buildTikTokCadenceDigest({
+        accounts: tiktokAccounts,
+        publications,
+        asOf,
+        windowDays,
+      });
+      bundles.push({ kind: 'cadence', platform: TIKTOK_VIDEO_PLATFORM, cadenceDigest });
+    } catch (error) {
+      printWarn(`Failed to build tiktok cadence digest: ${error?.message || error}`);
+    }
+  }
+
+  return bundles;
+}
+
+async function postSocialDigests({
+  runtimeConfig,
+  postedChannelId,
+  socialDigestBundles,
+  asOf,
+  windowDays,
+  sendDiscordMessage,
+  fetchImpl,
+}) {
+  if (!Array.isArray(socialDigestBundles) || socialDigestBundles.length === 0) {
+    return;
+  }
+  for (const bundle of socialDigestBundles) {
+    if (!bundle || typeof bundle !== 'object') continue;
+    if (bundle.kind === 'cadence') {
+      if (!bundle.cadenceDigest || bundle.cadenceDigest.account_count === 0) continue;
+      await sendDiscordMessage(
+        runtimeConfig,
+        postedChannelId,
+        buildTikTokCadenceEmbed(bundle.cadenceDigest),
+        { fetch: fetchImpl },
+      );
+      continue;
+    }
+    if (!Array.isArray(bundle.accountDigests) || bundle.accountDigests.length === 0) continue;
+    await sendDiscordMessage(
+      runtimeConfig,
+      postedChannelId,
+      buildSocialOverviewEmbed(bundle.accountDigests, {
+        platform: bundle.platform,
+        asOf,
+        windowDays,
+      }),
+      { fetch: fetchImpl },
+    );
+  }
+}
+
 async function postWeeklyDigest({
   runtimeConfig,
   analyticsChannelId,
@@ -734,6 +847,7 @@ async function postWeeklyDigest({
   postTarget = DEFAULT_POST_TARGET,
   collectionWarnings = [],
   markWeeklyComplete = true,
+  socialDigestBundles = [],
 }) {
   const overview = buildVideoAnalyticsOverviewDigest({
     channelDigests,
@@ -764,6 +878,16 @@ async function postWeeklyDigest({
     buildOverviewEmbed(overview, channelDigests, { digestMode, collectionWarnings }),
     { fetch: fetchImpl },
   );
+
+  await postSocialDigests({
+    runtimeConfig,
+    postedChannelId,
+    socialDigestBundles,
+    asOf,
+    windowDays,
+    sendDiscordMessage,
+    fetchImpl,
+  });
 
   if (!postChannelThreads) {
     if (normalizeDigestMode(digestMode) === 'weekly' && markWeeklyComplete) {
@@ -1140,6 +1264,13 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
       }),
       channel_url: resolvePublicationChannelUrl(channelProfile),
     }));
+    const socialDigestBundles = await buildSocialDigestBundles({
+      store,
+      profiles,
+      asOf,
+      windowDays,
+      digestMode,
+    });
     const postResult = await postWeeklyDigest({
       runtimeConfig,
       analyticsChannelId,
@@ -1154,6 +1285,7 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
       postTarget,
       collectionWarnings,
       markWeeklyComplete: digestComplete,
+      socialDigestBundles,
     });
     postedChannelId = postResult?.postedChannelId || '';
     await saveState(statePath, state);
