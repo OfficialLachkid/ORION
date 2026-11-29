@@ -10,10 +10,20 @@
 //
 //   2. Pre-send checks — each candidate runs through
 //      outreach-presend-checks.mjs (suppression, body shape,
-//      drafter-leakage patterns, per-domain daily cap). Rejected
-//      drafts stay in the store with their cards; a stdout log line
-//      documents the reason so the operator can see it in the
-//      LaunchAgent log.
+//      drafter-leakage patterns, per-domain daily cap).
+//
+//      Rejected drafts with a PERSISTENT reason (invalid address,
+//      suppressed domain, malformed body) get removed from the
+//      pending-approval store and their Discord card deleted —
+//      retrying tomorrow would fail for the same reason and the
+//      durable record lives elsewhere (suppression DB, lead row).
+//      Before 2026-11-29 these stuck in the pool and burned a slot
+//      of the daily pick cap every morning.
+//
+//      Rejected drafts with a TRANSIENT reason (Supabase blip, per-
+//      domain daily cap not yet rolled over) stay in the store with
+//      their cards for the next morning run. A stdout log line in
+//      either case documents the reason for the LaunchAgent log.
 //
 // Follow-ups continue to run through send-approved-followups.mjs
 // unchanged — the follow-up SLA is tight and we don't want to add
@@ -42,6 +52,39 @@ import { createSupabaseApiHeaders } from '../../../services/lib/supabase-api-hea
 export const DEFAULT_OUTREACH_DAILY_SEND_CAP = 50;
 
 const DEFAULT_SLEEP_MS = 800;
+
+// Presend-reason prefixes that will never resolve on a retry of the
+// same task. The underlying draft is either malformed (drafter error)
+// or the domain is already in the suppression DB. Tasks flagged with
+// one of these should be removed from the pending-approval store and
+// their Discord card deleted.
+//
+// Everything NOT in this set is treated as transient (Supabase blip,
+// per-domain daily cap that will roll over at UTC midnight, etc.) and
+// the task stays in the store for a retry.
+// Prefix with a trailing colon = reason carries a payload after it.
+// Bare string = exact match.
+const PERSISTENT_PRESEND_REASON_PREFIXES = Object.freeze([
+  'missing_to_address',
+  'missing_subject',
+  'missing_body',
+  'invalid_to_address:',             // scraped junk address shape
+  'invalid_to_address_asset_tld:',   // scraped asset filename mistaken for an email
+  'body_too_short:',                 // drafter output too short to send
+  'body_too_long:',                  // drafter output too long to send
+  'unresolved_placeholder:',         // drafter left a template placeholder in
+  'drafter_leakage:',                // drafter leaked LLM meta-text into the body
+  'suppressed_domain:',              // domain already in the suppression DB
+]);
+
+export function isPersistentPresendReason(reason) {
+  const normalized = String(reason || '');
+  return PERSISTENT_PRESEND_REASON_PREFIXES.some((prefix) => (
+    prefix.endsWith(':')
+      ? normalized.startsWith(prefix)
+      : normalized === prefix
+  ));
+}
 
 // Resolve the domain for a pending outreach task. Prefers the explicit
 // `lead_domain` field (set by the drafter), falls back to parsing the
@@ -98,7 +141,29 @@ export async function sendOneOutreachDraft(task, deps) {
     nowIso: deps.nowIso,
   });
   if (!presend.ok) {
-    return { ok: false, skipped: true, taskId: task.task_id, to: task.email_request?.to, reason: presend.reason };
+    const outcome = {
+      ok: false,
+      skipped: true,
+      taskId: task.task_id,
+      to: task.email_request?.to,
+      reason: presend.reason,
+    };
+    if (!isPersistentPresendReason(presend.reason)) {
+      return outcome;
+    }
+    deps.removePersistedPendingTask(deps.config, task.task_id);
+    const cleanupResult = await deps.deleteApprovalCard({
+      config: deps.config,
+      taskId: task.task_id,
+      discordApi: deps.discordApi,
+      searchApprovalMessageInThreads: deps.searchApprovalMessageInThreads,
+    }).catch((error) => ({ deleted: false, reason: 'delete_failed', error: error.message || String(error) }));
+    return {
+      ...outcome,
+      cleanedUp: true,
+      cardDeleted: Boolean(cleanupResult?.deleted),
+      cardReason: cleanupResult?.deleted ? null : (cleanupResult?.reason || null),
+    };
   }
   const result = await deps.executeTask(task, deps.config);
   if (result?.outcome !== 'completed') {
@@ -252,7 +317,13 @@ export async function sendApprovedOutreach(options) {
         stdout.write(`[morning-shift:outreach] sent ${marker}${outcome.cardDeleted ? ' (card deleted)' : ''}\n`);
       } else if (outcome.skipped) {
         skipped += 1;
-        stdout.write(`[morning-shift:outreach] SKIPPED ${marker}: ${outcome.reason}\n`);
+        if (outcome.cardDeleted) cardsDeleted += 1;
+        const cleanedLabel = outcome.cleanedUp
+          ? outcome.cardDeleted
+            ? ' (cleaned up: card deleted)'
+            : ` (cleanup card_delete=${outcome.cardReason || 'unknown'})`
+          : '';
+        stdout.write(`[morning-shift:outreach] SKIPPED ${marker}: ${outcome.reason}${cleanedLabel}\n`);
       } else {
         failed += 1;
         failures.push({ taskId: task.task_id, to: task.email_request?.to, error: outcome.error });

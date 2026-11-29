@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_OUTREACH_DAILY_SEND_CAP,
+  isPersistentPresendReason,
   pickApprovedOutreachSends,
   sendApprovedOutreach,
   sendOneOutreachDraft,
@@ -145,23 +146,85 @@ test('pickApprovedOutreachSends lets tasks with no resolvable domain through (le
 
 // ─── sendOneOutreachDraft ───────────────────────────────────────────
 
-test('sendOneOutreachDraft refuses to send when the pre-send check fails', async () => {
+test('sendOneOutreachDraft refuses to send AND cleans up on a persistent pre-send reason (missing_to_address)', async () => {
+  // 2026-11-29: persistent presend reasons (malformed address, asset-TLD
+  // junk, suppressed domain, etc.) used to stick in the pending-approval
+  // store forever and burn a slot of the daily pick cap every morning.
+  // The cleanup path now removes the task + deletes the Discord card so
+  // the pool stays clean.
   const executeCalls = [];
   const removeCalls = [];
+  let cardDeleted = false;
   const outcome = await sendOneOutreachDraft(makeTask({ to: '' }), {
     config: makeConfig(),
     executeTask: (t) => { executeCalls.push(t); return { outcome: 'completed' }; },
-    removePersistedPendingTask: (c, id) => removeCalls.push(id),
-    deleteApprovalCard: async () => ({ deleted: true }),
+    removePersistedPendingTask: (_c, id) => removeCalls.push(id),
+    deleteApprovalCard: async () => { cardDeleted = true; return { deleted: true }; },
     discordApi: async () => null,
     searchApprovalMessageInThreads: async () => null,
     supabaseFetch: async () => [],
   });
   assert.equal(outcome.ok, false);
   assert.equal(outcome.skipped, true);
+  assert.equal(outcome.cleanedUp, true);
+  assert.equal(outcome.cardDeleted, true);
   assert.equal(outcome.reason, 'missing_to_address');
   assert.equal(executeCalls.length, 0, 'executeTask must NOT run when pre-send check fails');
-  assert.equal(removeCalls.length, 0, 'rejected task must stay in the pending-approval store');
+  assert.deepEqual(removeCalls, [outcome.taskId]);
+  assert.ok(cardDeleted);
+});
+
+test('sendOneOutreachDraft keeps a transient pre-send rejection in the store (per_domain_cap_hit)', async () => {
+  // Per-domain cap resets at UTC midnight — try again tomorrow, leave
+  // the card in place so the operator still has the context.
+  const removeCalls = [];
+  let cardDeleted = false;
+  const outcome = await sendOneOutreachDraft(makeTask({
+    to: 'info@capped.nl',
+    lead_domain: 'capped.nl',
+  }), {
+    config: makeConfig(),
+    executeTask: async () => ({ outcome: 'completed' }),
+    removePersistedPendingTask: (_c, id) => removeCalls.push(id),
+    deleteApprovalCard: async () => { cardDeleted = true; return { deleted: true }; },
+    discordApi: async () => null,
+    searchApprovalMessageInThreads: async () => null,
+    // Simulate cap hit: the leads query returns one sibling contacted today.
+    supabaseFetch: async (path) => {
+      if (path.includes('last_contacted_at=gte')) return [{ id: 'lead-1' }];
+      return [];
+    },
+    perDomainDailyCap: 1,
+    nowIso: new Date().toISOString(),
+  });
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.skipped, true);
+  assert.ok(!outcome.cleanedUp, 'transient reason must NOT trigger cleanup');
+  assert.ok(outcome.reason.startsWith('per_domain_cap_hit:'));
+  assert.deepEqual(removeCalls, [], 'transient failure must keep the task for a retry');
+  assert.ok(!cardDeleted, 'card must stay for transient failures');
+});
+
+test('isPersistentPresendReason classifies every outreach-presend-checks reason', () => {
+  // Persistent reasons — tasks should be cleaned up.
+  assert.equal(isPersistentPresendReason('missing_to_address'), true);
+  assert.equal(isPersistentPresendReason('missing_subject'), true);
+  assert.equal(isPersistentPresendReason('missing_body'), true);
+  assert.equal(isPersistentPresendReason('invalid_to_address:flags@2x.webp'), true);
+  assert.equal(isPersistentPresendReason('invalid_to_address_asset_tld:flags@2x.webp'), true);
+  assert.equal(isPersistentPresendReason('body_too_short:42<100'), true);
+  assert.equal(isPersistentPresendReason('body_too_long:5200>5000'), true);
+  assert.equal(isPersistentPresendReason('unresolved_placeholder:[FIRST_NAME]'), true);
+  assert.equal(isPersistentPresendReason('drafter_leakage:as an ai'), true);
+  assert.equal(isPersistentPresendReason('suppressed_domain:foo.nl:bounced'), true);
+
+  // Transient — keep the task for a retry.
+  assert.equal(isPersistentPresendReason('suppression_check_unavailable'), false);
+  assert.equal(isPersistentPresendReason('daily_cap_check_unavailable'), false);
+  assert.equal(isPersistentPresendReason('per_domain_cap_hit:foo.nl:1>=1'), false);
+  assert.equal(isPersistentPresendReason('in_batch_domain_duplicate:foo.nl'), false);
+  assert.equal(isPersistentPresendReason(''), false);
+  assert.equal(isPersistentPresendReason(undefined), false);
 });
 
 test('sendOneOutreachDraft runs the send + deletes the card when every check passes', async () => {
@@ -272,9 +335,14 @@ test('sendApprovedOutreach caps picks at DEFAULT_OUTREACH_DAILY_SEND_CAP and rep
   assert.equal(summary.skipped, 0);
 });
 
-test('sendApprovedOutreach counts a pre-send rejection as skipped (not failed), task stays in store', async () => {
+test('sendApprovedOutreach counts a pre-send rejection as skipped AND cleans up persistent-reason tasks', async () => {
+  // 2026-11-29: persistent-reason skips (invalid address, suppressed
+  // domain, malformed body) used to stick in the pending-approval
+  // store forever — same ~3 tasks re-picked every morning. Now the
+  // skip path cleans them up so the pool stays clean.
   const stdout = silentStdout();
   const removed = [];
+  const cardDeletes = [];
   const summary = await sendApprovedOutreach({
     config: makeConfig(),
     executeTask: async () => ({ outcome: 'completed' }),
@@ -282,12 +350,12 @@ test('sendApprovedOutreach counts a pre-send rejection as skipped (not failed), 
       // Two unique domains so the per-domain picker dedup doesn't
       // collapse them — the behavior under test is pre-send rejection.
       makeTask({ task_id: 'TASK-OK',   to: 'info@ok.nl',   lead_domain: 'ok.nl' }),
-      makeTask({ task_id: 'TASK-SKIP', to: 'info@skip.nl', lead_domain: 'skip.nl', body: 'Hi' }), // body_too_short
+      makeTask({ task_id: 'TASK-SKIP', to: 'info@skip.nl', lead_domain: 'skip.nl', body: 'Hi' }), // body_too_short → persistent
     ],
     removePersistedPendingTask: (_c, id) => removed.push(id),
     searchApprovalMessageInThreads: async () => null,
     discordApi: async () => null,
-    deleteApprovalCard: async () => ({ deleted: true }),
+    deleteApprovalCard: async ({ taskId }) => { cardDeletes.push(taskId); return { deleted: true }; },
     supabaseFetch: async () => [],
     sleep: async () => {},
     stdout,
@@ -295,7 +363,40 @@ test('sendApprovedOutreach counts a pre-send rejection as skipped (not failed), 
   assert.equal(summary.sent, 1);
   assert.equal(summary.skipped, 1);
   assert.equal(summary.failed, 0);
-  assert.deepEqual(removed, ['TASK-OK'], 'skipped task must stay in the store');
+  assert.equal(summary.cardsDeleted, 2, 'both the sent task AND the cleaned-up skip delete their card');
+  assert.deepEqual(removed.sort(), ['TASK-OK', 'TASK-SKIP']);
+  assert.deepEqual(cardDeletes.sort(), ['TASK-OK', 'TASK-SKIP']);
+});
+
+test('sendApprovedOutreach leaves transient-reason skips alone (per_domain_cap_hit)', async () => {
+  // Transient reasons (cap not yet rolled over, Supabase blip) keep
+  // the task in the store so tomorrow's run can retry.
+  const stdout = silentStdout();
+  const removed = [];
+  const cardDeletes = [];
+  const summary = await sendApprovedOutreach({
+    config: makeConfig(),
+    executeTask: async () => ({ outcome: 'completed' }),
+    loadPersistedPendingTasks: () => [
+      makeTask({ task_id: 'TASK-CAPPED', to: 'info@capped.nl', lead_domain: 'capped.nl' }),
+    ],
+    removePersistedPendingTask: (_c, id) => removed.push(id),
+    searchApprovalMessageInThreads: async () => null,
+    discordApi: async () => null,
+    deleteApprovalCard: async ({ taskId }) => { cardDeletes.push(taskId); return { deleted: true }; },
+    supabaseFetch: async (path) => {
+      if (path.includes('last_contacted_at=gte')) return [{ id: 'lead-1' }];
+      return [];
+    },
+    perDomainDailyCap: 1,
+    sleep: async () => {},
+    stdout,
+  });
+  assert.equal(summary.sent, 0);
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.cardsDeleted, 0);
+  assert.deepEqual(removed, [], 'transient skip must keep the task');
+  assert.deepEqual(cardDeletes, [], 'transient skip must keep the card');
 });
 
 test('sendApprovedOutreach collapses same-domain siblings at pick time — only one task per domain reaches the send loop', async () => {
