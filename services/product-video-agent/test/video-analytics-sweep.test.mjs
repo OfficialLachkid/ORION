@@ -509,6 +509,149 @@ test('runVideoAnalyticsSweep posts healthy channels and leaves weekly retry pend
   }
 });
 
+test('runVideoAnalyticsSweep posts Instagram, Facebook, and TikTok digests after the YT overview when social targets are configured', async () => {
+  const socialProfile = normalizePublicationChannelProfile({
+    id: 'video-channel-poke-quizz-youtube',
+    name: 'Poke Quizz',
+    niche: 'pokemon_quiz',
+    content_lane: 'poke-quizz',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    timezone: 'Europe/Amsterdam',
+    workflow: {
+      preview_visibility: 'unlisted',
+      publish_visibility: 'public',
+      require_preview_approval: true,
+      require_publish_approval: true,
+      delete_preview_on_reject: true,
+    },
+    youtube: {
+      channel_id: 'UC-POKE-QUIZZ',
+      default_category_id: '24',
+      oauth_client_secret_path: 'config/youtube/client-secret.json',
+      oauth_refresh_token_env: 'YOUTUBE_POKE_QUIZZ_REFRESH_TOKEN',
+    },
+    metadata: {
+      publisher: {
+        targets: [
+          {
+            platform: 'instagram_reels',
+            account_key: 'poke-quizzz-instagram',
+            enabled: true,
+            instagram: { expected_username: 'pokequizzz' },
+          },
+          {
+            platform: 'facebook_reels',
+            account_key: 'poke-quizz-facebook',
+            enabled: true,
+            facebook: { page_id: 'poke-fb-page', expected_page_name: 'Poke Quizz FB' },
+          },
+          {
+            platform: 'tiktok_video',
+            account_key: 'poke-quizz-tiktok',
+            enabled: true,
+            delivery_provider: 'buffer',
+            buffer: { expected_username: 'pokequizz7' },
+          },
+        ],
+      },
+    },
+  });
+
+  const statePath = resolve(tmpdir(), `orion-video-analytics-state-${Date.now()}-social.json`);
+  const snapshotCachePath = resolve(tmpdir(), `orion-video-analytics-cache-${Date.now()}-social.json`);
+  const sendCalls = [];
+  const platformQueries = [];
+  let messageCounter = 0;
+
+  const store = {
+    async fetchPublishedPublicationsByChannel() {
+      return [];
+    },
+    async fetchVideosByIds() {
+      return [];
+    },
+    async fetchAnalyticsSnapshotsByPublicationIds(_ids, options = {}) {
+      if (options.select === 'publication_id,captured_at,metrics' && options.order === 'captured_at.desc') {
+        return [
+          { publication_id: 'ig-pub', captured_at: '2026-11-28T09:00:00.000Z', metrics: { views: 1500, likes: 60 } },
+          { publication_id: 'fb-pub', captured_at: '2026-11-28T09:00:00.000Z', metrics: { views: 900, likes: 20 } },
+        ];
+      }
+      return [];
+    },
+    async fetchPublicationsByPlatform({ platform }) {
+      platformQueries.push(platform);
+      if (platform === 'instagram_reels') {
+        return [{ id: 'ig-pub', account_key: 'poke-quizzz-instagram', platform, status: 'published', published_at: '2026-11-25T10:00:00.000Z' }];
+      }
+      if (platform === 'facebook_reels') {
+        return [{ id: 'fb-pub', account_key: 'poke-quizz-facebook', platform, status: 'published', published_at: '2026-11-25T10:00:00.000Z' }];
+      }
+      if (platform === 'tiktok_video') {
+        return [
+          { id: 'tt-pub-1', account_key: 'poke-quizz-tiktok', platform, status: 'published', published_at: '2026-11-27T08:00:00.000Z' },
+          { id: 'tt-pub-2', account_key: 'poke-quizz-tiktok', platform, status: 'published', published_at: '2026-11-21T08:00:00.000Z' },
+        ];
+      }
+      return [];
+    },
+    async upsertVideoAnalyticsSnapshot() {
+      return null;
+    },
+  };
+
+  try {
+    const result = await runVideoAnalyticsSweep({
+      'as-of': '2026-11-29T09:00:00.000Z',
+      'post-discord': true,
+      'force-digest': true,
+      'state-path': statePath,
+      'snapshot-cache-path': snapshotCachePath,
+    }, {
+      runtimeConfig: {
+        env: {
+          DISCORD_BOT_TOKEN: 'discord-token',
+          YOUTUBE_POKE_QUIZZ_REFRESH_TOKEN: 'refresh-token',
+        },
+        channelIds: {
+          orionAnalytics: '1528783542195323061',
+        },
+      },
+      store,
+      loadPublicationChannelProfiles: async () => [socialProfile],
+      loadYoutubeClientCredentials: async () => ({ clientId: 'client-id', clientSecret: 'client-secret' }),
+      createYoutubeAnalyticsAccessToken: async () => 'access-token',
+      fetchYoutubeVideoStatisticsMap: async () => ({ statisticsByVideoId: new Map() }),
+      fetchYoutubePublicationMetrics: async () => ({ metrics: {}, raw_payload: {} }),
+      sendDiscordChannelMessage: async (_config, channelId, payload) => {
+        messageCounter += 1;
+        sendCalls.push({ channelId, payload });
+        return { posted: true, messageId: `message-${messageCounter}`, channelId };
+      },
+      fetchImpl: async () => ({ ok: true, json: async () => ({ id: 'analytics-thread' }) }),
+    });
+
+    assert.equal(result.digest_posted, true);
+    assert.deepEqual(platformQueries.sort(), ['facebook_reels', 'instagram_reels', 'tiktok_video']);
+    const analyticsEmbedPosts = sendCalls.filter((call) => (
+      call.channelId === '1528783542195323061' && Array.isArray(call.payload.embeds)
+    ));
+    assert.equal(analyticsEmbedPosts.length, 4);
+    assert.match(analyticsEmbedPosts[0].payload.embeds[0].title, /Weekly YouTube Analytics Digest/);
+    assert.match(analyticsEmbedPosts[1].payload.embeds[0].title, /Weekly Instagram Reels Digest/);
+    assert.match(analyticsEmbedPosts[2].payload.embeds[0].title, /Weekly Facebook Reels Digest/);
+    assert.match(analyticsEmbedPosts[3].payload.embeds[0].title, /Weekly TikTok Cadence Digest/);
+    assert.match(analyticsEmbedPosts[3].payload.embeds[0].description, /Scheduled via Buffer/);
+    assert.match(analyticsEmbedPosts[1].payload.embeds[0].fields[0].value, /Views \(7D\): 1,500/);
+    assert.match(analyticsEmbedPosts[2].payload.embeds[0].fields[0].value, /Views \(7D\): 900/);
+    assert.match(analyticsEmbedPosts[3].payload.embeds[0].fields[0].value, /Published \(7D\): 1/);
+  } finally {
+    await rm(statePath, { force: true });
+    await rm(snapshotCachePath, { force: true });
+  }
+});
+
 test('resolveAnalyticsSnapshotQueryPlan incrementally refreshes known publications and backfills new ones', () => {
   const plan = resolveAnalyticsSnapshotQueryPlan({
     publications: [{ id: 'known' }, { id: 'new' }],
