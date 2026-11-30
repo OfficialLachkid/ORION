@@ -35,7 +35,9 @@ jobs:
         with:
           node-version: 20
           cache: npm
-      - run: npm ci --legacy-peer-deps
+      # The repository lockfile currently contains a pre-existing optional sharp mismatch;
+      # use the same tolerant install path as ORION Runtime Validation until that is repaired.
+      - run: npm install --legacy-peer-deps --no-audit --no-fund --ignore-scripts --package-lock=false
       - run: npm run clipping:validate
       - run: npm run clipping:test
         env:
