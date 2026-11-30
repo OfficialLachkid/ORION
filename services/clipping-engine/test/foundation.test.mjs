@@ -21,12 +21,18 @@ const AS_OF = new Date('2026-11-24T12:00:00.000Z');
 test('example config proves profiles are dynamic and disabled by default', async () => {
   const config = await loadClippingEngineConfig();
   assert.equal(config.enabled, false);
+  assert.equal(config.schema_version, '1.1');
   assert.deepEqual(
     config.search_profiles.map((profile) => profile.key),
     ['gaming-gta-vi-pilot', 'podcast-proof-profile'],
   );
   assert.equal(config.search_profiles.every((profile) => profile.enabled === false), true);
   assert.equal(config.budgets.max_in_flight_inference_jobs, 1);
+  assert.deepEqual(
+    config.channel_profiles.find((profile) => profile.key === 'gaming-pilot').destinations
+      .map((destination) => destination.platform),
+    ['youtube_shorts', 'instagram_reels', 'tiktok'],
+  );
 });
 
 test('Discord approval cannot override marketplace terms', () => {

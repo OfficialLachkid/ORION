@@ -5,6 +5,7 @@ const AutomationModeSchema = z.enum([
   'manual',
   'authorized_api',
   'authorized_browser',
+  'operator_supervised_browser',
   'public_feed',
   'prohibited',
 ]);
@@ -14,6 +15,7 @@ const AuthorizationSchema = z.enum([
   'written_permission',
   'published_api',
   'published_feed',
+  'operator_authorized',
   'prohibited_by_terms',
 ]);
 
@@ -35,15 +37,42 @@ const MarketplaceSchema = z.object({
   label: z.string().min(1),
   discovery: CapabilitySchema,
   submission: CapabilitySchema,
+  discovery_settings: z.object({
+    start_url: z.string().url(),
+    allowed_origins: z.array(z.string().url()).min(1).max(5),
+    profile_dir_env: z.string().regex(/^[A-Z][A-Z0-9_]+$/u),
+    max_pages_per_run: z.number().int().min(1).max(5),
+  }).strict().optional(),
+}).strict();
+
+const DestinationSchema = z.object({
+  platform: z.enum(['youtube_shorts', 'instagram_reels', 'tiktok']),
+  account_key: z.string().min(1),
+  publication_adapter: z.enum(['youtube_api', 'instagram_graph_api', 'buffer', 'manual']),
+  enabled: z.boolean(),
+  unavailable_reason: z.string().max(300).optional(),
 }).strict();
 
 const ChannelProfileSchema = z.object({
   key: KeySchema,
   category: KeySchema,
-  platform: z.enum(['youtube_shorts', 'instagram_reels', 'tiktok']),
-  account_key: z.string().min(1),
+  destinations: z.array(DestinationSchema).min(1).max(5),
   enabled: z.boolean(),
 }).strict();
+
+const UnderlyingIpBasisSchema = z.enum([
+  'explicit_license',
+  'published_policy',
+  'operator_risk_acceptance',
+]);
+
+const AudioRightsBasisSchema = z.enum([
+  'original',
+  'creator_owned',
+  'campaign_provided_license',
+  'platform_music_library',
+  'game_dialogue_and_sfx',
+]);
 
 const SearchProfileSchema = z.object({
   key: KeySchema,
@@ -57,8 +86,9 @@ const SearchProfileSchema = z.object({
   rights: z.object({
     commercial_use_required: z.literal(true),
     campaign_source_license_required: z.literal(true),
-    underlying_ip_permission_required: z.boolean(),
-    licensed_music_must_be_absent: z.boolean(),
+    allowed_underlying_ip_bases: z.array(UnderlyingIpBasisSchema).min(1),
+    allowed_audio_rights_bases: z.array(AudioRightsBasisSchema).min(1),
+    incidental_game_music_action: z.literal('mute_or_remove'),
     unknown_rights_action: z.literal('block'),
   }).strict(),
 }).strict();
@@ -78,7 +108,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.literal('1.0'),
+  schema_version: z.literal('1.1'),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
