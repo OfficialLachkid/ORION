@@ -119,5 +119,5 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
       has_table_privilege('service_role', 'public.orion_jobs', 'select'),
       has_table_privilege('service_role', 'public.clipping_campaign_decisions', 'insert')
     );
-  `), 'false|false|true|true');
+  `), 'f|f|t|t');
 });
