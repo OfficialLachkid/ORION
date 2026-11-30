@@ -68,12 +68,15 @@ export function buildContentRewardsDiscoveryRunCode({ allowedOrigins, includeTer
     const limit = ${boundedLimit};
     await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
     await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-    const currentUrl = new URL(page.url());
-    if (!allowedOrigins.includes(currentUrl.origin)) {
+    const currentLocation = await page.evaluate(() => ({
+      origin: window.location.origin,
+      pathname: window.location.pathname,
+    })).catch(() => ({ origin: '', pathname: '' }));
+    if (!allowedOrigins.includes(currentLocation.origin)) {
       return { status: 'blocked_origin', url: page.url(), candidates: [] };
     }
     const bodyText = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
-    if (/sign in|send you a 6 digit code|continue with google/i.test(bodyText) && /login|sign-in|enter/i.test(currentUrl.pathname)) {
+    if (/sign in|send you a 6 digit code|continue with google/i.test(bodyText) && /login|sign-in|enter/i.test(currentLocation.pathname)) {
       return { status: 'login_required', url: page.url(), candidates: [] };
     }
     const candidates = await page.evaluate(({ includeTerms: includes, excludeTerms: excludes, limit: maximum }) => {
@@ -106,8 +109,11 @@ export function buildContentRewardsInspectionRunCode({ allowedOrigins }) {
     const allowedOrigins = ${JSON.stringify(allowedOrigins)};
     await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
     await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-    const currentUrl = new URL(page.url());
-    if (!allowedOrigins.includes(currentUrl.origin)) {
+    const currentLocation = await page.evaluate(() => ({
+      origin: window.location.origin,
+      pathname: window.location.pathname,
+    })).catch(() => ({ origin: '', pathname: '' }));
+    if (!allowedOrigins.includes(currentLocation.origin)) {
       return { status: 'blocked_origin', url: page.url() };
     }
     const snapshot = await page.evaluate(() => {
@@ -124,7 +130,7 @@ export function buildContentRewardsInspectionRunCode({ allowedOrigins }) {
       const hiddenEvidence = /visible once you join|join to view|join campaign to view/i.test(body);
       return { title, body: body.slice(0, 30000), links, joinVisible, hiddenEvidence };
     });
-    if (/sign in|send you a 6 digit code|continue with google/i.test(snapshot.body) && /login|sign-in|enter/i.test(currentUrl.pathname)) {
+    if (/sign in|send you a 6 digit code|continue with google/i.test(snapshot.body) && /login|sign-in|enter/i.test(currentLocation.pathname)) {
       return { status: 'login_required', url: page.url(), ...snapshot };
     }
     return {
