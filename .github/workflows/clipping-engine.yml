@@ -1,0 +1,43 @@
+name: Clipping engine
+
+on:
+  pull_request:
+    paths:
+      - 'services/clipping-engine/**'
+      - 'config/clipping/**'
+      - 'supabase/migrations/20261124_create_orion_jobs_and_clipping_campaigns.sql'
+      - 'supabase/migrations/20261130_create_clipping_campaign_decisions.sql'
+      - '.github/workflows/clipping-engine.yml'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: clipping_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d clipping_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - run: npm run clipping:validate
+      - run: npm run clipping:test
+        env:
+          CLIPPING_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/clipping_test
+          CLIPPING_TEST_ALLOW_RESET: '1'

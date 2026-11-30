@@ -1,6 +1,6 @@
 # ORION Clipping Engine architecture and roadmap
 
-Status: Phase 1 foundation merged and synced to the Mac on 2026-11-29. Configuration and both pilot profiles remain disabled. No live discovery, media processing, publication, marketplace submission, clipping schedule or deployed migration exists yet. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
+Status: Phase 1 foundation merged and synced to the Mac on 2026-11-29. The Phase 2 intake core now has a strict campaign contract, bounded read-only Content Rewards browser adapter, deterministic/local qualification, compact Supabase store, Discord payload builder and disposable-database CI coverage. It is not yet connected to a live worker or Discord sender. Configuration and both pilot profiles remain disabled. No live discovery, media processing, publication, marketplace submission, clipping schedule or deployed migration exists yet. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
 
 ## Product boundary
 
@@ -57,7 +57,7 @@ The first profile is `gaming-gta-vi-pilot`, mapped to a disabled `gaming-pilot` 
 
 GTA VI is the first pilot topic. The operator has selected `operator_risk_acceptance` as an allowed underlying-IP basis for ordinary short-form GTA VI gameplay. This records a conscious commercial-risk decision; it must never be represented as a Rockstar license or permission. It does not approve a specific campaign, source or clip.
 
-Every campaign still requires creator/campaign source permission, commercial redistribution terms, allowed platforms, territory and expiry. The accepted pilot policy allows character dialogue and ordinary in-game sound effects but requires licensed background music to be disabled, removed or muted. Uncertain music detection moves the clip to review rather than passing it.
+Every campaign still requires creator/campaign source permission, commercial redistribution terms, allowed platforms, territory and expiry. Audio rights are evaluated independently from game-IP rights. Character dialogue and ordinary in-game sound effects are allowed. Incidental GTA radio/background music must be disabled, removed or muted because Rockstar's in-game license does not automatically license a creator upload. A creator-owned or campaign-supplied promotional track may be used only when the exact campaign revision grants that use for the selected platforms, territory and duration. Uncertain audio rights move the clip to review rather than passing it.
 
 The GTA VI profile blocks:
 
@@ -65,13 +65,13 @@ The GTA VI profile blocks:
 - major spoilers, endings and final missions;
 - isolated cutscenes, cinematics or in-game entertainment;
 - cheating, exploits, mod menus and unauthorized mods or ports;
-- licensed music;
+- incidental or unverified licensed music (campaign-authorized promotional audio is evaluated separately);
 - footage outside the accepted creator/campaign source rights;
 - content that implies the channel is official Rockstar media.
 
 The eventual durable acceptance record must include `rights_basis=operator_risk_acceptance`, the policy revision, operator, timestamp, campaign revision and evidence manifest hash. This architecture decision permits that basis; the campaign-level Discord acceptance remains mandatory.
 
-The currently merged example config still has `underlying_ip_permission_required=true` and therefore remains intentionally disabled. Phase 2 must replace that boolean with the explicit rights-basis policy and tests before any GTA VI campaign can be enabled; the old config shape must never be treated as an implicit risk acceptance.
+The Phase 2 config uses explicit allowed underlying-IP and audio-rights bases. The profile remains disabled; this schema change must never be interpreted as campaign acceptance or publication approval.
 
 ## Marketplace capability model
 
@@ -80,6 +80,7 @@ Each adapter declares discovery and submission separately:
 - `manual`: ORION prepares a task and never claims automation succeeded;
 - `authorized_api`: a documented API and permission evidence exist;
 - `authorized_browser`: written/published permission exists for narrow browser automation;
+- `operator_supervised_browser`: the operator accepts a current terms review for bounded, read-only navigation after an exact Discord approval; this is not represented as marketplace permission and cannot join, submit or publish;
 - `public_feed`: the published feed explicitly permits the use;
 - `prohibited`: current terms block the action.
 
@@ -90,7 +91,7 @@ Current audit result:
 | Adapter | Discovery | Submission |
 | --- | --- | --- |
 | Manual/authorized import | human-provided | manual |
-| Content Rewards | manual until API/permission | manual |
+| Content Rewards | bounded read-only supervised browser discovery; joining remains human | manual |
 | Vyro | prohibited automated access under current terms | manual |
 | CLIPPING | prohibited automated access under current terms | manual |
 | Clipiy | partnership/API candidate | unverified |
@@ -128,14 +129,14 @@ The migration is committed but is not applied. The Mac-native sync worker only s
 
 ### Migration deployment and verification
 
-Before applying `supabase/migrations/20261124_create_orion_jobs_and_clipping_campaigns.sql`:
+Before applying `supabase/migrations/20261124_create_orion_jobs_and_clipping_campaigns.sql` and `supabase/migrations/20261130_create_clipping_campaign_decisions.sql`:
 
 1. Verify the production checkout and implementation PR are merged, but do not rely on Mac sync to change the database.
 2. Hash and review the exact migration from the deployed commit.
 3. Apply it first to a disposable or non-production Supabase/Postgres project with `pgcrypto` and Supabase roles available.
 4. Run the database/concurrency integration suite described below.
-5. Apply the unchanged SQL through the approved Supabase admin path. The transaction must either commit completely or roll back completely.
-6. Verify both tables, indexes, triggers and four RPCs exist; verify `service_role` access; verify `anon` and `authenticated` are denied.
+5. Apply the unchanged, tested SQL files in timestamp order through the approved Supabase admin path. Each transaction must either commit completely or roll back completely.
+6. Verify all three tables, indexes, triggers and four RPCs exist; verify `service_role` access; verify `anon` and `authenticated` are denied.
 7. Record commit SHA, migration SHA-256, project reference, actor, timestamp and verification result in a compact deployment receipt and link it from issue #315. Never record credentials.
 
 If application fails, stop and inspect the transaction result rather than editing production manually. Runtime rollback disables the clipping profile and launch job and revokes worker/RPC access. Applied rows and receipts remain for audit; incident rollback does not drop tables.
@@ -197,13 +198,18 @@ An imported campaign revision is valid only when it contains:
 - start, expiry and submission-deadline timestamps;
 - payout terms, eligible-view definition and any minimum/maximum duration;
 - evidence URLs plus a T7 evidence-manifest path and SHA-256;
+- an explicit `missing_fields` list so absent rules are not misread as permission or “none”;
 - source-updated timestamp and normalized revision hash.
 
 The revision hash covers all normalized decision fields and evidence hashes. Any terms, source, deadline, rights, destination or evidence change creates a new revision and invalidates prior campaign acceptance. The acceptance record binds the revision, operator, Discord interaction and timestamp. Unknown required fields fail closed into `review_required`; they are never inferred by a model.
 
+An allowed-platform list is not by itself cross-post permission. Intake records `cross_posting=allowed|required|prohibited|unknown`, per-platform rates/caps and the maximum platform submissions per asset. `unknown` permits at most one approved destination. Where cross-posting is explicitly allowed, each platform publication is a separate approval-bound receipt and marketplace submission URL.
+
 ## Phase 2 store, worker and resource wiring
 
 The server-side `ClippingCampaignStore` will use the Supabase service role and compact explicit projections. It inserts immutable campaign revisions, enqueues jobs with the namespace/idempotency uniqueness constraint and uses the migration RPCs for claim, heartbeat, stale recovery and completion. Writes use minimal returns unless a returned identifier is required. The dashboard remains optional and read-only.
+
+HTTP 402 from Supabase is classified as `supabase_quota_exhausted`, is not blindly retried and moves the affected run to a visible deferred/review state. Phase 2 development and concurrency verification use a disposable Postgres service and make no production Supabase request while the current egress limit is exhausted.
 
 The Mac worker will be a dedicated launchd job using the generic `orion_jobs` substrate. It does not run work in a Discord interaction callback. Before each stage it verifies the T7, campaign revision, deadline and required approval. Heavy stages acquire the existing shared runtime-resource-lock mechanism:
 
@@ -228,7 +234,7 @@ The T7 is mounted today, but `/Volumes/T7/ORION/clipping` is not yet provisioned
 
 ## Channel and account provisioning
 
-The operator owns account creation, recovery methods, platform eligibility, manual warm-up and initial policy acceptance. Configuration stores only a stable `account_key`; credentials remain in the existing server-side secret configuration. Before a channel profile can be enabled, ORION verifies the account mapping, destination IDs, publication capability, readback method, disclosure policy, daily limits and a successful private/draft canary. A new category inherits the shared engine through profiles and recipes rather than a copied worker.
+The operator owns account creation, recovery methods, platform eligibility and initial policy acceptance. Automated account warm-up and synthetic engagement remain prohibited. Configuration stores only stable destination/account keys; credentials remain in the existing server-side secret configuration. The GTA pilot provisions new YouTube and Instagram accounts rather than reusing an existing category. TikTok remains configured but unavailable while the Buffer free-tier connection limit is reached. Before a destination can be enabled, ORION verifies its account mapping, destination ID, publication capability, readback method, disclosure policy, daily limits and a successful private/draft canary. A new category inherits the shared engine through profiles and recipes rather than a copied worker.
 
 ## Pilot success and scale gate
 
@@ -260,7 +266,7 @@ Before the production migration or worker is enabled, CI must start a disposable
 ## Roadmap
 
 1. **Foundation (merged):** config/schema, capability gate, shared durable job migration, lifecycle/watchdog logic and tests. Runtime remains disabled and the migration remains unapplied.
-2. **Authorized intake and Discord shortlist:** migration integration test and receipt procedure, store/worker, manual/export import, normalization, hard rights checks, bounded qualification and revision-bound campaign acceptance.
+2. **Authorized intake and Discord shortlist:** disposable migration/concurrency test, store/worker, bounded Content Rewards discovery, manual/export fallback, normalization, hard rights/audio/cross-post checks, local-model ranking and revision-bound campaign acceptance.
 3. **One accepted source to reviewed clip:** T7 provisioning, transcript/highlight/contact-sheet/cut/render validation, music policy and revision loop.
 4. **One-account publication pilot:** separate publication approval, shared publisher and public-state readback.
 5. **Submission adapter:** partner/API or explicitly permitted browser adapter; otherwise manual task remains.

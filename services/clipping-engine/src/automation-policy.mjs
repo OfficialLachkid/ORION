@@ -1,8 +1,14 @@
-const AUTOMATED_MODES = new Set(['authorized_api', 'authorized_browser', 'public_feed']);
+const AUTOMATED_MODES = new Set([
+  'authorized_api',
+  'authorized_browser',
+  'operator_supervised_browser',
+  'public_feed',
+]);
 const AUTOMATION_AUTHORIZATIONS = new Set([
   'written_permission',
   'published_api',
   'published_feed',
+  'operator_authorized',
 ]);
 
 function normalizeApproval(approval) {
@@ -61,9 +67,15 @@ export function evaluateMarketplaceAutomation({
     return { allowed: false, reason: 'approval_revision_mismatch' };
   }
 
+  if (capability.mode === 'operator_supervised_browser' && action !== 'discovery') {
+    return { allowed: false, reason: 'operator_supervised_browser_is_read_only' };
+  }
+
   return {
     allowed: true,
-    reason: 'authorized',
+    reason: capability.mode === 'operator_supervised_browser'
+      ? 'operator_supervised_read_only'
+      : 'authorized',
     mode: capability.mode,
     permissionSource: capability.permission_evidence.source_url,
   };

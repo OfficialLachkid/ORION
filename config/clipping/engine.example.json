@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -36,12 +36,27 @@
       "key": "content-rewards",
       "label": "Content Rewards",
       "discovery": {
-        "mode": "manual",
-        "authorization": "unverified"
+        "mode": "operator_supervised_browser",
+        "authorization": "operator_authorized",
+        "permission_evidence": {
+          "source_url": "https://contentrewards.com/terms",
+          "verified_at": "2026-11-30T12:00:00.000Z",
+          "expires_at": "2027-02-28T12:00:00.000Z",
+          "note": "Read-only, bounded discovery after exact Discord approval. This records operator authorization and a current terms review; it is not marketplace API permission. Joining and submission remain manual."
+        }
       },
       "submission": {
         "mode": "manual",
         "authorization": "unverified"
+      },
+      "discovery_settings": {
+        "start_url": "https://contentrewards.com/creators",
+        "allowed_origins": [
+          "https://contentrewards.com",
+          "https://beta.contentrewards.com"
+        ],
+        "profile_dir_env": "CLIPPING_CONTENT_REWARDS_PROFILE_DIR",
+        "max_pages_per_run": 2
       }
     },
     {
@@ -73,15 +88,42 @@
     {
       "key": "gaming-pilot",
       "category": "gaming",
-      "platform": "youtube_shorts",
-      "account_key": "unassigned",
+      "destinations": [
+        {
+          "platform": "youtube_shorts",
+          "account_key": "gta-vi-youtube-unassigned",
+          "publication_adapter": "youtube_api",
+          "enabled": false,
+          "unavailable_reason": "Dedicated GTA VI channel has not been provisioned."
+        },
+        {
+          "platform": "instagram_reels",
+          "account_key": "gta-vi-instagram-unassigned",
+          "publication_adapter": "instagram_graph_api",
+          "enabled": false,
+          "unavailable_reason": "Dedicated GTA VI account has not been provisioned."
+        },
+        {
+          "platform": "tiktok",
+          "account_key": "gta-vi-tiktok-unassigned",
+          "publication_adapter": "buffer",
+          "enabled": false,
+          "unavailable_reason": "Buffer free-tier connection limit is currently reached."
+        }
+      ],
       "enabled": false
     },
     {
       "key": "podcast-fixture",
       "category": "podcasts",
-      "platform": "youtube_shorts",
-      "account_key": "test-only",
+      "destinations": [
+        {
+          "platform": "youtube_shorts",
+          "account_key": "test-only",
+          "publication_adapter": "manual",
+          "enabled": false
+        }
+      ],
       "enabled": false
     }
   ],
@@ -98,8 +140,19 @@
       "rights": {
         "commercial_use_required": true,
         "campaign_source_license_required": true,
-        "underlying_ip_permission_required": true,
-        "licensed_music_must_be_absent": true,
+        "allowed_underlying_ip_bases": [
+          "explicit_license",
+          "published_policy",
+          "operator_risk_acceptance"
+        ],
+        "allowed_audio_rights_bases": [
+          "original",
+          "creator_owned",
+          "campaign_provided_license",
+          "platform_music_library",
+          "game_dialogue_and_sfx"
+        ],
+        "incidental_game_music_action": "mute_or_remove",
         "unknown_rights_action": "block"
       }
     },
@@ -115,8 +168,17 @@
       "rights": {
         "commercial_use_required": true,
         "campaign_source_license_required": true,
-        "underlying_ip_permission_required": false,
-        "licensed_music_must_be_absent": true,
+        "allowed_underlying_ip_bases": [
+          "explicit_license",
+          "published_policy"
+        ],
+        "allowed_audio_rights_bases": [
+          "original",
+          "creator_owned",
+          "campaign_provided_license",
+          "platform_music_library"
+        ],
+        "incidental_game_music_action": "mute_or_remove",
         "unknown_rights_action": "block"
       }
     }
