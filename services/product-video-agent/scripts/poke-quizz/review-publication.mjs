@@ -12,6 +12,7 @@ import {
   mergeRegisteredPublicationRow,
 } from '../../src/poke-quizz-publication-registration.mjs';
 import { planRelatedVideoSelection } from '../../src/related-video/selector.mjs';
+import { buildVideoMetricsMap } from '../../src/related-video/video-metrics.mjs';
 import { syncPokeQuizzQueueStatusMessage } from '../../src/poke-quizz-queue-status.mjs';
 import {
   buildPokeQuizzPublicationReviewPayload,
@@ -204,12 +205,14 @@ async function persistPlannedRelatedVideo({
     platform: channelProfile.platform,
     accountKey: channelProfile.account_key,
   });
+  const videoMetrics = await buildVideoMetricsMap(store, publications);
   const { relatedVideo } = planRelatedVideoSelection({
     publications,
     targetPublication: publication,
     targetVideo: video,
     channelProfile,
     asOf,
+    videoMetrics,
   });
   const updatedPublication = await store.updatePublication(publication.id, {
     metadata: mergePublicationMetadata(publication, {

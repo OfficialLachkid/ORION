@@ -38,6 +38,7 @@ import {
 } from '../../src/social-publication-targets.mjs';
 import { isRelatedVideoEligiblePublication } from '../../src/related-video/eligibility.mjs';
 import { planRelatedVideoSelection } from '../../src/related-video/selector.mjs';
+import { buildVideoMetricsMap } from '../../src/related-video/video-metrics.mjs';
 import { applyYoutubeRelatedVideoSelection } from '../../src/related-video/youtube-studio-automation.mjs';
 import { syncYoutubeAutoCommentState } from '../../src/youtube-auto-comments.mjs';
 import { syncYoutubePlaylistState } from '../../src/youtube-playlists/sync.mjs';
@@ -481,12 +482,14 @@ async function refreshPlannedRelatedVideo({
     platform: channelProfile.platform,
     accountKey: channelProfile.account_key,
   });
+  const videoMetrics = await buildVideoMetricsMap(store, publications);
   const { relatedVideo } = planRelatedVideoSelection({
     publications,
     targetPublication: publication,
     targetVideo: videoRow,
     channelProfile,
     asOf,
+    videoMetrics,
   });
   const updatedPublication = await store.updatePublication(publication.id, {
     metadata: {
@@ -564,6 +567,11 @@ export async function refreshRelatedVideoAssignments({
   }
 
   let refreshedPublications = [...publications];
+  // Fetch latest analytics snapshots once up front so the per-candidate
+  // planRelatedVideoSelection calls below can apply the performance-tier
+  // boost without hitting the DB N times. Empty map on the first run of
+  // a channel; selector degrades gracefully.
+  const videoMetrics = await buildVideoMetricsMap(store, refreshedPublications);
   const results = [];
   const focusSet = Array.isArray(focusPublicationIds) && focusPublicationIds.length > 0
     ? new Set(focusPublicationIds.map((id) => String(id || '').trim()).filter(Boolean))
@@ -616,6 +624,7 @@ export async function refreshRelatedVideoAssignments({
         targetVideo: videoRow,
         channelProfile,
         asOf,
+        videoMetrics,
       })
       : { relatedVideo: existingRelatedVideo };
 
