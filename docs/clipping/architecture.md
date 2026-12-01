@@ -197,13 +197,16 @@ An imported campaign revision is valid only when it contains:
 - music, attribution, disclosure and prohibited-content rules;
 - start, expiry and submission-deadline timestamps;
 - payout terms, eligible-view definition and any minimum/maximum duration;
+- payout-minimum scope (`per_clip`, per-platform aggregate, campaign aggregate, account aggregate or unknown), plus per-platform budget evidence;
+- submission approval actor/mode, engagement floor, review requirements and appeal availability;
+- timestamped campaign-performance evidence with separate approved-view, approved-clip, submitted, pending, rejected and participant counts; unavailable counts remain unknown rather than being inferred;
 - evidence URLs plus a T7 evidence-manifest path and SHA-256;
 - an explicit `missing_fields` list so absent rules are not misread as permission or “none”;
 - source-updated timestamp and normalized revision hash.
 
-The revision hash covers all normalized decision fields and evidence hashes. Any terms, source, deadline, rights, destination or evidence change creates a new revision and invalidates prior campaign acceptance. The acceptance record binds the revision, operator, Discord interaction and timestamp. Unknown required fields fail closed into `review_required`; they are never inferred by a model.
+The revision hash covers all normalized decision fields and evidence hashes. Any terms, source, deadline, rights, destination or evidence change creates a new revision and invalidates prior campaign acceptance. Timestamped performance snapshots update independently because ordinary view growth must not churn the terms revision or invalidate an otherwise current acceptance. The acceptance record binds the revision, operator, Discord interaction and timestamp. Unknown required fields fail closed into `review_required`; they are never inferred by a model.
 
-An allowed-platform list is not by itself cross-post permission. Intake records `cross_posting=allowed|required|prohibited|unknown`, per-platform rates/caps and the maximum platform submissions per asset. `unknown` permits at most one approved destination. Where cross-posting is explicitly allowed, each platform publication is a separate approval-bound receipt and marketplace submission URL.
+An allowed-platform list is not by itself cross-post permission. Intake records `cross_posting=allowed|required|prohibited|unknown`, per-platform rates/caps and the maximum platform submissions per asset. `unknown` permits at most one approved destination by default. A revision-bound `operator_assumptions.cross_posting=accepted` may allow a bounded multi-platform canary when the operator knowingly accepts the commercial rejection risk; it remains visibly distinct from campaign permission in storage and Discord. Whether permission is explicit or assumed, each platform publication requires a separate approval, receipt, public-state readback and marketplace submission URL.
 
 ## Phase 2 store, worker and resource wiring
 
@@ -237,6 +240,8 @@ The T7 is mounted today, but `/Volumes/T7/ORION/clipping` is not yet provisioned
 The operator owns account creation, recovery methods, platform eligibility and initial policy acceptance. Automated account warm-up and synthetic engagement remain prohibited. Configuration stores only stable destination/account keys; credentials remain in the existing server-side secret configuration. The GTA pilot provisions new YouTube and Instagram accounts rather than reusing an existing category. TikTok remains configured but unavailable while the Buffer free-tier connection limit is reached. Before a destination can be enabled, ORION verifies its account mapping, destination ID, publication capability, readback method, disclosure policy, daily limits and a successful private/draft canary. A new category inherits the shared engine through profiles and recipes rather than a copied worker.
 
 ## Pilot success and scale gate
+
+Sparse history does not justify precise payout-probability cutoffs. Eligible campaigns with unknown performance enter an `experimental` lane instead of being rejected for uncertainty alone. Initial exploration is bounded to one strong canary across a small two-to-three-campaign portfolio; hard rejection remains reserved for rights, source, destination, deadline or other deterministic failures. Campaign-wide views and participant counts inform selection but never substitute for a per-clip distribution. The acceptance and margin thresholds below govern scaling after observed outcomes, not whether ORION may gather the first supervised evidence.
 
 The first GTA VI pilot is successful enough to consider broader automation only when all of these hold:
 

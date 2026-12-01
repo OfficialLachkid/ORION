@@ -53,6 +53,9 @@ function compactTermsSummary(campaign) {
     distribution: campaign.distribution,
     timing: campaign.timing,
     payout: campaign.payout,
+    review: campaign.review,
+    performance_snapshot: campaign.performance_snapshot,
+    operator_assumptions: campaign.operator_assumptions,
     constraints: campaign.constraints,
     evidence: {
       captured_at: campaign.evidence.captured_at,

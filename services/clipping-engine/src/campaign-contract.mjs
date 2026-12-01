@@ -16,6 +16,60 @@ const PlatformPayoutSchema = z.object({
   minimum_views: z.number().int().nonnegative().nullable().default(null),
   minimum_payout: z.number().nonnegative().nullable().default(null),
   maximum_payout: z.number().nonnegative().nullable().default(null),
+  minimum_scope: z.enum([
+    'per_clip',
+    'per_platform_total',
+    'campaign_total',
+    'account_total',
+    'unknown',
+  ]).default('unknown'),
+  budget_total: z.number().nonnegative().nullable().default(null),
+  budget_spent: z.number().nonnegative().nullable().default(null),
+  remaining_budget: z.number().nonnegative().nullable().default(null),
+}).strict();
+
+const CampaignReviewSchema = z.object({
+  approval_actor: z.enum([
+    'campaign_team',
+    'marketplace',
+    'mixed',
+    'automated',
+    'unknown',
+  ]).default('unknown'),
+  approval_mode: z.enum([
+    'post_publication_manual',
+    'pre_publication_manual',
+    'pre_and_post_publication_manual',
+    'automated',
+    'unknown',
+  ]).default('unknown'),
+  minimum_engagement_rate_percent: z.number().min(0).max(100).nullable().default(null),
+  requirements: z.array(z.string().min(1).max(1000)).max(100).default([]),
+  appeal_available: z.enum(['yes', 'no', 'unknown']).default('unknown'),
+}).strict();
+
+const CampaignPerformanceSnapshotSchema = z.object({
+  observed_at: z.string().datetime({ offset: true }),
+  approved_views_total: z.number().int().nonnegative().nullable().default(null),
+  approved_clip_count: z.number().int().nonnegative().nullable().default(null),
+  submitted_clip_count: z.number().int().nonnegative().nullable().default(null),
+  pending_clip_count: z.number().int().nonnegative().nullable().default(null),
+  rejected_clip_count: z.number().int().nonnegative().nullable().default(null),
+  participant_count: z.number().int().nonnegative().nullable().default(null),
+}).strict();
+
+const OperatorAssumptionsSchema = z.object({
+  cross_posting: z.object({
+    status: z.enum(['accepted', 'not_accepted']).default('not_accepted'),
+    accepted_by: z.string().max(300).default(''),
+    accepted_at: z.string().datetime({ offset: true }).nullable().default(null),
+    rationale: z.string().max(2000).default(''),
+  }).strict().default({
+    status: 'not_accepted',
+    accepted_by: '',
+    accepted_at: null,
+    rationale: '',
+  }),
 }).strict();
 
 export const CampaignImportSchema = z.object({
@@ -75,10 +129,28 @@ export const CampaignImportSchema = z.object({
   }).strict(),
   payout: z.object({
     creator_fee_percent: z.number().min(0).max(100).nullable().default(null),
+    budget_total: z.number().nonnegative().nullable().default(null),
+    budget_spent: z.number().nonnegative().nullable().default(null),
     remaining_budget: z.number().nonnegative().nullable().default(null),
     eligible_view_definition: z.string().max(4000).default(''),
     terms_by_platform: z.array(PlatformPayoutSchema).min(1).max(3),
   }).strict(),
+  review: CampaignReviewSchema.default({
+    approval_actor: 'unknown',
+    approval_mode: 'unknown',
+    minimum_engagement_rate_percent: null,
+    requirements: [],
+    appeal_available: 'unknown',
+  }),
+  performance_snapshot: CampaignPerformanceSnapshotSchema.nullable().default(null),
+  operator_assumptions: OperatorAssumptionsSchema.default({
+    cross_posting: {
+      status: 'not_accepted',
+      accepted_by: '',
+      accepted_at: null,
+      rationale: '',
+    },
+  }),
   constraints: z.object({
     duration_seconds: z.object({
       minimum: z.number().nonnegative().nullable().default(null),
@@ -99,7 +171,32 @@ export const CampaignImportSchema = z.object({
     manifest_sha256: z.string().regex(/^[a-f0-9]{64}$/u).nullable().default(null),
     missing_fields: z.array(z.string().min(1).max(200)).max(100).default([]),
   }).strict(),
-}).strict();
+}).strict().superRefine((campaign, context) => {
+  const assumption = campaign.operator_assumptions.cross_posting;
+  if (assumption.status === 'accepted') {
+    if (!assumption.accepted_by) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Accepted cross-posting assumptions require accepted_by.',
+        path: ['operator_assumptions', 'cross_posting', 'accepted_by'],
+      });
+    }
+    if (!assumption.accepted_at) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Accepted cross-posting assumptions require accepted_at.',
+        path: ['operator_assumptions', 'cross_posting', 'accepted_at'],
+      });
+    }
+    if (!assumption.rationale) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Accepted cross-posting assumptions require a rationale.',
+        path: ['operator_assumptions', 'cross_posting', 'rationale'],
+      });
+    }
+  }
+});
 
 function canonicalize(value) {
   if (Array.isArray(value)) return value.map(canonicalize);
@@ -165,6 +262,19 @@ export function normalizeCampaignImport(input = {}) {
       terms_by_platform: [...(input.payout?.terms_by_platform || [])]
         .sort((left, right) => String(left.platform).localeCompare(String(right.platform))),
     },
+    review: {
+      ...input.review,
+      requirements: normalizedStringList(input.review?.requirements),
+    },
+    performance_snapshot: input.performance_snapshot ?? null,
+    operator_assumptions: {
+      ...input.operator_assumptions,
+      cross_posting: {
+        ...input.operator_assumptions?.cross_posting,
+        accepted_by: normalizedText(input.operator_assumptions?.cross_posting?.accepted_by),
+        rationale: normalizedText(input.operator_assumptions?.cross_posting?.rationale),
+      },
+    },
     constraints: {
       ...input.constraints,
       duration_seconds: input.constraints?.duration_seconds,
@@ -200,6 +310,8 @@ export function createCampaignRevisionHash(input) {
     distribution: campaign.distribution,
     timing: campaign.timing,
     payout: campaign.payout,
+    review: campaign.review,
+    operator_assumptions: campaign.operator_assumptions,
     constraints: campaign.constraints,
     evidence_urls: campaign.evidence.urls,
     evidence_manifest_sha256: campaign.evidence.manifest_sha256,
@@ -262,14 +374,29 @@ export function evaluateCampaignEligibility({ campaign: input, searchProfile, ch
     review.push('destination_accounts_not_provisioned');
   }
   if (campaign.distribution.cross_posting === 'unknown' && supportedDestinations.length > 1) {
-    warnings.push('cross_posting_unconfirmed_single_platform_only');
+    if (campaign.operator_assumptions.cross_posting.status === 'accepted') {
+      warnings.push('cross_posting_allowed_by_operator_assumption_not_campaign_evidence');
+    } else {
+      warnings.push('cross_posting_unconfirmed_single_platform_only');
+    }
   }
+
+  const crossPostingAccepted = ['allowed', 'required'].includes(campaign.distribution.cross_posting)
+    || campaign.operator_assumptions.cross_posting.status === 'accepted';
+  const configuredSubmissionLimit = campaign.distribution.max_platform_submissions_per_asset;
+  const platformSubmissionLimit = crossPostingAccepted
+    ? Math.max(1, Math.min(
+      supportedDestinations.length,
+      configuredSubmissionLimit ?? supportedDestinations.length,
+    ))
+    : Math.min(1, supportedDestinations.length);
 
   return {
     status: blockers.length > 0 ? 'rejected' : review.length > 0 ? 'review_required' : 'qualified',
     blockers,
     review,
     warnings,
+    platform_submission_limit: platformSubmissionLimit,
     supported_destinations: supportedDestinations.map((destination) => ({
       platform: destination.platform,
       account_key: destination.account_key,
