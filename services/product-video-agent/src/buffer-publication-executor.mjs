@@ -1,11 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { hashFileSha256 } from './tiktok-publication-executor.mjs';
 import { resolveAvailablePublicationRender } from './publication-render-path.mjs';
-import {
-  DEFAULT_PUBLICATION_STAGING_BUCKET,
-  DEFAULT_PUBLICATION_STAGING_MAX_BYTES,
-  SupabasePublicationStaging,
-} from './supabase-publication-staging.mjs';
+import { createPublicationStagingClient } from './publication-staging.mjs';
 
 const BUFFER_API_ENDPOINT = 'https://api.buffer.com';
 
@@ -266,14 +262,10 @@ export function createBufferApiClient(runtimeEnv = {}, options = {}) {
 }
 
 export function createSupabaseStagingClient(runtimeEnv = {}, options = {}) {
-  return new SupabasePublicationStaging({
-    supabaseUrl: runtimeEnv.SUPABASE_URL || '',
-    apiKey: runtimeEnv.SUPABASE_SECRET_KEY || '',
-    bucketName: runtimeEnv.BUFFER_STAGING_BUCKET || DEFAULT_PUBLICATION_STAGING_BUCKET,
-    maxFileBytes: Number(
-      runtimeEnv.BUFFER_STAGING_MAX_FILE_BYTES || DEFAULT_PUBLICATION_STAGING_MAX_BYTES,
-    ),
-    fetchImpl: options.fetchImpl,
+  return createPublicationStagingClient(runtimeEnv, {
+    ...options,
+    supabaseBucketName: runtimeEnv.BUFFER_STAGING_BUCKET,
+    maxFileBytes: runtimeEnv.BUFFER_STAGING_MAX_FILE_BYTES,
   });
 }
 
@@ -358,6 +350,7 @@ export async function publishBufferVideo({
   hashFileImpl = hashFileSha256,
   stagingClient = createSupabaseStagingClient(runtimeEnv),
   bufferClient = createBufferApiClient(runtimeEnv),
+  onStagingIntent = null,
   onStaged = null,
   onInitialized = null,
 }) {
@@ -371,7 +364,8 @@ export async function publishBufferVideo({
   });
   const existingStagingUrl = normalizeText(publication.metadata?.buffer_staging_public_url);
   const existingObjectPath = normalizeText(publication.metadata?.buffer_staging_object_path);
-  const staged = existingStagingUrl && existingObjectPath
+  const existingStagedAt = normalizeText(publication.metadata?.buffer_staged_at);
+  const staged = existingStagingUrl && existingObjectPath && existingStagedAt
     ? {
       publicUrl: existingStagingUrl,
       objectPath: existingObjectPath,
@@ -380,6 +374,12 @@ export async function publishBufferVideo({
     : await stagingClient.stageFile({
       publicationId: publication.id,
       filePath: prepared.renderPath,
+      objectPath: existingObjectPath,
+      onIntent: async (intent) => {
+        if (typeof onStagingIntent === 'function') {
+          await onStagingIntent({ ...intent, intentAt: asOf });
+        }
+      },
     });
 
   if (typeof onStaged === 'function') {

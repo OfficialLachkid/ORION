@@ -32,6 +32,7 @@ import {
   publishTikTokVideo,
 } from '../../../../src/tiktok-publication-executor.mjs';
 import { TikTokDirectPostValidationError } from '../../../../src/tiktok-publication.mjs';
+import { maybeDeliverR2UsageWarning } from '../../../../src/r2-publication-alerts.mjs';
 import {
   buildSocialMissedWindowPatch,
   resolveSocialPublicationMaxLatenessHours,
@@ -611,6 +612,23 @@ export async function executeDueSocialPublications(options = {}, dependencies = 
       const published = deliveryProvider === BUFFER_DELIVERY_PROVIDER
         ? await publishBufferVideoImpl({
           ...commonPublishInput,
+          onStagingIntent: async (intent) => {
+            const persisted = await store.updatePublication(publication.id, {
+              status: 'publishing',
+              metadata: buildMetadataPatch(publishingPublication, {
+                workflow_state: 'publishing',
+                delivery_provider: BUFFER_DELIVERY_PROVIDER,
+                buffer_staging_provider: intent.provider || '',
+                buffer_staging_object_path: intent.objectPath,
+                buffer_staging_public_url: intent.publicUrl,
+                buffer_staging_intent_at: intent.intentAt || asOf,
+              }),
+            });
+            if (!persisted?.metadata?.buffer_staging_object_path) {
+              throw new Error('Buffer staging intent could not be persisted before upload.');
+            }
+            publishingPublication = persisted;
+          },
           onStaged: async (staged) => {
             const persisted = await store.updatePublication(publication.id, {
               status: 'publishing',
@@ -621,6 +639,7 @@ export async function executeDueSocialPublications(options = {}, dependencies = 
                 buffer_staging_public_url: staged.publicUrl,
                 buffer_staged_at: staged.stagedAt || asOf,
                 buffer_staged_video_sha256: staged.videoSha256 || '',
+                buffer_staging_usage_ratio: staged.usageAssessment?.highestRatio || 0,
                 buffer_create_attempted_at: asOf,
                 buffer_create_uncertain: false,
               }),
@@ -629,6 +648,12 @@ export async function executeDueSocialPublications(options = {}, dependencies = 
               throw new Error('Buffer upload blocked because staging metadata could not be persisted.');
             }
             publishingPublication = persisted;
+            await maybeDeliverR2UsageWarning({
+              staged,
+              runtimeConfig,
+              projectRoot,
+              asOf,
+            });
           },
           onInitialized: async (initialized) => {
             const persisted = await store.updatePublication(publication.id, {

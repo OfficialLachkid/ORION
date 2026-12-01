@@ -142,6 +142,7 @@ export async function publishInstagramStory({
   stagingClient = null,
   graphClient = null,
   onRendered = null,
+  onStagingIntent = null,
   onStaged = null,
   onInitialized = null,
   onPublished = null,
@@ -191,11 +192,19 @@ export async function publishInstagramStory({
     publicUrl: normalizeText(publication.metadata?.instagram_story_staging_public_url),
   };
   if (!containerId) {
-    if (!staged.objectPath || !staged.publicUrl) {
+    const stagedAt = normalizeText(publication.metadata?.instagram_story_staged_at);
+    if (!staged.objectPath || !staged.publicUrl || !stagedAt) {
       staged = await staging.stageFile({
         publicationId: publication.id,
         filePath: prepared.asset.outputPath,
+        objectPath: staged.objectPath,
         pathPrefix: 'instagram-story',
+        onIntent: async (intent) => {
+          staged = { ...staged, ...intent };
+          if (typeof onStagingIntent === 'function') {
+            await onStagingIntent({ ...intent, intentAt: asOf });
+          }
+        },
       });
     }
     if (typeof onStaged === 'function') {

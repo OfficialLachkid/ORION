@@ -17,6 +17,7 @@ import {
   publishInstagramReel,
 } from '../../../../src/instagram-publication-executor.mjs';
 import { InstagramPublicationValidationError } from '../../../../src/instagram-publication.mjs';
+import { maybeDeliverR2UsageWarning } from '../../../../src/r2-publication-alerts.mjs';
 import {
   isInstagramAutoCommentDue,
   syncInstagramAutoCommentState,
@@ -438,6 +439,21 @@ export async function executeDueInstagramPublications(options = {}, dependencies
         runtimeEnv: runtimeConfig.env || {},
         projectRoot,
         asOf,
+        onStagingIntent: async (intent) => {
+          activePublication = await store.updatePublication(publication.id, {
+            status: 'publishing',
+            metadata: buildMetadataPatch(activePublication, {
+              workflow_state: 'publishing',
+              instagram_staging_provider: intent.provider || '',
+              instagram_staging_object_path: intent.objectPath,
+              instagram_staging_public_url: intent.publicUrl,
+              instagram_staging_intent_at: intent.intentAt || asOf,
+            }),
+          }) || activePublication;
+          if (!normalizeText(activePublication.metadata?.instagram_staging_object_path)) {
+            throw new Error('Instagram staging intent could not be persisted before upload.');
+          }
+        },
         onStaged: async (staged) => {
           activePublication = await store.updatePublication(publication.id, {
             status: 'publishing',
@@ -447,8 +463,15 @@ export async function executeDueInstagramPublications(options = {}, dependencies
               instagram_staging_public_url: staged.publicUrl,
               instagram_staged_at: staged.stagedAt || asOf,
               instagram_staged_video_sha256: staged.videoSha256 || '',
+              instagram_staging_usage_ratio: staged.usageAssessment?.highestRatio || 0,
             }),
           }) || activePublication;
+          await maybeDeliverR2UsageWarning({
+            staged,
+            runtimeConfig,
+            projectRoot,
+            asOf,
+          });
         },
         onInitialized: async (initialized) => {
           activePublication = await store.updatePublication(publication.id, {
