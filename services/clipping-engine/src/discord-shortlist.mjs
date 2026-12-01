@@ -95,6 +95,15 @@ export function buildCampaignShortlistDiscordPayload(shortlistItem, options = {}
         { name: 'Campaign owner', value: truncate(campaign.campaign_owner, 1024), inline: true },
         { name: 'Creator / source', value: truncate(campaign.source_creator.name, 1024), inline: true },
         { name: 'Fit score', value: `${score}/100`, inline: true },
+        ...(options.modelAssessment ? [{
+          name: 'Local model assessment',
+          value: truncate([
+            `${options.modelAssessment.recommendation} (${options.modelAssessment.fit_score}/100)`,
+            ...options.modelAssessment.reasons,
+            ...options.modelAssessment.risks.map((risk) => `Risk: ${risk}`),
+          ].join('\n'), 1024),
+          inline: false,
+        }] : []),
         { name: 'Platforms', value: truncate(platforms, 1024), inline: true },
         {
           name: 'Best listed payout',

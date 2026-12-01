@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 const AUTOMATED_MODES = new Set([
   'authorized_api',
   'authorized_browser',
@@ -26,6 +28,19 @@ function permissionIsCurrent(evidence, asOf) {
   if (!evidence.expires_at) return true;
   const expiresAt = Date.parse(evidence.expires_at);
   return Number.isFinite(expiresAt) && expiresAt > asOf.getTime();
+}
+
+export function createMarketplacePermissionRevision(marketplace, action = 'discovery') {
+  const capability = marketplace?.[action];
+  if (!marketplace?.key || !capability?.permission_evidence) return '';
+  const canonical = JSON.stringify({
+    marketplace_key: marketplace.key,
+    action,
+    mode: capability.mode,
+    authorization: capability.authorization,
+    permission_evidence: capability.permission_evidence,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
 export function evaluateMarketplaceAutomation({

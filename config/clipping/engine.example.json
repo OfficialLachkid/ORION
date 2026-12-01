@@ -15,7 +15,7 @@
       "provider": "ollama",
       "endpoint": "http://127.0.0.1:11434",
       "model": "llama3.1:8b",
-      "keep_alive": "15m",
+      "keep_alive": "30s",
       "require_smoke_test": true
     }
   },
