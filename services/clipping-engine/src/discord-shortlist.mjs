@@ -15,6 +15,34 @@ function bestPayout(campaign) {
     .sort((left, right) => (right.per_thousand_views || 0) - (left.per_thousand_views || 0))[0];
 }
 
+function payoutSummary(campaign) {
+  return campaign.payout.terms_by_platform.map((term) => {
+    const threshold = term.minimum_views === null ? 'unknown views' : `${term.minimum_views} views`;
+    return `${term.platform}: ${formatMoney(term.per_thousand_views, term.currency)} / 1K; minimum ${threshold} (${term.minimum_scope})`;
+  }).join('\n');
+}
+
+function performanceSummary(campaign) {
+  const snapshot = campaign.performance_snapshot;
+  if (!snapshot) return 'No campaign performance snapshot captured.';
+  return [
+    `Approved views: ${snapshot.approved_views_total ?? 'unknown'}`,
+    `Approved clips: ${snapshot.approved_clip_count ?? 'unknown'}`,
+    `Participants: ${snapshot.participant_count ?? 'unknown'}`,
+    `Observed: ${snapshot.observed_at}`,
+  ].join(' | ');
+}
+
+function campaignRequirements(campaign) {
+  return [...new Set([
+    ...campaign.review.requirements,
+    ...campaign.constraints.required,
+    ...campaign.constraints.attribution,
+    ...campaign.constraints.cta,
+    ...campaign.constraints.disclosure,
+  ])];
+}
+
 export function createCampaignApprovalTask(shortlistItem, options = {}) {
   const { campaign, revision_hash: revisionHash, eligibility, score } = shortlistItem;
   const taskId = `TASK-CLIP-CAMPAIGN-${revisionHash.slice(0, 16).toUpperCase()}`;
@@ -42,6 +70,9 @@ export function createCampaignApprovalTask(shortlistItem, options = {}) {
       title: campaign.title,
       score,
       eligibility_status: eligibility.status,
+      platform_submission_limit: eligibility.platform_submission_limit,
+      cross_posting_evidence: campaign.distribution.cross_posting,
+      cross_posting_operator_assumption: campaign.operator_assumptions.cross_posting.status,
     },
   };
 }
@@ -73,6 +104,34 @@ export function buildCampaignShortlistDiscordPayload(shortlistItem, options = {}
           inline: false,
         },
         {
+          name: 'Payout thresholds',
+          value: truncate(payoutSummary(campaign), 1024),
+          inline: false,
+        },
+        {
+          name: 'Campaign approval',
+          value: truncate(
+            `Actor: ${campaign.review.approval_actor}; mode: ${campaign.review.approval_mode}; minimum engagement: ${campaign.review.minimum_engagement_rate_percent ?? 'unknown'}%; appeal: ${campaign.review.appeal_available}`,
+            1024,
+          ),
+          inline: false,
+        },
+        {
+          name: 'Approval requirements',
+          value: truncate(campaignRequirements(campaign).join('\n') || 'No explicit requirements captured.', 1024),
+          inline: false,
+        },
+        {
+          name: 'Prohibited content',
+          value: truncate(campaign.constraints.prohibited.join('\n') || 'No explicit prohibitions captured.', 1024),
+          inline: false,
+        },
+        {
+          name: 'Observed campaign performance',
+          value: truncate(performanceSummary(campaign), 1024),
+          inline: false,
+        },
+        {
           name: 'Rights basis',
           value: truncate(
             `Source: ${campaign.source.permission.status}; commercial: ${campaign.rights.commercial_redistribution.status}; IP: ${campaign.rights.underlying_ip_basis}; audio: ${campaign.rights.audio.basis}/${campaign.rights.audio.permission.status}`,
@@ -83,7 +142,9 @@ export function buildCampaignShortlistDiscordPayload(shortlistItem, options = {}
         {
           name: 'Cross-posting',
           value: campaign.distribution.cross_posting === 'unknown'
-            ? 'Unconfirmed — approve only one destination until the brief proves otherwise.'
+            ? campaign.operator_assumptions.cross_posting.status === 'accepted'
+              ? 'Campaign evidence is unknown. Operator accepts testing the same asset on listed platforms; this is not marketplace permission and each publication needs separate approval.'
+              : 'Unconfirmed - approve only one destination until the brief proves otherwise.'
             : campaign.distribution.cross_posting,
           inline: false,
         },

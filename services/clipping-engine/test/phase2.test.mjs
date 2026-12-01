@@ -75,7 +75,9 @@ function campaign(overrides = {}) {
     },
     payout: {
       creator_fee_percent: 10,
-      remaining_budget: 4321,
+      budget_total: 5000,
+      budget_spent: 1314,
+      remaining_budget: 3686,
       eligible_view_definition: 'Verified eligible views under the campaign terms.',
       terms_by_platform: [
         {
@@ -85,6 +87,10 @@ function campaign(overrides = {}) {
           minimum_views: 13334,
           minimum_payout: 20,
           maximum_payout: 350,
+          minimum_scope: 'per_clip',
+          budget_total: 1500,
+          budget_spent: 998,
+          remaining_budget: 502,
         },
         {
           platform: 'tiktok',
@@ -93,8 +99,36 @@ function campaign(overrides = {}) {
           minimum_views: 4000,
           minimum_payout: 6,
           maximum_payout: 400,
+          minimum_scope: 'per_clip',
+          budget_total: 3500,
+          budget_spent: 315,
+          remaining_budget: 3185,
         },
       ],
+    },
+    review: {
+      approval_actor: 'campaign_team',
+      approval_mode: 'post_publication_manual',
+      minimum_engagement_rate_percent: 0.75,
+      requirements: ['T1 audience required.', 'Quality over quantity.'],
+      appeal_available: 'yes',
+    },
+    performance_snapshot: {
+      observed_at: '2026-11-30T12:00:00.000Z',
+      approved_views_total: 801300,
+      approved_clip_count: null,
+      submitted_clip_count: null,
+      pending_clip_count: null,
+      rejected_clip_count: null,
+      participant_count: 25,
+    },
+    operator_assumptions: {
+      cross_posting: {
+        status: 'not_accepted',
+        accepted_by: '',
+        accepted_at: null,
+        rationale: '',
+      },
     },
     constraints: {
       duration_seconds: { minimum: null, maximum: null },
@@ -140,8 +174,29 @@ test('campaign revision hash is stable and changes when material terms change', 
     ...campaign().payout,
     remaining_budget: 2000,
   } });
+  const operatorAssumptionChanged = createCampaignRevisionHash({
+    ...campaign(),
+    operator_assumptions: {
+      cross_posting: {
+        status: 'accepted',
+        accepted_by: 'operator',
+        accepted_at: NOW.toISOString(),
+        rationale: 'Test both listed destinations.',
+      },
+    },
+  });
+  const performanceOnlyChanged = createCampaignRevisionHash({
+    ...campaign(),
+    performance_snapshot: {
+      ...campaign().performance_snapshot,
+      observed_at: '2026-11-30T13:00:00.000Z',
+      approved_views_total: 900000,
+    },
+  });
   assert.equal(first, reordered);
+  assert.equal(first, performanceOnlyChanged);
   assert.notEqual(first, changed);
+  assert.notEqual(first, operatorAssumptionChanged);
 });
 
 test('campaign-authorized promotional audio is distinct from incidental GTA music', async () => {
@@ -187,7 +242,40 @@ test('unknown cross-posting permits shortlist but limits the clip to one platfor
   const result = evaluateCampaignEligibility({ campaign: campaign(), searchProfile, channelProfile, now: NOW });
   assert.equal(result.status, 'review_required');
   assert.equal(result.warnings.includes('cross_posting_unconfirmed_single_platform_only'), true);
+  assert.equal(result.platform_submission_limit, 1);
   assert.deepEqual(result.supported_destinations.map((item) => item.platform), ['youtube_shorts', 'tiktok']);
+});
+
+test('operator cross-posting assumption permits a bounded multi-platform canary without inventing campaign permission', async () => {
+  const { searchProfile, channelProfile } = await context();
+  const candidate = campaign({
+    operator_assumptions: {
+      cross_posting: {
+        status: 'accepted',
+        accepted_by: 'operator',
+        accepted_at: NOW.toISOString(),
+        rationale: 'Test the same approved asset on both campaign-listed platforms.',
+      },
+    },
+  });
+  const result = evaluateCampaignEligibility({ campaign: candidate, searchProfile, channelProfile, now: NOW });
+  assert.equal(result.warnings.includes('cross_posting_unconfirmed_single_platform_only'), false);
+  assert.equal(result.warnings.includes('cross_posting_allowed_by_operator_assumption_not_campaign_evidence'), true);
+  assert.equal(result.platform_submission_limit, 2);
+  assert.equal(candidate.distribution.cross_posting, 'unknown');
+});
+
+test('operator cross-posting assumption fails closed without an auditable acceptance record', () => {
+  assert.throws(() => normalizeCampaignImport(campaign({
+    operator_assumptions: {
+      cross_posting: {
+        status: 'accepted',
+        accepted_by: '',
+        accepted_at: null,
+        rationale: '',
+      },
+    },
+  })), /require accepted_by/u);
 });
 
 test('shortlist ranks bounded eligible campaigns and Discord card binds the revision', async () => {
@@ -205,7 +293,13 @@ test('shortlist ranks bounded eligible campaigns and Discord card binds the revi
   });
   assert.match(task.task_id, /^TASK-CLIP-CAMPAIGN-[A-F0-9]{16}$/u);
   assert.equal(task.clipping_campaign_decision.revision_hash, shortlist[0].revision_hash);
+  assert.equal(task.clipping_campaign_decision.platform_submission_limit, 1);
   assert.equal(payload.components.length, 1);
+  assert.match(JSON.stringify(payload), /campaign_team/u);
+  assert.match(JSON.stringify(payload), /per_clip/u);
+  assert.match(JSON.stringify(payload), /Approved clips: unknown/u);
+  assert.match(JSON.stringify(payload), /T1 audience required/u);
+  assert.match(JSON.stringify(payload), /Negativity toward Foltyn/u);
   assert.match(payload.embeds[0].footer.text, /does not authorize joining, publication, or marketplace submission/u);
 });
 
@@ -254,8 +348,13 @@ test('campaign extraction prompt distinguishes campaign audio rights and validat
   assert.match(prompt, /campaign_provided_license/u);
   assert.match(prompt, /cross_posting "unknown"/u);
   assert.match(prompt, /eligible-view definition/u);
+  assert.match(prompt, /minimum_scope/u);
+  assert.match(prompt, /Participant count is not approved clip count/u);
   const extracted = parseCampaignExtractionResponse(JSON.stringify(input));
   assert.equal(extracted.external_campaign_id, input.external_campaign_id);
+  assert.equal(extracted.review.approval_actor, 'campaign_team');
+  assert.equal(extracted.payout.terms_by_platform[0].minimum_scope, 'per_clip');
+  assert.equal(extracted.performance_snapshot.approved_clip_count, null);
 });
 
 test('Content Rewards browser discovery is exact-approval gated and read-only', async () => {
@@ -310,4 +409,6 @@ test('normalization retains explicit evidence instead of inferring rights', () =
   assert.equal(normalized.source.permission.status, 'confirmed');
   assert.equal(normalized.rights.underlying_ip_basis, 'operator_risk_acceptance');
   assert.equal(normalized.rights.audio.basis, 'game_dialogue_and_sfx');
+  assert.equal(normalized.review.minimum_engagement_rate_percent, 0.75);
+  assert.equal(normalized.performance_snapshot.participant_count, 25);
 });
