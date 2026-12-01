@@ -2,6 +2,8 @@
 
 This is the phase-1 structure for publishing an already approved ORION short to additional platforms.
 
+Temporary public media for URL-consuming destinations can be routed through the disabled-by-default Cloudflare R2 adapter described in [Cloudflare R2 publication media](cloudflare-r2-publication-media.md). YouTube and Facebook direct uploads remain independent.
+
 The direct Instagram Reels design and rollout checklist live in
 [`instagram-reels-publication.md`](./instagram-reels-publication.md).
 

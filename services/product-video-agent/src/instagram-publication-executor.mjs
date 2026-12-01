@@ -1,9 +1,5 @@
 import { stat } from 'node:fs/promises';
-import {
-  DEFAULT_PUBLICATION_STAGING_BUCKET,
-  DEFAULT_PUBLICATION_STAGING_MAX_BYTES,
-  SupabasePublicationStaging,
-} from './supabase-publication-staging.mjs';
+import { createPublicationStagingClient } from './publication-staging.mjs';
 import {
   InstagramPublicationValidationError,
   resolveInstagramReelApproval,
@@ -328,18 +324,12 @@ export function createInstagramGraphClient(runtimeEnv = {}, target = {}, options
 }
 
 export function createInstagramStagingClient(runtimeEnv = {}, options = {}) {
-  return new SupabasePublicationStaging({
-    supabaseUrl: runtimeEnv.SUPABASE_URL || '',
-    apiKey: runtimeEnv.SUPABASE_SECRET_KEY || '',
-    bucketName: runtimeEnv.INSTAGRAM_STAGING_BUCKET
-      || runtimeEnv.BUFFER_STAGING_BUCKET
-      || DEFAULT_PUBLICATION_STAGING_BUCKET,
-    maxFileBytes: Number(
-      runtimeEnv.INSTAGRAM_STAGING_MAX_FILE_BYTES
-        || runtimeEnv.BUFFER_STAGING_MAX_FILE_BYTES
-        || DEFAULT_PUBLICATION_STAGING_MAX_BYTES,
-    ),
-    fetchImpl: options.fetchImpl,
+  return createPublicationStagingClient(runtimeEnv, {
+    ...options,
+    supabaseBucketName: runtimeEnv.INSTAGRAM_STAGING_BUCKET
+      || runtimeEnv.BUFFER_STAGING_BUCKET,
+    maxFileBytes: runtimeEnv.INSTAGRAM_STAGING_MAX_FILE_BYTES
+      || runtimeEnv.BUFFER_STAGING_MAX_FILE_BYTES,
   });
 }
 
@@ -404,6 +394,7 @@ export async function publishInstagramReel({
   hashFileImpl = hashFileSha256,
   stagingClient = null,
   graphClient = null,
+  onStagingIntent = null,
   onStaged = null,
   onInitialized = null,
   onPublished = null,
@@ -447,11 +438,19 @@ export async function publishInstagramReel({
     publicUrl: normalizeText(publication.metadata?.instagram_staging_public_url),
   };
   if (!containerId) {
-    if (!staged.objectPath || !staged.publicUrl) {
+    const stagedAt = normalizeText(publication.metadata?.instagram_staged_at);
+    if (!staged.objectPath || !staged.publicUrl || !stagedAt) {
       staged = await staging.stageFile({
         publicationId: publication.id,
         filePath: prepared.renderPath,
+        objectPath: staged.objectPath,
         pathPrefix: 'instagram',
+        onIntent: async (intent) => {
+          staged = { ...staged, ...intent };
+          if (typeof onStagingIntent === 'function') {
+            await onStagingIntent({ ...intent, intentAt: asOf });
+          }
+        },
       });
     }
     if (typeof onStaged === 'function') {
