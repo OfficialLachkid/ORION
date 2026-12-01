@@ -278,11 +278,13 @@ test('Content Rewards browser discovery is exact-approval gated and read-only', 
   });
   assert.match(code, /limit = 25/u);
   assert.doesNotMatch(code, /\.click\(|Join Campaign|submit\(/u);
+  assert.doesNotMatch(code, /new URL\(/u);
   const inspectionCode = buildContentRewardsInspectionRunCode({
     allowedOrigins: capability.settings.allowedOrigins,
   });
   assert.match(inspectionCode, /join_required/u);
   assert.doesNotMatch(inspectionCode, /\.click\(|submit\(/u);
+  assert.doesNotMatch(inspectionCode, /new URL\(/u);
 });
 
 test('campaign store uses bounded projections and recognizes Supabase HTTP 402', async () => {
