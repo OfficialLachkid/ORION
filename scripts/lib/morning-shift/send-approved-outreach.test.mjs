@@ -245,6 +245,105 @@ test('sendOneOutreachDraft runs the send + deletes the card when every check pas
   assert.ok(cardDeleted);
 });
 
+test('sendOneOutreachDraft dispatches executor outboundEvents (so #sent-outreach actually gets posted)', async () => {
+  // Before 2026-12-01 the morning-shift sender dropped result.outboundEvents on
+  // the floor, which is why #sent-outreach was empty even though the executor
+  // produced an `outreachSent` task_execution_result event for every send.
+  const dispatched = [];
+  const outreachResultEvent = {
+    channelKey: 'outreachSent',
+    type: 'task_execution_result',
+    message: 'Execution result for TASK-A: Sent drafted email to info@example.nl.',
+    metadata: { taskId: 'TASK-A', emailTo: 'info@example.nl' },
+  };
+  const outcome = await sendOneOutreachDraft(makeTask(), {
+    config: makeConfig(),
+    executeTask: async () => ({
+      outcome: 'completed',
+      outboundEvents: [outreachResultEvent],
+    }),
+    dispatchOutboundEvents: async (_cfg, events) => {
+      dispatched.push(events);
+      return [{ posted: true, channelKey: 'outreachSent' }];
+    },
+    removePersistedPendingTask: () => {},
+    deleteApprovalCard: async () => ({ deleted: true }),
+    discordApi: async () => null,
+    searchApprovalMessageInThreads: async () => null,
+    supabaseFetch: async () => [],
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.sentOutreachPosted, true, 'outcome flags that the sent-outreach card posted');
+  assert.equal(dispatched.length, 1, 'dispatchOutboundEvents must be called exactly once per send');
+  assert.deepEqual(dispatched[0], [outreachResultEvent]);
+});
+
+test('sendOneOutreachDraft dispatches outboundEvents even when the database receipt is pending', async () => {
+  // Gmail already accepted the send — a pending Supabase receipt is an
+  // internal reconciliation concern, so the audit card must still land in
+  // #sent-outreach. Prevents a regression where the receipt-pending branch
+  // would skip the dispatch.
+  const dispatched = [];
+  const outcome = await sendOneOutreachDraft(makeTask(), {
+    config: makeConfig(),
+    executeTask: async () => ({
+      outcome: 'completed',
+      executionResult: { report: { databaseReceiptPending: true } },
+      outboundEvents: [{ channelKey: 'outreachSent', type: 'task_execution_result', message: 'ok', metadata: {} }],
+    }),
+    dispatchOutboundEvents: async (_cfg, events) => {
+      dispatched.push(events);
+      return [{ posted: true, channelKey: 'outreachSent' }];
+    },
+    removePersistedPendingTask: () => {},
+    upsertPersistedPendingTask: () => {},
+    deleteApprovalCard: async () => { throw new Error('must not delete'); },
+    markApprovalCardReceiptPending: async () => ({ updated: true }),
+    discordApi: async () => null,
+    searchApprovalMessageInThreads: async () => null,
+    supabaseFetch: async () => [],
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.receiptPending, true);
+  assert.equal(outcome.sentOutreachPosted, true);
+  assert.equal(dispatched.length, 1);
+});
+
+test('sendOneOutreachDraft swallows a dispatch failure — the actual gmail send still counts as success', async () => {
+  // Discord 500s / rate limits must never fail an already-sent email.
+  const outcome = await sendOneOutreachDraft(makeTask(), {
+    config: makeConfig(),
+    executeTask: async () => ({
+      outcome: 'completed',
+      outboundEvents: [{ channelKey: 'outreachSent', type: 'task_execution_result', message: 'ok', metadata: {} }],
+    }),
+    dispatchOutboundEvents: async () => { throw new Error('discord 500'); },
+    removePersistedPendingTask: () => {},
+    deleteApprovalCard: async () => ({ deleted: true }),
+    discordApi: async () => null,
+    searchApprovalMessageInThreads: async () => null,
+    supabaseFetch: async () => [],
+  });
+  assert.equal(outcome.ok, true, 'dispatch failure must not fail the overall send');
+  assert.equal(outcome.sentOutreachPosted, false, 'but the outcome records that the card did not post');
+});
+
+test('sendOneOutreachDraft does NOT dispatch when executeTask itself failed', async () => {
+  let dispatchCalls = 0;
+  const outcome = await sendOneOutreachDraft(makeTask(), {
+    config: makeConfig(),
+    executeTask: async () => ({ outcome: 'failed', error: { message: 'gmail boom' } }),
+    dispatchOutboundEvents: async () => { dispatchCalls += 1; return []; },
+    removePersistedPendingTask: () => {},
+    deleteApprovalCard: async () => ({ deleted: true }),
+    discordApi: async () => null,
+    searchApprovalMessageInThreads: async () => null,
+    supabaseFetch: async () => [],
+  });
+  assert.equal(outcome.ok, false);
+  assert.equal(dispatchCalls, 0, 'no dispatch when the send never happened');
+});
+
 test('sendOneOutreachDraft reports send failure without removing the task from the store', async () => {
   let removed = false;
   const outcome = await sendOneOutreachDraft(makeTask(), {

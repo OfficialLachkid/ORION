@@ -256,6 +256,51 @@ test('sendOneFollowUp: card-delete THROW is caught (non-fatal) because email is 
   assert.deepEqual(removed, ['TASK-A']);
 });
 
+test('sendOneFollowUp: dispatches executor outboundEvents so #sent-outreach gets posted', async () => {
+  // Same bug as sendOneOutreachDraft — the follow-up sender was dropping
+  // result.outboundEvents on the floor, which is why auto-sent follow-ups
+  // never showed up in #sent-outreach either.
+  const dispatched = [];
+  const resultEvent = {
+    channelKey: 'outreachSent',
+    type: 'task_execution_result',
+    message: 'Execution result for TASK-A: Sent drafted email to lead@example.nl.',
+    metadata: { taskId: 'TASK-A', emailTo: 'lead@example.nl' },
+  };
+  const result = await sendOneFollowUp(makeTask(), {
+    config: makeConfig(),
+    executeTask: async () => ({ outcome: 'completed', outboundEvents: [resultEvent] }),
+    dispatchOutboundEvents: async (_cfg, events) => {
+      dispatched.push(events);
+      return [{ posted: true, channelKey: 'outreachSent' }];
+    },
+    removePersistedPendingTask: () => {},
+    deleteApprovalCard: async () => ({ deleted: true }),
+    discordApi: async () => null,
+    searchApprovalMessageInThreads: async () => null,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.sentOutreachPosted, true);
+  assert.deepEqual(dispatched, [[resultEvent]]);
+});
+
+test('sendOneFollowUp: dispatch failure does NOT fail the overall send (gmail already accepted)', async () => {
+  const result = await sendOneFollowUp(makeTask(), {
+    config: makeConfig(),
+    executeTask: async () => ({
+      outcome: 'completed',
+      outboundEvents: [{ channelKey: 'outreachSent', type: 'task_execution_result', message: 'ok', metadata: {} }],
+    }),
+    dispatchOutboundEvents: async () => { throw new Error('discord 500'); },
+    removePersistedPendingTask: () => {},
+    deleteApprovalCard: async () => ({ deleted: true }),
+    discordApi: async () => null,
+    searchApprovalMessageInThreads: async () => null,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.sentOutreachPosted, false);
+});
+
 test('sendApprovedFollowUps: full happy path — picks follow-ups, sends them, cleans state', async () => {
   const store = [
     makeTask({ task_id: 'TASK-1' }),

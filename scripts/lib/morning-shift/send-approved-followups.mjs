@@ -13,6 +13,7 @@
 // tests wire in fakes.
 
 import { hasValidEmailTld } from '../email-tld-allowlist.mjs';
+import { dispatchMorningShiftOutboundEvents } from './dispatch-outbound-events.mjs';
 
 const DEFAULT_DISCORD_API = 'https://discord.com/api/v10';
 const DEFAULT_SLEEP_MS = 800;
@@ -136,6 +137,11 @@ export async function sendOneFollowUp(task, deps) {
     const message = result?.error?.message || 'executeTask did not complete';
     return { ok: false, skipped: false, taskId: task.task_id, to: task.email_request?.to, error: message };
   }
+  // Mirror the live-runtime's fanOutOutboundEvents — this is the hop
+  // that posts the task_execution_result card to #sent-outreach.
+  const dispatchFn = deps.dispatchOutboundEvents || dispatchMorningShiftOutboundEvents;
+  const dispatchResults = await dispatchFn(deps.config, result.outboundEvents).catch(() => []);
+  const sentOutreachPosted = dispatchResults.some((r) => r?.channelKey === 'outreachSent' && r?.posted);
   if (isDatabaseReceiptPending(result)) {
     deps.upsertPersistedPendingTask(deps.config, {
       ...task,
@@ -157,6 +163,7 @@ export async function sendOneFollowUp(task, deps) {
       to: task.email_request?.to,
       cardUpdated: Boolean(cardResult?.updated),
       cardReason: cardResult?.updated ? null : (cardResult?.reason || null),
+      sentOutreachPosted,
     };
   }
   deps.removePersistedPendingTask(deps.config, task.task_id);
@@ -173,6 +180,7 @@ export async function sendOneFollowUp(task, deps) {
     to: task.email_request?.to,
     cardDeleted: Boolean(cardResult?.deleted),
     cardReason: cardResult?.deleted ? null : (cardResult?.reason || null),
+    sentOutreachPosted,
   };
 }
 
@@ -190,6 +198,7 @@ export async function sendApprovedFollowUps(options) {
     discordApi: discordApiOverride = null,
     deleteApprovalCard: deleteApprovalCardOverride = null,
     markApprovalCardReceiptPending: markApprovalCardReceiptPendingOverride = null,
+    dispatchOutboundEvents: dispatchOutboundEventsOverride = null,
     stdout = process.stdout,
   } = options;
 
@@ -202,6 +211,7 @@ export async function sendApprovedFollowUps(options) {
   const discordApi = discordApiOverride || buildDiscordApi(token, fetchImpl, sleep);
   const doDeleteCard = deleteApprovalCardOverride || deleteApprovalCard;
   const doMarkReceiptPending = markApprovalCardReceiptPendingOverride || markApprovalCardReceiptPending;
+  const doDispatchOutboundEvents = dispatchOutboundEventsOverride || dispatchMorningShiftOutboundEvents;
 
   const pending = loadPersistedPendingTasks(config);
   const picks = pickApprovedFollowUpSends(pending);
@@ -227,6 +237,7 @@ export async function sendApprovedFollowUps(options) {
         upsertPersistedPendingTask,
         deleteApprovalCard: doDeleteCard,
         markApprovalCardReceiptPending: doMarkReceiptPending,
+        dispatchOutboundEvents: doDispatchOutboundEvents,
         discordApi,
         searchApprovalMessageInThreads,
       });
