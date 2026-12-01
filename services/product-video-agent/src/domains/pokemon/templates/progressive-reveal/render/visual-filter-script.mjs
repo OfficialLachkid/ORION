@@ -239,9 +239,22 @@ export function buildVisualFilterScript(plan, template, renderPlan, inputRefs, f
       : [];
     const spritePreparation = `[${spriteInput}:v]fps=${fps},trim=duration=${round.scene_duration_seconds},setpts=PTS-STARTPTS,format=rgba${spriteCropFilter}`;
     if (round.reveal_method === 'pixelated') {
-      // The scale filter exposes the per-frame variable as lowercase `n`.
-      // Progressive alpha masks use uppercase `N`, so their shared helper
-      // cannot be reused for this dynamic scale expression.
+      // Pixel-reveal must drive the scale filter's `w`/`h` expressions from
+      // a value that progresses reliably across output frames. For animated
+      // sources (GIF / video via planner's animated_sprite_path) either
+      // `n/fps` or `t` works. For static PNG sources (the fallback path in
+      // planner.mjs:resolveRenderSpritePath, taken when the animated sprite
+      // is missing) scale's input frame counter can get pinned at 0 because
+      // image2's `-loop 1 -framerate` can deliver reference-counted frames
+      // the filter graph treats as one — pinning the reveal at the first
+      // resolution step and glitching the animation. Two guards:
+      //   1. Drive pixelProgress from `t` (presentation time) rather than
+      //      `n/fps` so the expression reads the per-frame PTS.
+      //   2. Re-stamp the pixel source stream with settb+setpts=N/… before
+      //      the dynamic scale so every output frame carries a distinct,
+      //      monotonically-increasing PTS regardless of what the input
+      //      demuxer emitted. No-op for sources that already produce
+      //      varying frames.
       const pixelAnswerClarity = Math.min(
         1,
         Math.max(0.05, ensureNumber(round.reveal_config?.answer_clarity_progress, 1)),
@@ -249,7 +262,7 @@ export function buildVisualFilterScript(plan, template, renderPlan, inputRefs, f
       const pixelFullSharpenDuration = Number((
         round.reveal_duration_seconds / pixelAnswerClarity
       ).toFixed(3));
-      const pixelProgress = `clip(((n/${fps})-${round.local.reveal_start_seconds})/${pixelFullSharpenDuration},0,${pixelAnswerClarity})`;
+      const pixelProgress = `clip((t-${round.local.reveal_start_seconds})/${pixelFullSharpenDuration},0,${pixelAnswerClarity})`;
       const pixelResolution = buildPixelatedResolutionExpression(
         pixelProgress,
         round.reveal_config?.resolution_steps_px,
@@ -261,7 +274,7 @@ export function buildVisualFilterScript(plan, template, renderPlan, inputRefs, f
         `${spritePreparation},format=rgba,split=2[${pixelSourceLabel}][${answerSourceLabel}]`,
       );
       filters.push(
-        `[${pixelSourceLabel}]scale=w='${pixelResolution}':h='${pixelResolution}':eval=frame:force_original_aspect_ratio=decrease:flags=neighbor,scale=${fittedSpriteWidth}:${fittedSpriteHeight}:force_original_aspect_ratio=decrease:flags=neighbor,format=rgba,setsar=1[${spriteBaseLabel}]`,
+        `[${pixelSourceLabel}]settb=1/${fps},setpts=N/(${fps}*TB),scale=w='${pixelResolution}':h='${pixelResolution}':eval=frame:force_original_aspect_ratio=decrease:flags=neighbor,scale=${fittedSpriteWidth}:${fittedSpriteHeight}:force_original_aspect_ratio=decrease:flags=neighbor,format=rgba,setsar=1[${spriteBaseLabel}]`,
       );
       filters.push(
         `[${answerSourceLabel}]scale=${fittedSpriteWidth}:${fittedSpriteHeight}:force_original_aspect_ratio=decrease:flags=neighbor,format=rgba,setsar=1[${sharpAnswerLabel}]`,

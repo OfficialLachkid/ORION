@@ -234,6 +234,25 @@ test('pixelated reveal progresses from easy to impossible across four GIF rounds
   assert.match(visualFilter.script, /\/32\.167,0,0\.15\)/u);
   assert.match(visualFilter.script, /\/35\.5,0,0\.1\)/u);
 
+  // 2026-12-01: pixel-reveal must drive the dynamic scale from
+  // presentation time (`t`) rather than `n/fps`, and the pixel source
+  // stream must be re-stamped with settb+setpts=N/… so a static-PNG
+  // fallback sprite (planner.resolveRenderSpritePath falls back to
+  // `sprite_path` when `animated_sprite_path` is missing) still emits
+  // distinct per-frame data instead of pinning scale=eval=frame at
+  // the first resolution step and glitching the reveal.
+  assert.match(visualFilter.script, /clip\(\(t-0/u, 'pixelProgress must use presentation time `t`');
+  assert.doesNotMatch(
+    visualFilter.script,
+    /clip\(\(\(n\/\d/u,
+    'pixelProgress must NOT use the input frame counter `n/fps` (static-PNG glitch)',
+  );
+  assert.match(
+    visualFilter.script,
+    /\[round\d+pixelSource\]settb=1\/\d+,setpts=N\/\(\d+\*TB\),scale=w=/u,
+    'pixel source stream must re-stamp timebase + PTS before the dynamic scale',
+  );
+
   const metadata = buildPokeQuizzFallbackPublicationMetadata(plan, { name: 'Poke Quizz' });
   assert.match(metadata.description, /Easy to Impossible/u);
   assert.ok(metadata.hashtags.includes('#pixelchallenge'));
