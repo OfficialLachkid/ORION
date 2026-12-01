@@ -36,6 +36,7 @@ import {
   markApprovalCardReceiptPending,
 } from './send-approved-followups.mjs';
 import { runPresendChecks } from './outreach-presend-checks.mjs';
+import { dispatchMorningShiftOutboundEvents } from './dispatch-outbound-events.mjs';
 import { createSupabaseApiHeaders } from '../../../services/lib/supabase-api-headers.mjs';
 
 // ─── Daily send cap ─────────────────────────────────────────────────
@@ -170,6 +171,11 @@ export async function sendOneOutreachDraft(task, deps) {
     const message = result?.error?.message || 'executeTask did not complete';
     return { ok: false, skipped: false, taskId: task.task_id, to: task.email_request?.to, error: message };
   }
+  // Mirror the live-runtime's fanOutOutboundEvents — this is the hop
+  // that posts the task_execution_result card to #sent-outreach.
+  const dispatchFn = deps.dispatchOutboundEvents || dispatchMorningShiftOutboundEvents;
+  const dispatchResults = await dispatchFn(deps.config, result.outboundEvents).catch(() => []);
+  const sentOutreachPosted = dispatchResults.some((r) => r?.channelKey === 'outreachSent' && r?.posted);
   if (isDatabaseReceiptPending(result)) {
     deps.upsertPersistedPendingTask(deps.config, {
       ...task,
@@ -191,6 +197,7 @@ export async function sendOneOutreachDraft(task, deps) {
       to: task.email_request?.to,
       cardUpdated: Boolean(cardResult?.updated),
       cardReason: cardResult?.updated ? null : (cardResult?.reason || null),
+      sentOutreachPosted,
     };
   }
   deps.removePersistedPendingTask(deps.config, task.task_id);
@@ -207,6 +214,7 @@ export async function sendOneOutreachDraft(task, deps) {
     to: task.email_request?.to,
     cardDeleted: Boolean(cardResult?.deleted),
     cardReason: cardResult?.deleted ? null : (cardResult?.reason || null),
+    sentOutreachPosted,
   };
 }
 
@@ -244,6 +252,7 @@ export async function sendApprovedOutreach(options) {
     discordApi: discordApiOverride = null,
     deleteApprovalCard: deleteApprovalCardOverride = null,
     markApprovalCardReceiptPending: markApprovalCardReceiptPendingOverride = null,
+    dispatchOutboundEvents: dispatchOutboundEventsOverride = null,
     supabaseFetch: supabaseFetchOverride = null,
     leadsTable = 'leads',
     nowIso,
@@ -259,6 +268,7 @@ export async function sendApprovedOutreach(options) {
   const discordApi = discordApiOverride || buildDiscordApi(token, fetchImpl, sleep);
   const doDeleteCard = deleteApprovalCardOverride || deleteApprovalCard;
   const doMarkReceiptPending = markApprovalCardReceiptPendingOverride || markApprovalCardReceiptPending;
+  const doDispatchOutboundEvents = dispatchOutboundEventsOverride || dispatchMorningShiftOutboundEvents;
   const supabaseFetch = supabaseFetchOverride || buildSupabaseFetch(config);
 
   const pending = loadPersistedPendingTasks(config);
@@ -302,6 +312,7 @@ export async function sendApprovedOutreach(options) {
         upsertPersistedPendingTask,
         deleteApprovalCard: doDeleteCard,
         markApprovalCardReceiptPending: doMarkReceiptPending,
+        dispatchOutboundEvents: doDispatchOutboundEvents,
         discordApi,
         searchApprovalMessageInThreads,
         supabaseFetch,
