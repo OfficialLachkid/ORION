@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { buildCampaignShortlist } from './src/campaign-contract.mjs';
 import { buildCampaignShortlistDiscordPayload } from './src/discord-shortlist.mjs';
 import { buildClippingConfigSummary, loadClippingEngineConfig } from './src/config.mjs';
+import { runSupervisedCampaignIntake } from './src/supervised-intake.mjs';
 
 export async function validateClippingEngine(options = {}) {
   const config = await loadClippingEngineConfig(options.configPath, options.projectRoot);
@@ -43,6 +44,14 @@ export async function buildClippingCampaignShortlist({ inputPath, configPath, pr
   };
 }
 
+export async function inspectClippingCampaign({ inputPath, configPath, projectRoot } = {}) {
+  if (!inputPath) throw new Error('Supervised campaign intake requires --input <json-file>.');
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  const request = JSON.parse(await readFile(resolve(root, inputPath), 'utf8'));
+  return runSupervisedCampaignIntake({ request, config, projectRoot: root });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const command = process.argv[2] || 'validate';
   const configFlagIndex = process.argv.indexOf('--config');
@@ -53,6 +62,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ? await validateClippingEngine({ configPath })
     : command === 'shortlist'
       ? await buildClippingCampaignShortlist({ inputPath, configPath })
+      : command === 'inspect-campaign'
+        ? await inspectClippingCampaign({ inputPath, configPath })
       : (() => { throw new Error(`Unsupported clipping command: ${command}`); })();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

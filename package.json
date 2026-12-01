@@ -98,6 +98,7 @@
     "ecommerce:discovery:validate": "node scripts/run-ecommerce-discovery.mjs --validate-only",
     "ecommerce:install-discovery-schedule": "node scripts/install-ecommerce-discovery-schedule.mjs",
     "clipping:validate": "node services/clipping-engine/index.mjs validate",
+    "clipping:inspect-campaign": "node services/clipping-engine/index.mjs inspect-campaign",
     "clipping:test": "node --test services/clipping-engine/test/*.test.mjs",
     "clipping:test:integration": "node --test services/clipping-engine/test/postgres-concurrency.test.mjs",
     "github:open-pr": "node scripts/open-github-pr.mjs",

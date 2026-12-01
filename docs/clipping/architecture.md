@@ -1,6 +1,6 @@
 # ORION Clipping Engine architecture and roadmap
 
-Status: Phase 1 foundation merged and synced to the Mac on 2026-11-29. The Phase 2 intake core now has a strict campaign contract, bounded read-only Content Rewards browser adapter, deterministic/local qualification, compact Supabase store, Discord payload builder and disposable-database CI coverage. It is not yet connected to a live worker or Discord sender. Configuration and both pilot profiles remain disabled. No live discovery, media processing, publication, marketplace submission, clipping schedule or deployed migration exists yet. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
+Status: Phase 1 foundation and the Phase 2 intake contract are merged and synced to the Mac. A supervised one-shot command now connects an exact approved campaign URL to bounded read-only Content Rewards inspection, local extraction, deterministic qualification, local-model assessment and a Discord-ready payload. It does not persist or send the payload. Configuration and both pilot profiles remain disabled. No scheduled discovery, media processing, publication, marketplace submission or deployed migration exists yet. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
 
 ## Product boundary
 
@@ -209,6 +209,29 @@ The revision hash covers all normalized decision fields and evidence hashes. Any
 An allowed-platform list is not by itself cross-post permission. Intake records `cross_posting=allowed|required|prohibited|unknown`, per-platform rates/caps and the maximum platform submissions per asset. `unknown` permits at most one approved destination by default. A revision-bound `operator_assumptions.cross_posting=accepted` may allow a bounded multi-platform canary when the operator knowingly accepts the commercial rejection risk; it remains visibly distinct from campaign permission in storage and Discord. Whether permission is explicit or assumed, each platform publication requires a separate approval, receipt, public-state readback and marketplace submission URL.
 
 ## Phase 2 store, worker and resource wiring
+
+The first runtime slice is `npm run clipping:inspect-campaign -- --input <request.json>`. Its request binds the marketplace, search profile and canonical campaign URL to a current permission-evidence revision and an approval for exactly that URL. The command performs no join click and no external write. It returns explicit `manual_join_required`, `manual_login_required`, `inspection_blocked`, `deferred_resource_busy` or `model_processing_failed` states instead of waiting silently. On success it emits the normalized campaign, deterministic assessment, bounded local-model assessment and revision-bound Discord task/payload while reporting `persisted=false` and `discord_posted=false`. Raw page text, cookies and browser-profile paths are excluded from output.
+
+`npm run clipping:validate` prints the current `discovery_approval_revision`. A supervised request uses this contract; `operator_assumptions` is optional and must remain distinct from marketplace evidence:
+
+```json
+{
+  "schema_version": "1.0",
+  "marketplace_key": "content-rewards",
+  "search_profile_key": "gaming-gta-vi-pilot",
+  "campaign_url": "https://contentrewards.com/c/campaigns/example",
+  "discovery_approval": {
+    "approved": true,
+    "approved_at": "2026-12-01T10:00:00.000Z",
+    "revision": "<discovery_approval_revision>",
+    "action": "discovery",
+    "marketplace_key": "content-rewards",
+    "campaign_url": "https://contentrewards.com/c/campaigns/example"
+  }
+}
+```
+
+Campaign review criteria are evidence, not engine policy: approval actor, engagement floor, quality rules and rejection criteria are extracted independently for every campaign. The GTA/Foltyn 0.75% engagement floor must never be copied into another campaign unless that campaign's own evidence states it.
 
 The server-side `ClippingCampaignStore` will use the Supabase service role and compact explicit projections. It inserts immutable campaign revisions, enqueues jobs with the namespace/idempotency uniqueness constraint and uses the migration RPCs for claim, heartbeat, stale recovery and completion. Writes use minimal returns unless a returned identifier is required. The dashboard remains optional and read-only.
 

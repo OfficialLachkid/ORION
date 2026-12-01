@@ -1,17 +1,13 @@
 import { spawn } from 'node:child_process';
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { delimiter, isAbsolute, dirname, resolve } from 'node:path';
 import process from 'node:process';
-import { randomUUID } from 'node:crypto';
 import { parseEnv } from 'node:util';
+import { inspectOllamaRuntime } from './ollama-runtime.mjs';
+import { acquireRuntimeResourceLock } from './runtime-resource-lock.mjs';
+
+export { acquireRuntimeResourceLock as acquireResourceLock } from './runtime-resource-lock.mjs';
+export { inspectOllamaRuntime as inspectOllama } from './ollama-runtime.mjs';
 
 export const ECOMMERCE_DISCOVERY_RESULT_SCHEMA = 'orion-ecommerce-discovery-run.v1';
 export const DISCOVERY_BATCH_SCHEMA = 'product-discovery-batch.v1';
@@ -217,51 +213,6 @@ export function summarizeDiscoveryBatch(value, exitCode = 0) {
   };
 }
 
-function processExists(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function acquireResourceLock(lockPath, options = {}) {
-  mkdirSync(dirname(lockPath), { recursive: true });
-  if (existsSync(lockPath)) {
-    try {
-      const existing = JSON.parse(readFileSync(lockPath, 'utf8'));
-      if (processExists(Number(existing.pid))) {
-        throw new Error(`Resource lock is already held: ${lockPath}`);
-      }
-      unlinkSync(lockPath);
-    } catch (error) {
-      if (error instanceof SyntaxError) throw new Error(`Resource lock is unreadable: ${lockPath}`);
-      if (String(error?.message || '').startsWith('Resource lock is already held:')) throw error;
-      if (existsSync(lockPath)) throw error;
-    }
-  }
-  const token = randomUUID();
-  let descriptor;
-  try {
-    descriptor = openSync(lockPath, 'wx');
-    writeFileSync(descriptor, JSON.stringify({ pid: process.pid, token, startedAt: new Date().toISOString() }));
-  } catch (error) {
-    if (descriptor !== undefined) closeSync(descriptor);
-    throw new Error(`Could not acquire resource lock: ${lockPath}`, { cause: error });
-  }
-  closeSync(descriptor);
-  return () => {
-    try {
-      const current = JSON.parse(readFileSync(lockPath, 'utf8'));
-      if (current.token === token) unlinkSync(lockPath);
-    } catch {
-      // Never remove another process's lock when ownership cannot be proven.
-    }
-  };
-}
-
 export function localDateInTimeZone(date = new Date(), timeZone = 'Europe/Amsterdam') {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
@@ -279,22 +230,6 @@ export function ensurePilotIsActive(pilotEnd, now = new Date()) {
   if (localDateInTimeZone(now) >= pilotEnd) {
     throw new EcommerceDiscoveryPilotEndedError(pilotEnd);
   }
-}
-
-export async function inspectOllama({ baseUrl, model, fetchImpl = fetch, requireIdle = false }) {
-  const normalizedBaseUrl = String(baseUrl || '').replace(/\/+$/u, '');
-  if (!normalizedBaseUrl || !model) throw new Error('Ollama configuration is incomplete.');
-  const tagsResponse = await fetchImpl(`${normalizedBaseUrl}/api/tags`, { signal: AbortSignal.timeout(5_000) });
-  if (!tagsResponse.ok) throw new Error(`Ollama model inventory returned HTTP ${tagsResponse.status}.`);
-  const tags = await tagsResponse.json();
-  const installed = (Array.isArray(tags.models) ? tags.models : []).some((entry) => entry?.name === model);
-  if (!installed) throw new Error('The configured Ollama model is not installed.');
-  const psResponse = await fetchImpl(`${normalizedBaseUrl}/api/ps`, { signal: AbortSignal.timeout(5_000) });
-  if (!psResponse.ok) throw new Error(`Ollama process inventory returned HTTP ${psResponse.status}.`);
-  const ps = await psResponse.json();
-  const loadedModelCount = Array.isArray(ps.models) ? ps.models.length : 0;
-  if (requireIdle && loadedModelCount > 0) throw new Error('Ollama is already in use; ecommerce discovery did not start.');
-  return { installed: true, loadedModelCount };
 }
 
 function discoveryCommand(config, validate) {
@@ -350,7 +285,7 @@ export async function runEcommerceDiscovery(options) {
     throw new Error('The ecommerce discovery pilot plan must contain exactly two jobs.');
   }
   if (validateOnly) {
-    const ollama = await inspectOllama({
+    const ollama = await inspectOllamaRuntime({
       baseUrl: ecommerceEnv.OLLAMA_BASE_URL,
       model: ecommerceEnv.OLLAMA_MODEL,
       fetchImpl,
@@ -366,11 +301,11 @@ export async function runEcommerceDiscovery(options) {
     };
   }
 
-  const releaseDiscoveryLock = acquireResourceLock(config.lockPath);
+  const releaseDiscoveryLock = acquireRuntimeResourceLock(config.lockPath);
   let releaseOllamaLock;
   try {
-    releaseOllamaLock = acquireResourceLock(config.ollamaLockPath);
-    await inspectOllama({
+    releaseOllamaLock = acquireRuntimeResourceLock(config.ollamaLockPath);
+    await inspectOllamaRuntime({
       baseUrl: ecommerceEnv.OLLAMA_BASE_URL,
       model: ecommerceEnv.OLLAMA_MODEL,
       fetchImpl,

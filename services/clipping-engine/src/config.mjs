@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { ClippingEngineConfigSchema } from './schemas.mjs';
+import { createMarketplacePermissionRevision } from './automation-policy.mjs';
 
 export const DEFAULT_CLIPPING_CONFIG_PATH = 'config/clipping/engine.example.json';
 
@@ -23,6 +24,11 @@ export function buildClippingConfigSummary(config) {
       key: profile.key,
       channel_profile_key: profile.channel_profile_key,
       enabled: profile.enabled,
+    })),
+    marketplace_permissions: config.marketplaces.map((marketplace) => ({
+      key: marketplace.key,
+      discovery_mode: marketplace.discovery.mode,
+      discovery_approval_revision: createMarketplacePermissionRevision(marketplace, 'discovery') || null,
     })),
     budgets: config.budgets,
   };
