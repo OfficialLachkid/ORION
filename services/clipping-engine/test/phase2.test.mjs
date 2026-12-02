@@ -20,6 +20,7 @@ import {
 } from '../src/content-rewards-browser.mjs';
 import { buildCampaignShortlistDiscordPayload } from '../src/discord-shortlist.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
+import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
 
 const NOW = new Date('2026-11-30T12:00:00.000Z');
 
@@ -300,7 +301,7 @@ test('shortlist ranks bounded eligible campaigns and Discord card binds the revi
   assert.match(JSON.stringify(payload), /Approved clips: unknown/u);
   assert.match(JSON.stringify(payload), /T1 audience required/u);
   assert.match(JSON.stringify(payload), /Negativity toward Foltyn/u);
-  assert.match(payload.embeds[0].footer.text, /does not authorize joining, publication, or marketplace submission/u);
+  assert.match(payload.embeds[0].footer.text, /does not authorize publication or marketplace submission/u);
 });
 
 test('local model prompt treats campaign text as untrusted and response cannot add revisions', async () => {
@@ -357,18 +358,19 @@ test('campaign extraction prompt distinguishes campaign audio rights and validat
   assert.equal(extracted.performance_snapshot.approved_clip_count, null);
 });
 
-test('Content Rewards browser discovery is exact-approval gated and read-only', async () => {
+test('Content Rewards browser discovery uses standing authorization and remains read-only', async () => {
   const { config, searchProfile } = await context();
   const marketplace = config.marketplaces.find((item) => item.key === 'content-rewards');
+  const permissionRevision = createMarketplacePermissionRevision(marketplace, 'discovery');
   const capability = probeContentRewardsBrowser({
     marketplace,
-    approval: { approved: true, approved_at: NOW.toISOString(), revision: 'terms-rev-1' },
-    expectedRevision: 'terms-rev-1',
+    expectedRevision: permissionRevision,
     env: { CLIPPING_CONTENT_REWARDS_PROFILE_DIR: '/tmp/content-rewards-profile' },
     fsExists: () => true,
-    asOf: NOW,
+    asOf: new Date('2026-12-02T12:00:00.000Z'),
   });
   assert.equal(capability.canRun, true);
+  assert.equal(capability.policy.reason, 'standing_operator_authorization');
   const code = buildContentRewardsDiscoveryRunCode({
     allowedOrigins: capability.settings.allowedOrigins,
     includeTerms: searchProfile.topic.include_terms,

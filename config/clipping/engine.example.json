@@ -1,11 +1,13 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
   "budgets": {
-    "max_candidates_per_run": 25,
-    "max_runs_per_day": 2,
+    "max_candidates_per_run": 500,
+    "local_model_batch_size": 25,
+    "max_inspection_joins_per_run": 20,
+    "max_runs_per_day": 12,
     "max_in_flight_inference_jobs": 1,
     "supabase_egress_target_mb_per_month": 2,
     "supabase_egress_review_mb_per_month": 5
@@ -36,13 +38,37 @@
       "key": "content-rewards",
       "label": "Content Rewards",
       "discovery": {
-        "mode": "operator_supervised_browser",
+        "mode": "operator_authorized_browser",
         "authorization": "operator_authorized",
         "permission_evidence": {
           "source_url": "https://contentrewards.com/terms",
           "verified_at": "2026-11-30T12:00:00.000Z",
           "expires_at": "2027-02-28T12:00:00.000Z",
-          "note": "Read-only, bounded discovery after exact Discord approval. This records operator authorization and a current terms review; it is not marketplace API permission. Joining and submission remain manual."
+          "note": "Bounded read-only discovery under standing operator authorization. This records operator authorization and a current terms review; it is not marketplace API permission."
+        },
+        "standing_authorization": {
+          "approved": true,
+          "approved_by": "operator",
+          "approved_at": "2026-12-02T00:00:00.000+01:00",
+          "revision": "content-rewards-discovery-v1",
+          "note": "ORION may run bounded read-only Content Rewards discovery without a per-run Discord approval."
+        }
+      },
+      "inspection_join": {
+        "mode": "operator_authorized_browser",
+        "authorization": "operator_authorized",
+        "permission_evidence": {
+          "source_url": "https://contentrewards.com/terms",
+          "verified_at": "2026-11-30T12:00:00.000Z",
+          "expires_at": "2027-02-28T12:00:00.000Z",
+          "note": "The operator authorizes a narrow join-for-inspection mutation. This is not marketplace permission and does not authorize campaign acceptance, publication, or submission."
+        },
+        "standing_authorization": {
+          "approved": true,
+          "approved_by": "operator",
+          "approved_at": "2026-12-02T00:00:00.000+01:00",
+          "revision": "content-rewards-inspection-join-v1",
+          "note": "ORION may join a discovered campaign only to reveal its full terms, persist a receipt, read back the result, and then request final campaign acceptance in Discord."
         }
       },
       "submission": {
@@ -50,13 +76,15 @@
         "authorization": "unverified"
       },
       "discovery_settings": {
-        "start_url": "https://contentrewards.com/creators",
+        "start_url": "https://contentrewards.com/c/discover",
         "allowed_origins": [
           "https://contentrewards.com",
           "https://beta.contentrewards.com"
         ],
         "profile_dir_env": "CLIPPING_CONTENT_REWARDS_PROFILE_DIR",
-        "max_pages_per_run": 2
+        "max_pages_per_run": 2,
+        "max_scroll_passes_per_run": 40,
+        "max_runtime_seconds_per_run": 120
       }
     },
     {

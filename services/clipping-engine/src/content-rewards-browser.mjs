@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { evaluateMarketplaceAutomation } from './automation-policy.mjs';
+import {
+  evaluateInspectionJoinAuthorization,
+  evaluateMarketplaceAutomation,
+} from './automation-policy.mjs';
 
 function parseJson(value) {
   try {
@@ -37,6 +40,8 @@ export function resolveContentRewardsBrowserSettings(marketplace, env = process.
     startUrl: String(settings.start_url || '').trim(),
     allowedOrigins: settings.allowed_origins || [],
     maxPagesPerRun: Number(settings.max_pages_per_run || 1),
+    maxScrollPassesPerRun: Number(settings.max_scroll_passes_per_run || 20),
+    maxRuntimeSecondsPerRun: Number(settings.max_runtime_seconds_per_run || 60),
     headed: String(env?.CLIPPING_BROWSER_HEADED || '').toLowerCase() === 'true',
   };
 }
@@ -59,13 +64,25 @@ export function probeContentRewardsBrowser({ marketplace, approval, expectedRevi
   return { canRun: true, reason: 'configured', policy, settings };
 }
 
-export function buildContentRewardsDiscoveryRunCode({ allowedOrigins, includeTerms, excludeTerms, limit = 25 }) {
-  const boundedLimit = Math.max(1, Math.min(25, Number(limit || 25)));
+export function buildContentRewardsDiscoveryRunCode({
+  allowedOrigins,
+  includeTerms = [],
+  excludeTerms = [],
+  limit = 500,
+  maxScrollPasses = 20,
+  maxRuntimeMs = 60_000,
+}) {
+  const boundedLimit = Math.max(1, Math.min(1000, Number(limit || 500)));
+  const boundedScrollPasses = Math.max(1, Math.min(100, Number(maxScrollPasses || 20)));
+  const boundedRuntimeMs = Math.max(10_000, Math.min(600_000, Number(maxRuntimeMs || 60_000)));
   return `async (page) => {
     const allowedOrigins = ${JSON.stringify(allowedOrigins)};
     const includeTerms = ${JSON.stringify(includeTerms || [])}.map((value) => String(value).toLowerCase());
     const excludeTerms = ${JSON.stringify(excludeTerms || [])}.map((value) => String(value).toLowerCase());
     const limit = ${boundedLimit};
+    const maxScrollPasses = ${boundedScrollPasses};
+    const maxRuntimeMs = ${boundedRuntimeMs};
+    const startedAt = Date.now();
     await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
     await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
     const currentLocation = await page.evaluate(() => ({
@@ -79,9 +96,20 @@ export function buildContentRewardsDiscoveryRunCode({ allowedOrigins, includeTer
     if (/sign in|send you a 6 digit code|continue with google/i.test(bodyText) && /login|sign-in|enter/i.test(currentLocation.pathname)) {
       return { status: 'login_required', url: page.url(), candidates: [] };
     }
+    let unchangedPasses = 0;
+    let previousLinkCount = 0;
+    for (let pass = 0; pass < maxScrollPasses && Date.now() - startedAt < maxRuntimeMs; pass += 1) {
+      const linkCount = await page.locator('a[href*="/c/campaigns/"]').count().catch(() => 0);
+      if (linkCount >= limit) break;
+      unchangedPasses = linkCount === previousLinkCount ? unchangedPasses + 1 : 0;
+      if (unchangedPasses >= 3) break;
+      previousLinkCount = linkCount;
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
+      await page.waitForTimeout(500);
+    }
     const candidates = await page.evaluate(({ includeTerms: includes, excludeTerms: excludes, limit: maximum }) => {
       const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
-      const campaignLinks = Array.from(document.querySelectorAll('a[href*="/campaign"], a[href*="/c/"]'));
+      const campaignLinks = Array.from(document.querySelectorAll('a[href*="/c/campaigns/"]'));
       const seen = new Set();
       const rows = [];
       for (const link of campaignLinks) {
@@ -100,7 +128,12 @@ export function buildContentRewardsDiscoveryRunCode({ allowedOrigins, includeTer
       }
       return rows;
     }, { includeTerms, excludeTerms, limit });
-    return { status: 'discovered', url: page.url(), candidates };
+    return {
+      status: 'discovered',
+      url: page.url(),
+      candidates,
+      scan: { elapsed_ms: Date.now() - startedAt, candidate_limit: limit },
+    };
   }`;
 }
 
@@ -200,7 +233,7 @@ export async function runContentRewardsInspection({
 
 export async function runContentRewardsDiscovery({
   marketplace,
-  searchProfile,
+  searchProfile = null,
   approval,
   expectedRevision,
   env = process.env,
@@ -208,7 +241,7 @@ export async function runContentRewardsDiscovery({
   cliRunner = defaultCliRunner,
   fsExists,
   cwd = process.cwd(),
-  limit = 25,
+  limit = 500,
 } = {}) {
   const capability = probeContentRewardsBrowser({
     marketplace,
@@ -243,9 +276,11 @@ export async function runContentRewardsDiscovery({
   try {
     const runCode = buildContentRewardsDiscoveryRunCode({
       allowedOrigins: settings.allowedOrigins,
-      includeTerms: searchProfile.topic.include_terms,
-      excludeTerms: searchProfile.topic.exclude_terms,
+      includeTerms: searchProfile?.topic?.include_terms || [],
+      excludeTerms: searchProfile?.topic?.exclude_terms || [],
       limit,
+      maxScrollPasses: settings.maxScrollPassesPerRun,
+      maxRuntimeMs: settings.maxRuntimeSecondsPerRun * 1000,
     });
     const result = cliRunner(settings.executable, [
       '-s', settings.sessionName,
@@ -264,8 +299,11 @@ export async function runContentRewardsDiscovery({
     const payload = typeof outer.result === 'string' ? (parseJson(outer.result) || {}) : outer;
     return {
       status: String(payload.status || 'unknown'),
-      candidates: Array.isArray(payload.candidates) ? payload.candidates.slice(0, Math.min(25, limit)) : [],
+      candidates: Array.isArray(payload.candidates)
+        ? payload.candidates.slice(0, Math.min(1000, limit))
+        : [],
       sourceUrl: String(payload.url || settings.startUrl),
+      scan: payload.scan || null,
       capability,
     };
   } finally {
@@ -273,6 +311,152 @@ export async function runContentRewardsDiscovery({
       cwd,
       env,
       timeoutMs: 15_000,
+    });
+  }
+}
+
+export function buildContentRewardsInspectionJoinRunCode({ allowedOrigins, campaignUrl }) {
+  return `async (page) => {
+    const allowedOrigins = ${JSON.stringify(allowedOrigins)};
+    const expectedUrl = ${JSON.stringify(campaignUrl)};
+    const normalizeUrl = (value) => String(value || '').replace(/\\\/$/u, '');
+    const observe = async () => page.evaluate(() => {
+      const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+      const body = normalize(document.body?.innerText || '');
+      const joinButtons = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+        .filter((element) => /^join campaign$/i.test(normalize(element.textContent)));
+      const dialog = document.querySelector('[role="dialog"], dialog[open]');
+      return {
+        body: body.slice(0, 12000),
+        join_button_count: joinButtons.length,
+        hidden_evidence: /visible once you join|join to view|join campaign to view/i.test(body),
+        confirmation_visible: Boolean(dialog && /join campaign/i.test(normalize(dialog.textContent))),
+      };
+    });
+    await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
+    await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+    const location = await page.evaluate(() => ({ origin: location.origin, href: location.href }))
+      .catch(() => ({ origin: '', href: '' }));
+    if (!allowedOrigins.includes(location.origin) || normalizeUrl(location.href) !== normalizeUrl(expectedUrl)) {
+      return { status: 'blocked_target', url: page.url(), join_attempted: false };
+    }
+    const before = await observe();
+    if (/sign in|send you a 6 digit code|continue with google/i.test(before.body)) {
+      return { status: 'login_required', url: page.url(), join_attempted: false, before };
+    }
+    if (!before.hidden_evidence && before.join_button_count === 0) {
+      return { status: 'already_joined', url: page.url(), join_attempted: false, before };
+    }
+    if (!before.hidden_evidence || before.join_button_count < 1 || before.join_button_count > 2) {
+      return { status: 'ambiguous_precondition', url: page.url(), join_attempted: false, before };
+    }
+    const buttons = page.getByRole('button', { name: /^Join Campaign$/i });
+    const buttonCount = await buttons.count().catch(() => 0);
+    if (buttonCount < 1 || buttonCount > 2) {
+      return { status: 'ambiguous_precondition', url: page.url(), join_attempted: false, before };
+    }
+    await buttons.first().click({ timeout: 10000 });
+    await page.waitForTimeout(1500);
+    await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+    const after = await observe();
+    if (/sign in|send you a 6 digit code|continue with google/i.test(after.body)) {
+      return { status: 'login_required_after_attempt', url: page.url(), join_attempted: true, before, after };
+    }
+    if (after.confirmation_visible) {
+      return { status: 'confirmation_contract_unverified', url: page.url(), join_attempted: true, before, after };
+    }
+    if (!after.hidden_evidence && after.join_button_count === 0) {
+      return { status: 'joined_and_verified', url: page.url(), join_attempted: true, before, after };
+    }
+    return { status: 'ambiguous_after_attempt', url: page.url(), join_attempted: true, before, after };
+  }`;
+}
+
+function validateInspectionJoinIntent(intent, campaignUrl, policyRevision) {
+  if (intent?.job_type !== 'join_campaign_for_inspection' || intent?.status !== 'running') {
+    throw new Error('Inspection join requires a claimed running join_campaign_for_inspection job.');
+  }
+  if (!intent.claim_token || !intent.idempotency_key) {
+    throw new Error('Inspection join requires a claim token and idempotency key.');
+  }
+  if (intent?.input_ref?.campaign_url !== campaignUrl
+      || intent?.input_ref?.policy_revision !== policyRevision) {
+    throw new Error('Inspection join intent does not match the campaign URL and policy revision.');
+  }
+}
+
+export async function runContentRewardsInspectionJoin({
+  marketplace,
+  campaignUrl,
+  expectedRevision,
+  intent,
+  env = process.env,
+  asOf = new Date(),
+  cliRunner = defaultCliRunner,
+  fsExists = existsSync,
+  cwd = process.cwd(),
+} = {}) {
+  const policy = evaluateInspectionJoinAuthorization({ marketplace, expectedRevision, asOf });
+  const settings = resolveContentRewardsBrowserSettings(marketplace, env);
+  if (!policy.allowed) return { status: 'blocked', policy, settings };
+  validateInspectionJoinIntent(intent, campaignUrl, expectedRevision);
+  if (!settings.profileDir) return { status: 'blocked', reason: 'browser_profile_not_configured', policy, settings };
+  if (!fsExists(settings.profileDir)) return { status: 'blocked', reason: 'browser_profile_missing', policy, settings };
+  const target = new URL(campaignUrl);
+  if (target.protocol !== 'https:' || target.username || target.password
+      || !settings.allowedOrigins.includes(target.origin)
+      || !/^\/c\/campaigns\/[^/]+\/?$/u.test(target.pathname)) {
+    return { status: 'blocked_target', policy, sourceUrl: target.toString() };
+  }
+
+  const openArgs = [
+    '-s', settings.sessionName,
+    'open', target.toString(),
+    '--browser', settings.browser,
+    '--persistent',
+    '--profile', settings.profileDir,
+    '--json',
+  ];
+  if (settings.headed) openArgs.splice(openArgs.length - 1, 0, '--headed');
+  const opened = cliRunner(settings.executable, openArgs, { cwd, env, timeoutMs: 90_000 });
+  if (!opened.ok) {
+    return { status: 'browser_open_failed', policy, error: opened.stderr || opened.stdout || opened.error };
+  }
+  try {
+    const result = cliRunner(settings.executable, [
+      '-s', settings.sessionName,
+      'run-code', buildContentRewardsInspectionJoinRunCode({
+        allowedOrigins: settings.allowedOrigins,
+        campaignUrl: target.toString(),
+      }),
+      '--json',
+    ], { cwd, env, timeoutMs: 120_000 });
+    if (!result.ok) {
+      return { status: 'browser_run_failed', policy, error: result.stderr || result.stdout || result.error };
+    }
+    const outer = parseJson(result.stdout) || {};
+    const payload = typeof outer.result === 'string' ? (parseJson(outer.result) || {}) : outer;
+    return {
+      status: String(payload.status || 'unknown'),
+      receipt: {
+        schema_version: '1.0',
+        action: 'join_campaign_for_inspection',
+        campaign_url: target.toString(),
+        policy_revision: expectedRevision,
+        idempotency_key: intent.idempotency_key,
+        observed_at: asOf.toISOString(),
+        join_attempted: payload.join_attempted === true,
+        readback_status: String(payload.status || 'unknown'),
+      },
+      observed: {
+        before: payload.before || null,
+        after: payload.after || null,
+      },
+      policy,
+    };
+  } finally {
+    cliRunner(settings.executable, ['-s', settings.sessionName, 'close'], {
+      cwd, env, timeoutMs: 15_000,
     });
   }
 }

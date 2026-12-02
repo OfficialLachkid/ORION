@@ -1,6 +1,6 @@
 # ORION Clipping Engine architecture and roadmap
 
-Status: Phase 1 foundation and the Phase 2 intake contract are merged and synced to the Mac. A supervised one-shot command now connects an exact approved campaign URL to bounded read-only Content Rewards inspection, local extraction, deterministic qualification, local-model assessment and a Discord-ready payload. It does not persist or send the payload. Configuration and both pilot profiles remain disabled. No scheduled discovery, media processing, publication, marketplace submission or deployed migration exists yet. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
+Status: Phase 1 foundation and the supervised Phase 2 intake contract are merged. The current implementation branch adds broad Content Rewards discovery, deterministic niche routing, a standing operator authorization for autonomous join-for-inspection, durable one-attempt join jobs and a fail-closed browser adapter with readback receipts. The adapter is not enabled: the dedicated browser profile must first be authenticated and the real confirmation UI must be observed in a supervised canary. Configuration and all profiles remain disabled. No schedule, media processing, publication, marketplace submission or deployed migration exists yet. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
 
 ## Product boundary
 
@@ -30,8 +30,9 @@ ORION must always state whether a step is automatic, waiting for the operator or
 
 | Stage | Phase 1 today | Intended pilot behavior | Human responsibility |
 | --- | --- | --- | --- |
-| Find campaign | Manual | ORION may search only an authorized API/feed/browser adapter; otherwise it creates an import task | Choose/import a campaign when discovery is manual |
-| Inspect terms and source rights | Manual | ORION normalizes and checks required fields, revisions, expiry and conflicts | Supply evidence and accept or reject the exact campaign revision |
+| Find campaign | Manual | ORION performs one broad bounded marketplace scan, then routes candidates into all matching niche/channel profiles | Request an ad-hoc scan only when the future schedule is insufficient |
+| Join to reveal hidden terms | Manual | Under the versioned standing authorization, ORION may join only for inspection after deterministic/model prequalification; every mutation has intent, one attempt and readback | Re-authenticate or review ambiguous UI/results; no per-campaign join approval |
+| Inspect terms and source rights | Manual | ORION normalizes and checks required fields, revisions, expiry and conflicts after joining | Accept or reject the exact fully inspected campaign revision in Discord |
 | Qualify campaign | Unavailable | ORION runs bounded deterministic checks plus one local-model assessment | Review only exceptions and the Discord shortlist |
 | Obtain source | Manual | ORION downloads only from an authorized source listed in the accepted campaign | Resolve missing access or source permission |
 | Transcribe, select, cut and render | Manual | ORION produces resumable T7 artifacts under shared resource locks | Give revision feedback when a rendered candidate fails creative review |
@@ -41,17 +42,19 @@ ORION must always state whether a step is automatic, waiting for the operator or
 | Submit published URL | Manual | API/browser only after adapter authorization; otherwise ORION prepares a complete manual task | Submit the URL while the adapter remains manual |
 | Reconcile views and payout | Manual | Bounded snapshots from an authorized adapter | Resolve disputes and make economic decisions |
 
-The first useful automation slice ends at a Discord campaign shortlist. The operator imports or supplies a campaign and its rights evidence; ORION normalizes, qualifies and explains it; the operator accepts one exact revision. Publication and marketplace submission are not implied by that acceptance.
+The first useful automation slice ends at a Discord campaign shortlist. ORION may discover and join a prequalified campaign to reveal its hidden terms without another operator click. This authority comes from a versioned operator policy, not from the model: the model may rank a candidate but cannot authorize the external mutation. ORION then normalizes, qualifies and explains the full campaign; the operator's only campaign-level gate is accepting or rejecting that exact revision. Publication and marketplace submission are not implied by that acceptance.
 
 ## External reference pattern
 
 The [GTA VI clipping demonstration shared in issue discussion](https://www.youtube.com/watch?v=aaTqimE1J9w) uses a repeating `scout -> verify/deduplicate -> edit -> QA -> schedule -> learn` loop. Useful ideas for ORION are contact-sheet verification instead of trusting titles, hook/payoff checks, resumable artifacts, performance feedback, a supervised first batch, concise run reports and a one-command kill switch.
 
-ORION does not copy the unsafe shortcuts in that example. It will not automate account warm-up, scrolling, likes, comments or profile edits; scrape platforms without authorization; let an agent silently change policy; or begin with two-hour autopublishing. The pilot remains capped at two intake runs per day and all publication stays approval-gated. Learning initially produces versioned recommendations for human acceptance rather than self-modifying production rules.
+ORION does not copy the unsafe shortcuts in that example. It will not automate account warm-up, likes, comments or profile edits; scrape platforms without authorization; let an agent silently change policy; or begin with autopublishing. Marketplace page scrolling is allowed only inside the bounded discovery adapter. All publication stays approval-gated. Learning initially produces versioned recommendations for human acceptance rather than self-modifying production rules.
 
 ## Dynamic profiles
 
-Workers consume marketplace, channel and search-profile registries. They must not contain GTA VI, a channel ID or a marketplace URL as business-logic constants.
+Workers consume marketplace, channel and search-profile registries. They must not contain GTA VI, a channel ID or a marketplace URL as business-logic constants. Discovery is marketplace-wide first: one public scan is deduplicated and routed to every matching search profile. The local model evaluates only routed survivors in bounded batches. This avoids repeating the same browser work for gaming, podcasts and future categories, while still allowing a campaign to match multiple profiles.
+
+Campaign count is a result of fit, rights, deadlines, economics and available production capacity, not a hardcoded business target. Safety ceilings still bound each browser run, model batch and mutation burst. A future allocator may keep several compatible campaigns active and trigger discovery when a channel has no viable work, an accepted campaign is expiring or exhausted, rejection rates rise, or the operator requests a refresh.
 
 The first profile is `gaming-gta-vi-pilot`, mapped to a disabled `gaming-pilot` channel. `podcast-proof-profile` is the second fixture proving the schema is category-agnostic. Future gaming, podcast, education and other channels are registry additions.
 
@@ -81,17 +84,20 @@ Each adapter declares discovery and submission separately:
 - `authorized_api`: a documented API and permission evidence exist;
 - `authorized_browser`: written/published permission exists for narrow browser automation;
 - `operator_supervised_browser`: the operator accepts a current terms review for bounded, read-only navigation after an exact Discord approval; this is not represented as marketplace permission and cannot join, submit or publish;
+- `operator_authorized_browser`: a versioned standing operator authorization permits one narrowly defined browser action. Read-only discovery is bounded and mutation actions additionally require durable intent and readback. This is not represented as marketplace permission and cannot accept a campaign, publish or submit;
 - `public_feed`: the published feed explicitly permits the use;
 - `prohibited`: current terms block the action.
 
-Automated actions require current permission evidence plus an exact revision-bound approval. Browser automation must be draft-first, use a dedicated authenticated profile, persist intent before mutation, attempt once, read back the result, reconcile ambiguity before retry and expose a kill switch. The related-video YouTube Studio implementation is an engineering precedent, not cross-platform permission.
+Automated actions require current permission evidence plus either an exact revision-bound approval or an action-specific standing operator authorization. Browser automation must be draft-first, use a dedicated authenticated profile, persist intent before mutation, attempt once, read back the result, reconcile ambiguity before retry and expose a kill switch. The related-video YouTube Studio implementation is an engineering precedent, not cross-platform permission.
+
+Joining is lower risk than campaign acceptance but is not read-only. It can accept marketplace join conditions, consume campaign/account slots, create a visible creator-campaign relationship, trigger anti-automation controls, or mutate the wrong campaign after UI drift. An ambiguous response is especially dangerous because a blind retry could broaden or duplicate the action. The join job therefore has `max_attempts=1`; an already-joined campaign is recorded without clicking; unexpected buttons, redirects, login prompts or an unverified confirmation dialog move the job to durable review.
 
 Current audit result:
 
 | Adapter | Discovery | Submission |
 | --- | --- | --- |
 | Manual/authorized import | human-provided | manual |
-| Content Rewards | bounded read-only supervised browser discovery; joining remains human | manual |
+| Content Rewards | bounded broad browser discovery plus standing-authorized join-for-inspection; disabled pending authenticated-profile and confirmation-UI canary | manual |
 | Vyro | prohibited automated access under current terms | manual |
 | CLIPPING | prohibited automated access under current terms | manual |
 | Clipiy | partnership/API candidate | unverified |
@@ -159,14 +165,16 @@ Ollama inventory, loaded state and execution health are different. A model may r
 
 Heartbeats are database lease renewals, not AI inference. They must never call Claude, Codex, Ollama or another paid model. A running worker sends one compact `heartbeat_orion_job` RPC approximately every two minutes for a 15-minute lease, returning only success. That is at most 30 tiny writes per active job-hour and zero model tokens. Heartbeats stop immediately when the job leaves `running`; idle jobs generate none. Actual response bytes are recorded in the egress ledger and must remain inside the clipping budget.
 
-The watchdog runs at worker startup and on a bounded 15-minute recovery schedule while a local durable marker says clipping work is active or unfinished. Idle 15-minute passes make no Supabase request; a cold recovery sweep runs with the twice-daily intake schedule. Remote checks select only clipping job IDs, status and lease/deadline fields, with a hard limit of 25. The watchdog recovers expired leases, moves exhausted retries to review and updates one Discord incident message per fingerprint. Repeated identical alerts are suppressed for six hours unless severity increases. A critical finding must include the job/campaign ID, last successful stage, elapsed time, evidence path and one recovery action. No job may fail or wait indefinitely without a durable terminal/review state and Discord visibility.
+The watchdog runs at worker startup and on a bounded 15-minute recovery schedule while a local durable marker says clipping work is active or unfinished. Idle 15-minute passes make no Supabase request; a cold recovery sweep will run with the future configured intake trigger. Remote checks select only clipping job IDs, status and lease/deadline fields, with a hard limit of 25. The watchdog recovers expired leases, moves exhausted retries to review and updates one Discord incident message per fingerprint. Repeated identical alerts are suppressed for six hours unless severity increases. A critical finding must include the job/campaign ID, last successful stage, elapsed time, evidence path and one recovery action. No job may fail or wait indefinitely without a durable terminal/review state and Discord visibility.
 
 ## Cost and capacity gate
 
-Initial intake/qualification caps:
+Initial intake/qualification safety ceilings:
 
-- 25 candidates per bounded run;
-- at most two runs per day;
+- up to 500 public cards in one bounded browser scan, stopped earlier when the page is exhausted or the runtime/scroll ceiling is reached;
+- local-model evaluation in batches of at most 25 routed candidates, one in-flight request at a time;
+- at most 20 inspection-join mutations in one run, each represented by a separate one-attempt durable job;
+- no fixed campaign portfolio target: viable work and channel capacity determine how many campaigns proceed;
 - one in-flight local inference job;
 - Supabase egress target below 2 MiB/month, review required at 5 MiB/month;
 - explicit compact projections and a hard row limit of 25;
@@ -177,12 +185,12 @@ Phase 1 has negligible GPU and media-disk load. Qualification uses the existing 
 | Resource | Expected pilot impact | Hard boundary |
 | --- | --- | --- |
 | Supabase | Compact campaign/job rows, claims, decisions and receipts; target under 2 MiB/month | Review/disable recurring intake at 5 MiB/month |
-| Marketplace APIs | Zero until an adapter has documented authorization and quota | No browser/API calls from the foundation PR |
-| Local model | At most one bounded 8B qualification request at a time | Shared Ollama lock, timeout and smoke test |
+| Marketplace APIs/browser | No marketplace API. Bounded public browser discovery; inspection joins only under standing operator policy | One click attempt per durable join job; UI ambiguity stops in review |
+| Local model | One bounded 8B qualification request at a time; candidates are batched after deterministic routing | Shared Ollama lock, timeout and smoke test; model cannot authorize joins |
 | CPU/GPU | Qualification only; no transcription, rendering or FLUX work in Phase 1 | Resource waits stay queued instead of competing |
 | Mac disk | Repository plus bounded JSON/scratch only | No raw video; abort at the scratch ceiling |
 | T7 | Brief/rights evidence after intake; no media in the foundation PR | Heavy work defers if `/Volumes/T7` is unavailable |
-| Scheduling | None in the foundation PR; later intake is capped at two bounded runs/day | No continuous polling |
+| Scheduling | None in this slice. Later triggers may include daily refresh, no viable campaign, expiry/budget pressure and operator request | No continuous polling; schedules remain config-driven |
 
 ## Phase 2 campaign intake contract
 
@@ -208,9 +216,15 @@ The revision hash covers all normalized decision fields and evidence hashes. Any
 
 An allowed-platform list is not by itself cross-post permission. Intake records `cross_posting=allowed|required|prohibited|unknown`, per-platform rates/caps and the maximum platform submissions per asset. `unknown` permits at most one approved destination by default. A revision-bound `operator_assumptions.cross_posting=accepted` may allow a bounded multi-platform canary when the operator knowingly accepts the commercial rejection risk; it remains visibly distinct from campaign permission in storage and Discord. Whether permission is explicit or assumed, each platform publication requires a separate approval, receipt, public-state readback and marketplace submission URL.
 
+There is no global 2,000-view minimum. The currently observed DJ Tunez Instagram campaign lists a $2 minimum at $1 per 1,000 views, which implies 2,000 views for that platform and revision. Every campaign/platform threshold and its aggregation scope remain independent fields. Discovery may prefer lower reachable thresholds, but an unknown scope goes to review and campaign-wide or participant totals never prove that an individual clip will be paid.
+
 ## Phase 2 store, worker and resource wiring
 
-The first runtime slice is `npm run clipping:inspect-campaign -- --input <request.json>`. Its request binds the marketplace, search profile and canonical campaign URL to a current permission-evidence revision and an approval for exactly that URL. The command performs no join click and no external write. It returns explicit `manual_join_required`, `manual_login_required`, `inspection_blocked`, `deferred_resource_busy` or `model_processing_failed` states instead of waiting silently. On success it emits the normalized campaign, deterministic assessment, bounded local-model assessment and revision-bound Discord task/payload while reporting `persisted=false` and `discord_posted=false`. Raw page text, cookies and browser-profile paths are excluded from output.
+The existing supervised command remains `npm run clipping:inspect-campaign -- --input <request.json>`. It binds an exact campaign URL to a current discovery permission revision and performs no join click. The new autonomous foundation separates three worker stages: broad read-only discovery and routing; `join_campaign_for_inspection`; then full inspection, normalization and final campaign-acceptance card creation.
+
+Before a join click, the store creates a stable idempotent job from marketplace, external campaign ID, canonical URL, search-profile routes and inspection-policy revision. The worker must atomically claim that job. The browser adapter verifies the exact HTTPS origin/path, authentication state, hidden-evidence marker and expected join-button cardinality. It makes at most one click and immediately reads back the joined state. Direct success completes the job with a compact receipt; already joined completes without a click; login, redirect, UI drift, a newly observed confirmation dialog or ambiguous readback moves the claimed job to `review`. The confirmation dialog is intentionally not automated until a supervised canary records its exact contract.
+
+After verified join, ORION runs the existing extraction and qualification path against the revealed terms, persists the campaign revision, and will create or update one Discord message containing the final acceptance decision. Sending/updating that message and dispatching accepted campaigns are the next worker integration step; the current branch provides the policy, browser, routing and durable-store primitives but does not enable them.
 
 `npm run clipping:validate` prints the current `discovery_approval_revision`. A supervised request uses this contract; `operator_assumptions` is optional and must remain distinct from marketplace evidence:
 
@@ -294,7 +308,7 @@ Before the production migration or worker is enabled, CI must start a disposable
 ## Roadmap
 
 1. **Foundation (merged):** config/schema, capability gate, shared durable job migration, lifecycle/watchdog logic and tests. Runtime remains disabled and the migration remains unapplied.
-2. **Authorized intake and Discord shortlist:** disposable migration/concurrency test, store/worker, bounded Content Rewards discovery, manual/export fallback, normalization, hard rights/audio/cross-post checks, local-model ranking and revision-bound campaign acceptance.
+2. **Authorized intake and Discord shortlist (in progress):** broad bounded Content Rewards discovery, cross-profile routing, standing-authorized join-for-inspection, durable one-attempt receipts, normalization, hard rights/audio/cross-post checks, local-model ranking and revision-bound campaign acceptance. Remaining activation work is authenticated-profile/confirmation canary, worker orchestration, persistence and Discord message update.
 3. **One accepted source to reviewed clip:** T7 provisioning, transcript/highlight/contact-sheet/cut/render validation, music policy and revision loop.
 4. **One-account publication pilot:** separate publication approval, shared publisher and public-state readback.
 5. **Submission adapter:** partner/API or explicitly permitted browser adapter; otherwise manual task remains.

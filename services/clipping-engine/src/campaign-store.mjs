@@ -33,6 +33,14 @@ const JOB_PROJECTION = [
   'created_at',
 ].join(',');
 
+const CLAIMED_JOB_PROJECTION = [
+  ...JOB_PROJECTION.split(','),
+  'input_ref',
+  'worker_id',
+  'claim_token',
+  'lease_expires_at',
+].join(',');
+
 export class SupabaseQuotaError extends Error {
   constructor(message = 'Supabase quota or billing limit reached.') {
     super(message);
@@ -175,6 +183,104 @@ export class ClippingCampaignStore {
     return rows?.[0] || null;
   }
 
+  async enqueueInspectionJoin({
+    marketplaceKey,
+    externalCampaignId,
+    campaignUrl,
+    policyRevision,
+    searchProfileKeys = [],
+    priority = 0,
+  }) {
+    const inputRef = {
+      marketplace_key: marketplaceKey,
+      external_campaign_id: externalCampaignId,
+      campaign_url: campaignUrl,
+      policy_revision: policyRevision,
+      search_profile_keys: [...new Set(searchProfileKeys)].sort(),
+    };
+    const inputRevision = createJobInputRevision(inputRef);
+    const idempotencyKey = createJobIdempotencyKey({
+      namespace: 'clipping',
+      jobType: 'join_campaign_for_inspection',
+      subjectId: `${marketplaceKey}:${externalCampaignId}`,
+      inputRevision,
+    });
+    const rows = await this.request(
+      `/rest/v1/orion_jobs?on_conflict=namespace,idempotency_key&select=${JOB_PROJECTION}`,
+      {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates,return=representation',
+        body: [{
+          namespace: 'clipping',
+          job_type: 'join_campaign_for_inspection',
+          subject_id: `${marketplaceKey}:${externalCampaignId}`,
+          idempotency_key: idempotencyKey,
+          input_revision: inputRevision,
+          priority,
+          max_attempts: 1,
+          input_ref: inputRef,
+        }],
+      },
+    );
+    return rows?.[0] || null;
+  }
+
+  async claimClippingJobs({ workerId, limit = 1, leaseSeconds = 900 }) {
+    const boundedLimit = Math.max(1, Math.min(25, Number(limit || 1)));
+    const rows = await this.request(
+      `/rest/v1/rpc/claim_orion_jobs?select=${CLAIMED_JOB_PROJECTION}`,
+      {
+        method: 'POST',
+        body: {
+          p_namespace: 'clipping',
+          p_worker_id: workerId,
+          p_limit: boundedLimit,
+          p_lease_seconds: leaseSeconds,
+        },
+      },
+    );
+    return rows || [];
+  }
+
+  async completeClaimedJob({ jobId, claimToken, outputRef = {}, receipt = {} }) {
+    return this.request('/rest/v1/rpc/complete_orion_job', {
+      method: 'POST',
+      body: {
+        p_job_id: jobId,
+        p_claim_token: claimToken,
+        p_output_ref: outputRef,
+        p_receipt: receipt,
+      },
+    });
+  }
+
+  async markClaimedJobForReview({ jobId, claimToken, receipt = {}, error }) {
+    const filters = [
+      `id=eq.${encodeURIComponent(jobId)}`,
+      `claim_token=eq.${encodeURIComponent(claimToken)}`,
+      'status=eq.running',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/orion_jobs?${filters}&select=id`, {
+      method: 'PATCH',
+      prefer: 'return=representation',
+      body: {
+        status: 'review',
+        worker_id: null,
+        claim_token: null,
+        claimed_at: null,
+        heartbeat_at: null,
+        lease_expires_at: null,
+        next_retry_at: null,
+        receipt,
+        last_error: String(error || 'Inspection join requires review.').slice(0, 1200),
+      },
+    });
+    if (!Array.isArray(rows) || rows.length !== 1) {
+      throw new Error('Claimed inspection-join job could not be moved to review.');
+    }
+    return true;
+  }
+
   async recordDecision({
     campaignId,
     revisionHash,
@@ -206,4 +312,4 @@ export class ClippingCampaignStore {
   }
 }
 
-export { CAMPAIGN_PROJECTION, JOB_PROJECTION };
+export { CAMPAIGN_PROJECTION, CLAIMED_JOB_PROJECTION, JOB_PROJECTION };
