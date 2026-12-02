@@ -164,7 +164,7 @@ export function buildCampaignShortlistDiscordPayload(shortlistItem, options = {}
         }] : []),
         { name: 'Revision', value: revisionHash, inline: false },
       ],
-      footer: { text: 'Acceptance does not authorize joining, publication, or marketplace submission.' },
+      footer: { text: 'Acceptance does not authorize publication or marketplace submission.' },
       timestamp: task.submitted_at,
     }],
     components: buildApprovalButtons(task.task_id, {

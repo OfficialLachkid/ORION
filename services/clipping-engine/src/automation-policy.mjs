@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 const AUTOMATED_MODES = new Set([
   'authorized_api',
   'authorized_browser',
+  'operator_authorized_browser',
   'operator_supervised_browser',
   'public_feed',
 ]);
@@ -39,8 +40,46 @@ export function createMarketplacePermissionRevision(marketplace, action = 'disco
     mode: capability.mode,
     authorization: capability.authorization,
     permission_evidence: capability.permission_evidence,
+    standing_authorization: capability.standing_authorization || null,
   });
   return createHash('sha256').update(canonical).digest('hex');
+}
+
+export function evaluateInspectionJoinAuthorization({
+  marketplace,
+  expectedRevision,
+  asOf = new Date(),
+} = {}) {
+  const capability = marketplace?.inspection_join;
+  if (!capability) return { allowed: false, reason: 'capability_missing' };
+  if (capability.mode !== 'operator_authorized_browser'
+      || capability.authorization !== 'operator_authorized') {
+    return { allowed: false, reason: 'standing_authorization_invalid' };
+  }
+  if (!permissionIsCurrent(capability.permission_evidence, asOf)) {
+    return { allowed: false, reason: 'permission_evidence_missing_or_expired' };
+  }
+  const standing = capability.standing_authorization;
+  const approvedAt = Date.parse(standing?.approved_at || '');
+  if (standing?.approved !== true || !standing?.approved_by || !Number.isFinite(approvedAt)) {
+    return { allowed: false, reason: 'standing_authorization_invalid' };
+  }
+  if (approvedAt > asOf.getTime()) {
+    return { allowed: false, reason: 'standing_authorization_timestamp_invalid' };
+  }
+  const revision = createMarketplacePermissionRevision(marketplace, 'inspection_join');
+  if (!revision || expectedRevision !== revision) {
+    return { allowed: false, reason: 'standing_authorization_revision_mismatch' };
+  }
+  return {
+    allowed: true,
+    reason: 'standing_operator_authorization',
+    mode: capability.mode,
+    revision,
+    authorizationRevision: standing.revision,
+    approvedBy: standing.approved_by,
+    permissionSource: capability.permission_evidence.source_url,
+  };
 }
 
 export function evaluateMarketplaceAutomation({
@@ -68,6 +107,33 @@ export function evaluateMarketplaceAutomation({
   }
   if (!permissionIsCurrent(capability.permission_evidence, asOf)) {
     return { allowed: false, reason: 'permission_evidence_missing_or_expired' };
+  }
+
+  if (capability.mode === 'operator_authorized_browser') {
+    const standing = capability.standing_authorization;
+    const approvedAt = Date.parse(standing?.approved_at || '');
+    if (capability.authorization !== 'operator_authorized'
+        || standing?.approved !== true
+        || !standing?.approved_by
+        || !Number.isFinite(approvedAt)) {
+      return { allowed: false, reason: 'standing_authorization_invalid' };
+    }
+    if (approvedAt > asOf.getTime()) {
+      return { allowed: false, reason: 'standing_authorization_timestamp_invalid' };
+    }
+    const revision = createMarketplacePermissionRevision(marketplace, action);
+    if (!expectedRevision || expectedRevision !== revision) {
+      return { allowed: false, reason: 'standing_authorization_revision_mismatch' };
+    }
+    return {
+      allowed: true,
+      reason: 'standing_operator_authorization',
+      mode: capability.mode,
+      revision,
+      authorizationRevision: standing.revision,
+      approvedBy: standing.approved_by,
+      permissionSource: capability.permission_evidence.source_url,
+    };
   }
 
   const normalizedApproval = normalizeApproval(approval);

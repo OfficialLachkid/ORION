@@ -5,6 +5,7 @@ const AutomationModeSchema = z.enum([
   'manual',
   'authorized_api',
   'authorized_browser',
+  'operator_authorized_browser',
   'operator_supervised_browser',
   'public_feed',
   'prohibited',
@@ -26,22 +27,41 @@ const PermissionEvidenceSchema = z.object({
   note: z.string().min(1).max(500),
 }).strict();
 
+const StandingAuthorizationSchema = z.object({
+  approved: z.literal(true),
+  approved_by: z.string().min(1).max(100),
+  approved_at: z.string().datetime({ offset: true }),
+  revision: KeySchema,
+  note: z.string().min(1).max(500),
+}).strict();
+
 const CapabilitySchema = z.object({
   mode: AutomationModeSchema,
   authorization: AuthorizationSchema,
   permission_evidence: PermissionEvidenceSchema.optional(),
+  standing_authorization: StandingAuthorizationSchema.optional(),
+}).strict();
+
+const InspectionJoinCapabilitySchema = z.object({
+  mode: z.literal('operator_authorized_browser'),
+  authorization: z.literal('operator_authorized'),
+  permission_evidence: PermissionEvidenceSchema,
+  standing_authorization: StandingAuthorizationSchema,
 }).strict();
 
 const MarketplaceSchema = z.object({
   key: KeySchema,
   label: z.string().min(1),
   discovery: CapabilitySchema,
+  inspection_join: InspectionJoinCapabilitySchema.optional(),
   submission: CapabilitySchema,
   discovery_settings: z.object({
     start_url: z.string().url(),
     allowed_origins: z.array(z.string().url()).min(1).max(5),
     profile_dir_env: z.string().regex(/^[A-Z][A-Z0-9_]+$/u),
     max_pages_per_run: z.number().int().min(1).max(5),
+    max_scroll_passes_per_run: z.number().int().min(1).max(100).optional(),
+    max_runtime_seconds_per_run: z.number().int().min(10).max(600).optional(),
   }).strict().optional(),
 }).strict();
 
@@ -108,12 +128,14 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.literal('1.1'),
+  schema_version: z.literal('1.2'),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
   budgets: z.object({
-    max_candidates_per_run: z.number().int().min(1).max(100),
+    max_candidates_per_run: z.number().int().min(1).max(1000),
+    local_model_batch_size: z.number().int().min(1).max(100),
+    max_inspection_joins_per_run: z.number().int().min(1).max(100),
     max_runs_per_day: z.number().int().min(1).max(24),
     max_in_flight_inference_jobs: z.literal(1),
     supabase_egress_target_mb_per_month: z.number().positive().max(25),

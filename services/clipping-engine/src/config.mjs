@@ -29,6 +29,9 @@ export function buildClippingConfigSummary(config) {
       key: marketplace.key,
       discovery_mode: marketplace.discovery.mode,
       discovery_approval_revision: createMarketplacePermissionRevision(marketplace, 'discovery') || null,
+      inspection_join_mode: marketplace.inspection_join?.mode || null,
+      inspection_join_policy_revision:
+        createMarketplacePermissionRevision(marketplace, 'inspection_join') || null,
     })),
     budgets: config.budgets,
   };
