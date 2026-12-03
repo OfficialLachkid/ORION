@@ -107,7 +107,7 @@ const INSPECTION_EVIDENCE_SIGNALS = [
   {
     key: 'visible_budget_or_cap',
     points: 5,
-    pattern: /\b(?:budget|remaining|left\s+to\s+pay|payout\s+cap|max(?:imum)?\s+payout|pool)\b/iu,
+    pattern: /\b(?:budget|remaining|left\s+to\s+pay|payout\s+cap|max(?:imum)?\s+payout|pool)\b|\$\s*\d[\d,.]*[km]?\s*\/\s*\$\s*\d[\d,.]*[km]?/iu,
   },
   {
     key: 'visible_destination',

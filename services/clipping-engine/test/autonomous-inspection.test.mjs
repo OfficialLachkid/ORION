@@ -144,6 +144,24 @@ test('deterministic public evidence authorizes inspection while the local model 
   assert.equal(selectedWithoutModel[0].assessment, undefined);
 });
 
+test('compact marketplace spent/total budget notation counts as visible evidence', async () => {
+  const { config } = await setup();
+  const [candidate] = routeDiscoveredCampaigns({
+    candidates: [{
+      source_url: 'https://contentrewards.com/c/campaigns/gta-compact-card',
+      title: 'GTA VI clipping $1.8K /$10K $0.35/1K',
+      observed_text: 'GTA VI clipping $1.8K /$10K $0.35/1K',
+      access_mode: 'open',
+    }],
+    searchProfiles: config.search_profiles,
+    includeDisabled: true,
+  });
+  const assessment = scoreDiscoveredCampaignForInspection(candidate);
+  assert.equal(assessment.score, 60);
+  assert.equal(assessment.signals.includes('visible_budget_or_cap'), true);
+  assert.equal(selectInspectionJoinCandidates([candidate], []).length, 1);
+});
+
 test('a topic match without enough visible campaign evidence is not joined for inspection', async () => {
   const { config } = await setup();
   const [candidate] = routeDiscoveredCampaigns({
