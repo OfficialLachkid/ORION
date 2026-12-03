@@ -2,6 +2,18 @@ function normalizeText(value) {
   return String(value || '').replace(/\s+/gu, ' ').trim().toLowerCase();
 }
 
+export const CAMPAIGN_ACCESS_MODES = Object.freeze([
+  'open',
+  'application_only',
+  'private',
+  'unknown',
+]);
+
+export function normalizeCampaignAccessMode(value) {
+  const normalized = normalizeText(value).replace(/[\s-]+/gu, '_');
+  return CAMPAIGN_ACCESS_MODES.includes(normalized) ? normalized : 'unknown';
+}
+
 function uniqueCandidates(candidates, limit) {
   const seen = new Set();
   const output = [];
@@ -21,6 +33,7 @@ function uniqueCandidates(candidates, limit) {
       source_url: key,
       title: String(candidate.title || '').trim().slice(0, 500),
       observed_text: String(candidate.observed_text || '').trim().slice(0, 12000),
+      access_mode: normalizeCampaignAccessMode(candidate.access_mode),
     });
     if (output.length >= limit) break;
   }
@@ -131,10 +144,31 @@ function modelOrderingBoost(assessment) {
 }
 
 export function selectInspectionJoinCandidates(routedCandidates, assessments, options = {}) {
-  const threshold = Math.max(0, Math.min(100, Number(options.minimumScore ?? 60)));
-  const safetyLimit = Math.max(1, Math.min(100, Number(options.safetyLimit || 20)));
+  return classifyInspectionJoinCandidates(routedCandidates, assessments, options).selected;
+}
+
+function accessReviewReason(accessMode) {
+  if (accessMode === 'application_only') return 'application_requires_operator';
+  if (accessMode === 'private') return 'private_campaign_not_joinable';
+  return 'access_mode_unknown';
+}
+
+export function classifyInspectionJoinCandidates(routedCandidates, assessments, options = {}) {
+  const requestedThreshold = Number(options.minimumScore ?? 60);
+  const requestedSafetyLimit = Number(options.safetyLimit ?? 20);
+  const threshold = Number.isFinite(requestedThreshold)
+    ? Math.max(0, Math.min(100, requestedThreshold))
+    : 60;
+  const safetyLimit = Number.isFinite(requestedSafetyLimit)
+    ? Math.max(1, Math.min(100, Math.floor(requestedSafetyLimit)))
+    : 20;
+  const requestedMembershipSlots = Number(options.availableMembershipSlots ?? safetyLimit);
+  const membershipSlots = Math.max(0, Math.min(
+    safetyLimit,
+    Number.isFinite(requestedMembershipSlots) ? Math.floor(requestedMembershipSlots) : safetyLimit,
+  ));
   const byUrl = new Map((assessments || []).map((assessment) => [assessment.source_url, assessment]));
-  return (routedCandidates || [])
+  const scored = (routedCandidates || [])
     .map((candidate) => {
       const assessment = byUrl.get(candidate.source_url);
       const deterministicAssessment = scoreDiscoveredCampaignForInspection(candidate);
@@ -149,6 +183,20 @@ export function selectInspectionJoinCandidates(routedCandidates, assessments, op
       && assessment.score >= threshold)
     .sort((left, right) => right.selection_score - left.selection_score
       || right.deterministic_assessment.score - left.deterministic_assessment.score
-      || left.candidate.source_url.localeCompare(right.candidate.source_url))
-    .slice(0, safetyLimit);
+      || left.candidate.source_url.localeCompare(right.candidate.source_url));
+
+  const open = scored.filter(({ candidate }) => candidate.access_mode === 'open');
+  const selected = open.slice(0, membershipSlots);
+  const deferred = open.slice(membershipSlots).map((item) => ({
+    ...item,
+    review_reason: 'inspection_membership_capacity_reached',
+  }));
+  const review = scored
+    .filter(({ candidate }) => candidate.access_mode !== 'open')
+    .map((item) => ({
+      ...item,
+      review_reason: accessReviewReason(item.candidate.access_mode),
+    }));
+
+  return { selected, review, deferred };
 }

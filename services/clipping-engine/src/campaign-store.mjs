@@ -187,14 +187,19 @@ export class ClippingCampaignStore {
     marketplaceKey,
     externalCampaignId,
     campaignUrl,
+    accessMode,
     policyRevision,
     searchProfileKeys = [],
     priority = 0,
   }) {
+    if (accessMode !== 'open') {
+      throw new Error('Inspection join jobs may only be enqueued for open campaigns.');
+    }
     const inputRef = {
       marketplace_key: marketplaceKey,
       external_campaign_id: externalCampaignId,
       campaign_url: campaignUrl,
+      access_mode: accessMode,
       policy_revision: policyRevision,
       search_profile_keys: [...new Set(searchProfileKeys)].sort(),
     };

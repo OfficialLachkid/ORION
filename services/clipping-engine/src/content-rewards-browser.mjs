@@ -120,10 +120,20 @@ export function buildContentRewardsDiscoveryRunCode({
         const lower = text.toLowerCase();
         if (includes.length > 0 && !includes.some((term) => lower.includes(term))) continue;
         if (excludes.some((term) => lower.includes(term))) continue;
+        const controls = Array.from(card?.querySelectorAll('button, a, [role="button"]') || [])
+          .map((element) => normalize(element.textContent));
+        const hasJoin = controls.some((label) => /^join campaign$/i.test(label));
+        const hasApplication = controls.some((label) => /^(?:apply|apply now|submit application)$/i.test(label))
+          || /\b(?:application required|apply to join|request access)\b/i.test(text);
+        const hasPrivate = /\b(?:private campaign|invite[ -]only|invitation[ -]only)\b/i.test(text);
+        const accessSignals = [hasJoin, hasApplication, hasPrivate].filter(Boolean).length;
+        const accessMode = accessSignals !== 1
+          ? 'unknown'
+          : hasJoin ? 'open' : hasApplication ? 'application_only' : 'private';
         const title = normalize(link.innerText || card?.querySelector('h1,h2,h3,h4')?.textContent || text.split('\\n')[0]);
         if (!title || title.length > 500) continue;
         seen.add(href);
-        rows.push({ source_url: href, title, observed_text: text.slice(0, 12000) });
+        rows.push({ source_url: href, title, observed_text: text.slice(0, 12000), access_mode: accessMode });
         if (rows.length >= maximum) break;
       }
       return rows;
@@ -325,10 +335,15 @@ export function buildContentRewardsInspectionJoinRunCode({ allowedOrigins, campa
       const body = normalize(document.body?.innerText || '');
       const joinButtons = Array.from(document.querySelectorAll('button, a, [role="button"]'))
         .filter((element) => /^join campaign$/i.test(normalize(element.textContent)));
+      const applyButtons = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+        .filter((element) => /^(?:apply|apply now|submit application)$/i.test(normalize(element.textContent)));
       const dialog = document.querySelector('[role="dialog"], dialog[open]');
       return {
         body: body.slice(0, 12000),
         join_button_count: joinButtons.length,
+        apply_button_count: applyButtons.length,
+        application_evidence: /\b(?:application required|apply to join|request access)\b/i.test(body),
+        private_evidence: /\b(?:private campaign|invite[ -]only|invitation[ -]only)\b/i.test(body),
         hidden_evidence: /visible once you join|join to view|join campaign to view/i.test(body),
         confirmation_visible: Boolean(dialog && /join campaign/i.test(normalize(dialog.textContent))),
       };
@@ -343,6 +358,12 @@ export function buildContentRewardsInspectionJoinRunCode({ allowedOrigins, campa
     const before = await observe();
     if (/sign in|send you a 6 digit code|continue with google/i.test(before.body)) {
       return { status: 'login_required', url: page.url(), join_attempted: false, before };
+    }
+    if (before.private_evidence) {
+      return { status: 'private_campaign', url: page.url(), join_attempted: false, before };
+    }
+    if (before.apply_button_count > 0 || before.application_evidence) {
+      return { status: 'application_required', url: page.url(), join_attempted: false, before };
     }
     if (!before.hidden_evidence && before.join_button_count === 0) {
       return { status: 'already_joined', url: page.url(), join_attempted: false, before };
@@ -382,6 +403,9 @@ function validateInspectionJoinIntent(intent, campaignUrl, policyRevision) {
   if (intent?.input_ref?.campaign_url !== campaignUrl
       || intent?.input_ref?.policy_revision !== policyRevision) {
     throw new Error('Inspection join intent does not match the campaign URL and policy revision.');
+  }
+  if (intent?.input_ref?.access_mode !== 'open') {
+    throw new Error('Inspection join requires deterministic open campaign access evidence.');
   }
 }
 
@@ -442,6 +466,7 @@ export async function runContentRewardsInspectionJoin({
         schema_version: '1.0',
         action: 'join_campaign_for_inspection',
         campaign_url: target.toString(),
+        access_mode: 'open',
         policy_revision: expectedRevision,
         idempotency_key: intent.idempotency_key,
         observed_at: asOf.toISOString(),

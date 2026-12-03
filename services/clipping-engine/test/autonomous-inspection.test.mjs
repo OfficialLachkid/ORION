@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildLocalQualificationBatches,
+  classifyInspectionJoinCandidates,
   routeDiscoveredCampaigns,
   scoreDiscoveredCampaignForInspection,
   selectInspectionJoinCandidates,
 } from '../src/campaign-discovery.mjs';
+import { deriveInspectionMembershipDisposition } from '../src/campaign-membership.mjs';
 import { ClippingCampaignStore } from '../src/campaign-store.mjs';
 import {
   createMarketplacePermissionRevision,
@@ -39,6 +41,7 @@ test('broad discovery is read-only and can scan hundreds under time and scroll c
   assert.match(code, /maxScrollPasses = 40/u);
   assert.match(code, /maxRuntimeMs = 120000/u);
   assert.match(code, /window\.scrollTo/u);
+  assert.match(code, /access_mode: accessMode/u);
   assert.doesNotMatch(code, /\.click\(|submit\(/u);
 });
 
@@ -50,11 +53,13 @@ test('one broad campaign set routes into matching niche profiles before bounded 
         source_url: 'https://contentrewards.com/c/campaigns/gta',
         title: 'GTA 6 creator campaign',
         observed_text: 'Grand Theft Auto VI clips for TikTok. $1 CPM. Creator-provided footage.',
+        access_mode: 'open',
       },
       {
         source_url: 'https://contentrewards.com/c/campaigns/podcast',
         title: 'Interview podcast clips',
         observed_text: 'Find highlights from this podcast',
+        access_mode: 'application_only',
       },
       {
         source_url: 'https://contentrewards.com/c/campaigns/gta',
@@ -86,6 +91,7 @@ test('deterministic public evidence authorizes inspection while the local model 
       source_url: 'https://contentrewards.com/c/campaigns/gta-evidence',
       title: 'GTA VI gameplay campaign',
       observed_text: 'Instagram Reels. $2 per 1,000 views. Minimum payout at 2,000 views. Source footage included.',
+      access_mode: 'open',
     }],
     searchProfiles: config.search_profiles,
     includeDisabled: true,
@@ -113,6 +119,7 @@ test('a topic match without enough visible campaign evidence is not joined for i
       source_url: 'https://contentrewards.com/c/campaigns/gta-sparse',
       title: 'GTA VI',
       observed_text: 'Gaming clips',
+      access_mode: 'open',
     }],
     searchProfiles: config.search_profiles,
     includeDisabled: true,
@@ -154,6 +161,80 @@ test('inspection join code makes at most one mutation and fails closed on an unv
   assert.match(code, /confirmation_contract_unverified/u);
   assert.match(code, /joined_and_verified/u);
   assert.match(code, /ambiguous_after_attempt/u);
+  assert.match(code, /application_required/u);
+  assert.match(code, /private_campaign/u);
+});
+
+test('only open campaigns can enter the autonomous join queue', async () => {
+  const { config } = await setup();
+  const routed = routeDiscoveredCampaigns({
+    candidates: [
+      {
+        source_url: 'https://contentrewards.com/c/campaigns/open',
+        title: 'GTA VI open campaign',
+        observed_text: 'TikTok. $2 per 1,000 views. Source footage included.',
+        access_mode: 'open',
+      },
+      {
+        source_url: 'https://contentrewards.com/c/campaigns/apply',
+        title: 'GTA VI application campaign',
+        observed_text: 'TikTok. $2 per 1,000 views. Source footage included.',
+        access_mode: 'application_only',
+      },
+      {
+        source_url: 'https://contentrewards.com/c/campaigns/unclear',
+        title: 'GTA VI unclear campaign',
+        observed_text: 'TikTok. $2 per 1,000 views. Source footage included.',
+        access_mode: 'not-a-real-mode',
+      },
+      {
+        source_url: 'https://contentrewards.com/c/campaigns/private',
+        title: 'GTA VI private campaign',
+        observed_text: 'TikTok. $2 per 1,000 views. Source footage included.',
+        access_mode: 'private',
+      },
+    ],
+    searchProfiles: config.search_profiles,
+    includeDisabled: true,
+  });
+  const classified = classifyInspectionJoinCandidates(routed, [], {
+    minimumScore: 60,
+    safetyLimit: 20,
+  });
+  assert.deepEqual(classified.selected.map((item) => item.candidate.access_mode), ['open']);
+  assert.deepEqual(classified.review.map((item) => item.review_reason).sort(), [
+    'access_mode_unknown',
+    'application_requires_operator',
+    'private_campaign_not_joinable',
+  ]);
+  assert.equal(classified.deferred.length, 0);
+
+  const capacityBound = classifyInspectionJoinCandidates(routed, [], {
+    minimumScore: 60,
+    availableMembershipSlots: 0,
+  });
+  assert.equal(capacityBound.selected.length, 0);
+  assert.equal(capacityBound.deferred[0].review_reason, 'inspection_membership_capacity_reached');
+});
+
+test('rejected inspection memberships become inactive without automatic marketplace leave', () => {
+  const inactive = deriveInspectionMembershipDisposition({
+    joinedForInspection: true,
+    finalDecision: 'rejected',
+  });
+  assert.equal(inactive.membership_state, 'inactive_after_inspection');
+  assert.equal(inactive.automatic_unjoin_allowed, false);
+  assert.equal(inactive.leave_action, 'none');
+  assert.equal(inactive.leave_review_reason, 'marketplace_leave_contract_unproven');
+
+  const protectedMembership = deriveInspectionMembershipDisposition({
+    joinedForInspection: true,
+    finalDecision: 'rejected',
+    hasPendingSubmissions: true,
+    hasUnsettledEarnings: true,
+  });
+  assert.equal(protectedMembership.leave_review_reason, 'financial_or_submission_state_protected');
+  assert.deepEqual(protectedMembership.protected_reasons, ['pending_submissions', 'unsettled_earnings']);
 });
 
 test('inspection join requires a durable claimed intent and returns a compact readback receipt', async () => {
@@ -164,7 +245,7 @@ test('inspection join requires a durable claimed intent and returns a compact re
     status: 'running',
     claim_token: 'claim-token',
     idempotency_key: 'idempotency-key',
-    input_ref: { campaign_url: CAMPAIGN_URL, policy_revision: policyRevision },
+    input_ref: { campaign_url: CAMPAIGN_URL, access_mode: 'open', policy_revision: policyRevision },
   };
   const result = await runContentRewardsInspectionJoin({
     marketplace,
@@ -193,6 +274,7 @@ test('inspection join requires a durable claimed intent and returns a compact re
   });
   assert.equal(result.status, 'joined_and_verified');
   assert.equal(result.receipt.idempotency_key, 'idempotency-key');
+  assert.equal(result.receipt.access_mode, 'open');
   assert.equal(result.receipt.join_attempted, true);
   assert.equal(result.receipt.readback_status, 'joined_and_verified');
   assert.equal(calls.filter((args) => args.includes('run-code')).length, 1);
@@ -205,6 +287,17 @@ test('inspection join requires a durable claimed intent and returns a compact re
     intent: { ...intent, status: 'queued' },
     asOf: NOW,
   }), /claimed running/u);
+
+  await assert.rejects(() => runContentRewardsInspectionJoin({
+    marketplace,
+    campaignUrl: CAMPAIGN_URL,
+    expectedRevision: policyRevision,
+    intent: {
+      ...intent,
+      input_ref: { ...intent.input_ref, access_mode: 'application_only' },
+    },
+    asOf: NOW,
+  }), /open campaign access evidence/u);
 });
 
 test('store enqueues one-attempt inspection joins and moves ambiguous writes to durable review', async () => {
@@ -229,11 +322,13 @@ test('store enqueues one-attempt inspection joins and moves ambiguous writes to 
     marketplaceKey: 'content-rewards',
     externalCampaignId: 'example-campaign',
     campaignUrl: CAMPAIGN_URL,
+    accessMode: 'open',
     policyRevision: 'policy-revision',
     searchProfileKeys: ['podcast-proof-profile', 'gaming-gta-vi-pilot'],
   });
   assert.equal(requests[0].body[0].job_type, 'join_campaign_for_inspection');
   assert.equal(requests[0].body[0].max_attempts, 1);
+  assert.equal(requests[0].body[0].input_ref.access_mode, 'open');
   assert.deepEqual(requests[0].body[0].input_ref.search_profile_keys, [
     'gaming-gta-vi-pilot',
     'podcast-proof-profile',
@@ -248,4 +343,12 @@ test('store enqueues one-attempt inspection joins and moves ambiguous writes to 
   assert.match(requests[1].url, /claim_token=eq\.claim-token/u);
   assert.equal(requests[1].body.status, 'review');
   assert.equal(requests[1].body.claim_token, null);
+
+  await assert.rejects(() => store.enqueueInspectionJoin({
+    marketplaceKey: 'content-rewards',
+    externalCampaignId: 'application-campaign',
+    campaignUrl: CAMPAIGN_URL,
+    accessMode: 'application_only',
+    policyRevision: 'policy-revision',
+  }), /only be enqueued for open campaigns/u);
 });
