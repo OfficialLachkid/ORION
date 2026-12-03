@@ -209,6 +209,39 @@ test('campaign-specific review rules are not supplied by the intake runner', asy
   assert.deepEqual(result.campaign.review.requirements, ['This campaign has a different quality review.']);
 });
 
+test('trusted search-profile policy binds operator IP risk acceptance after model extraction', async () => {
+  const { config, request } = await setup({ operator_assumptions: undefined });
+  const extracted = campaign();
+  extracted.rights = {
+    ...extracted.rights,
+    underlying_ip_basis: 'unknown',
+    underlying_ip_evidence_url: undefined,
+    policy_revision: '',
+  };
+  const result = await runSupervisedCampaignIntake({
+    request,
+    config,
+    asOf: NOW,
+    inspectCampaign: async () => ({ status: 'inspected', url: CAMPAIGN_URL, body: '', links: [] }),
+    acquireLock: () => () => {},
+    inspectModel: async () => ({ installed: true, loadedModelCount: 0 }),
+    extractCampaign: async () => extracted,
+    qualifyCampaigns: async ({ shortlist }) => ({ assessments: [{
+      revision_hash: shortlist[0].revision_hash,
+      fit_score: 60,
+      recommendation: 'review',
+      reasons: ['Test.'],
+      risks: [],
+    }] }),
+  });
+  const policy = config.search_profiles.find(
+    (profile) => profile.key === 'gaming-gta-vi-pilot',
+  ).rights.configured_underlying_ip_policy;
+  assert.equal(result.campaign.rights.underlying_ip_basis, 'operator_risk_acceptance');
+  assert.equal(result.campaign.rights.policy_revision, policy.revision);
+  assert.equal(result.campaign.rights.underlying_ip_evidence_url, policy.evidence_url);
+});
+
 test('supervised intake fails before browser access when approval URL does not match', async () => {
   const { config, request } = await setup();
   let inspected = false;
@@ -278,18 +311,30 @@ test('supervised intake makes model failure visible and releases the shared lock
   assert.equal('error' in result, false);
 });
 
-test('supervised intake defers when Ollama is loaded even after acquiring the shared lock', async () => {
+test('supervised intake does not confuse an acquired model keep-alive with active contention', async () => {
   const { config, request } = await setup();
   let released = false;
+  let requireIdle;
   const result = await runSupervisedCampaignIntake({
     request,
     config,
     asOf: NOW,
     inspectCampaign: async () => ({ status: 'inspected', url: CAMPAIGN_URL, body: '', links: [] }),
     acquireLock: () => () => { released = true; },
-    inspectModel: async () => { throw new Error('Ollama is already in use.'); },
+    inspectModel: async (options) => {
+      requireIdle = options.requireIdle;
+      return { installed: true, loadedModelCount: 1 };
+    },
+    extractCampaign: async () => campaign(),
+    qualifyCampaigns: async ({ shortlist }) => ({ assessments: [{
+      revision_hash: shortlist[0].revision_hash,
+      fit_score: 60,
+      recommendation: 'review',
+      reasons: ['Test.'],
+      risks: [],
+    }] }),
   });
-  assert.equal(result.status, 'deferred_resource_busy');
-  assert.equal(result.reason, 'model_loaded');
+  assert.equal(result.status, 'shortlisted');
+  assert.equal(requireIdle, false);
   assert.equal(released, true);
 });

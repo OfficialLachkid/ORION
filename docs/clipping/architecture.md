@@ -31,7 +31,7 @@ ORION must always state whether a step is automatic, waiting for the operator or
 | Stage | Phase 1 today | Intended pilot behavior | Human responsibility |
 | --- | --- | --- | --- |
 | Find campaign | Manual | ORION performs one broad bounded marketplace scan, then routes candidates into all matching niche/channel profiles | Request an ad-hoc scan only when the future schedule is insufficient |
-| Join to reveal hidden terms | Manual | Under the versioned standing authorization, ORION may join only for inspection after deterministic/model prequalification; every mutation has intent, one attempt and readback | Re-authenticate or review ambiguous UI/results; no per-campaign join approval |
+| Join to reveal hidden terms | Manual | Under the versioned standing authorization, ORION may join only for inspection after deterministic public-card prequalification; local-model output is advisory and every mutation has intent, one attempt and readback | Re-authenticate or review ambiguous UI/results; no per-campaign join approval |
 | Inspect terms and source rights | Manual | ORION normalizes and checks required fields, revisions, expiry and conflicts after joining | Accept or reject the exact fully inspected campaign revision in Discord |
 | Qualify campaign | Unavailable | ORION runs bounded deterministic checks plus one local-model assessment | Review only exceptions and the Discord shortlist |
 | Obtain source | Manual | ORION downloads only from an authorized source listed in the accepted campaign | Resolve missing access or source permission |
@@ -52,13 +52,13 @@ ORION does not copy the unsafe shortcuts in that example. It will not automate a
 
 ## Dynamic profiles
 
-Workers consume marketplace, channel and search-profile registries. They must not contain GTA VI, a channel ID or a marketplace URL as business-logic constants. Discovery is marketplace-wide first: one public scan is deduplicated and routed to every matching search profile. The local model evaluates only routed survivors in bounded batches. This avoids repeating the same browser work for gaming, podcasts and future categories, while still allowing a campaign to match multiple profiles.
+Workers consume marketplace, channel and search-profile registries. They must not contain GTA VI, a channel ID or a marketplace URL as business-logic constants. Discovery is marketplace-wide first: one public scan is deduplicated and routed to every matching search profile. Deterministic public-card scoring requires a niche route plus visible campaign evidence such as economics, destinations, source material, timing or performance history before inspection join. The local model evaluates only routed survivors in bounded batches and may improve ordering, but a weak or malformed model opinion cannot veto or authorize a join. This avoids repeating the same browser work for gaming, podcasts and future categories, while still allowing a campaign to match multiple profiles.
 
 Campaign count is a result of fit, rights, deadlines, economics and available production capacity, not a hardcoded business target. Safety ceilings still bound each browser run, model batch and mutation burst. A future allocator may keep several compatible campaigns active and trigger discovery when a channel has no viable work, an accepted campaign is expiring or exhausted, rejection rates rise, or the operator requests a refresh.
 
 The first profile is `gaming-gta-vi-pilot`, mapped to a disabled `gaming-pilot` channel. `podcast-proof-profile` is the second fixture proving the schema is category-agnostic. Future gaming, podcast, education and other channels are registry additions.
 
-GTA VI is the first pilot topic. The operator has selected `operator_risk_acceptance` as an allowed underlying-IP basis for ordinary short-form GTA VI gameplay. This records a conscious commercial-risk decision; it must never be represented as a Rockstar license or permission. It does not approve a specific campaign, source or clip.
+GTA VI is the first pilot topic. The operator has selected `operator_risk_acceptance` as the configured underlying-IP policy for ordinary short-form GTA VI gameplay. The versioned search-profile record binds the operator, timestamp, rationale, policy revision and Rockstar policy evidence URL. Browser pages and local models cannot create or change that acceptance. It records a conscious commercial-risk decision; it must never be represented as a Rockstar license or permission. It does not approve a specific campaign, source or clip.
 
 Every campaign still requires creator/campaign source permission, commercial redistribution terms, allowed platforms, territory and expiry. Audio rights are evaluated independently from game-IP rights. Character dialogue and ordinary in-game sound effects are allowed. Incidental GTA radio/background music must be disabled, removed or muted because Rockstar's in-game license does not automatically license a creator upload. A creator-owned or campaign-supplied promotional track may be used only when the exact campaign revision grants that use for the selected platforms, territory and duration. Uncertain audio rights move the clip to review rather than passing it.
 
@@ -74,7 +74,7 @@ The GTA VI profile blocks:
 
 The eventual durable acceptance record must include `rights_basis=operator_risk_acceptance`, the policy revision, operator, timestamp, campaign revision and evidence manifest hash. This architecture decision permits that basis; the campaign-level Discord acceptance remains mandatory.
 
-The Phase 2 config uses explicit allowed underlying-IP and audio-rights bases. The profile remains disabled; this schema change must never be interpreted as campaign acceptance or publication approval.
+The Phase 2 config uses explicit allowed underlying-IP and audio-rights bases. During intake, trusted profile policy is applied after untrusted model extraction and before deterministic qualification. The profile remains disabled; this schema change must never be interpreted as campaign acceptance or publication approval.
 
 ## Marketplace capability model
 
@@ -163,6 +163,8 @@ The watchdog must alert and recover:
 
 Ollama inventory, loaded state and execution health are different. A model may remain loaded after a job. Readiness for work requires a reachable endpoint, the configured model installed and—where configured—a bounded inference smoke test. A row in `/api/ps` is never sufficient evidence by itself.
 
+After the clipping worker atomically acquires `ollama.lock`, an already loaded model may be reused; keep-alive state alone must not create an endless `resource_busy` loop. Actual contention is represented by the shared lock. Every ORION worker that invokes Ollama must therefore use that lock, and an unreadable or stale owner becomes a watchdog incident rather than permission to run concurrently.
+
 Heartbeats are database lease renewals, not AI inference. They must never call Claude, Codex, Ollama or another paid model. A running worker sends one compact `heartbeat_orion_job` RPC approximately every two minutes for a 15-minute lease, returning only success. That is at most 30 tiny writes per active job-hour and zero model tokens. Heartbeats stop immediately when the job leaves `running`; idle jobs generate none. Actual response bytes are recorded in the egress ledger and must remain inside the clipping budget.
 
 The watchdog runs at worker startup and on a bounded 15-minute recovery schedule while a local durable marker says clipping work is active or unfinished. Idle 15-minute passes make no Supabase request; a cold recovery sweep will run with the future configured intake trigger. Remote checks select only clipping job IDs, status and lease/deadline fields, with a hard limit of 25. The watchdog recovers expired leases, moves exhausted retries to review and updates one Discord incident message per fingerprint. Repeated identical alerts are suppressed for six hours unless severity increases. A critical finding must include the job/campaign ID, last successful stage, elapsed time, evidence path and one recovery action. No job may fail or wait indefinitely without a durable terminal/review state and Discord visibility.
@@ -172,7 +174,7 @@ The watchdog runs at worker startup and on a bounded 15-minute recovery schedule
 Initial intake/qualification safety ceilings:
 
 - up to 500 public cards in one bounded browser scan, stopped earlier when the page is exhausted or the runtime/scroll ceiling is reached;
-- local-model evaluation in batches of at most 25 routed candidates, one in-flight request at a time;
+- local-model evaluation in batches of at most 3 compact routed candidates, one in-flight request at a time; the smaller batch is a measured 4K-context limit, not a campaign-portfolio limit;
 - at most 20 inspection-join mutations in one run, each represented by a separate one-attempt durable job;
 - no fixed campaign portfolio target: viable work and channel capacity determine how many campaigns proceed;
 - one in-flight local inference job;
@@ -186,7 +188,7 @@ Phase 1 has negligible GPU and media-disk load. Qualification uses the existing 
 | --- | --- | --- |
 | Supabase | Compact campaign/job rows, claims, decisions and receipts; target under 2 MiB/month | Review/disable recurring intake at 5 MiB/month |
 | Marketplace APIs/browser | No marketplace API. Bounded public browser discovery; inspection joins only under standing operator policy | One click attempt per durable join job; UI ambiguity stops in review |
-| Local model | One bounded 8B qualification request at a time; candidates are batched after deterministic routing | Shared Ollama lock, timeout and smoke test; model cannot authorize joins |
+| Local model | One bounded 8B qualification request at a time; candidates are batched after deterministic routing | Shared Ollama lock, timeout, exact JSON Schema and smoke test; model output is advisory ordering/context, while deterministic public evidence, standing policy and the durable worker authorize joins |
 | CPU/GPU | Qualification only; no transcription, rendering or FLUX work in Phase 1 | Resource waits stay queued instead of competing |
 | Mac disk | Repository plus bounded JSON/scratch only | No raw video; abort at the scratch ceiling |
 | T7 | Brief/rights evidence after intake; no media in the foundation PR | Heavy work defers if `/Volumes/T7` is unavailable |
@@ -217,6 +219,10 @@ The revision hash covers all normalized decision fields and evidence hashes. Any
 An allowed-platform list is not by itself cross-post permission. Intake records `cross_posting=allowed|required|prohibited|unknown`, per-platform rates/caps and the maximum platform submissions per asset. `unknown` permits at most one approved destination by default. A revision-bound `operator_assumptions.cross_posting=accepted` may allow a bounded multi-platform canary when the operator knowingly accepts the commercial rejection risk; it remains visibly distinct from campaign permission in storage and Discord. Whether permission is explicit or assumed, each platform publication requires a separate approval, receipt, public-state readback and marketplace submission URL.
 
 There is no global 2,000-view minimum. The currently observed DJ Tunez Instagram campaign lists a $2 minimum at $1 per 1,000 views, which implies 2,000 views for that platform and revision. Every campaign/platform threshold and its aggregation scope remain independent fields. Discovery may prefer lower reachable thresholds, but an unknown scope goes to review and campaign-wide or participant totals never prove that an individual clip will be paid.
+
+Each search profile defines soft per-clip payout-reachability bands. The initial profiles prefer thresholds up to 5,000 views and retain thresholds up to 50,000 views in an experimental lane; these are ranking assumptions rather than universal eligibility rules. A threshold above the experimental band remains available for supervised review with a score penalty. Known aggregate thresholds receive separate treatment because multiple accepted posts may contribute, while an unknown aggregation scope always requires review. Observed outcomes should later tune each profile instead of turning one pilot's view history into a global cutoff.
+
+Ollama extraction and qualification use exact structural JSON Schemas followed by stricter Zod validation. Joined-page extraction is split into four flat fact passes—identity/source, rights/distribution/timing, economics/review/performance, and constraints/evidence gaps—because the Mac's 8B/4K-context model was unreliable and eventually too slow when asked to produce the complete nested contract at once. Deterministic code binds inspected title/URLs, assembles the nested campaign revision, normalizes dates and URLs, applies trusted profile policy, and downgrades unsupported `confirmed` claims. Qualification receives a compact projection of source, commercial-redistribution, audio-rights, timing, evidence-gap, destination and deterministic payout context in batches of at most three. The output schema restricts revision IDs to the supplied shortlist, and deterministic validation requires exactly one non-duplicate assessment per revision. Model scores and recommendations are advisory: they cannot invent evidence, clear deterministic blockers, accept a campaign, veto or authorize an inspection join, publish or submit. Before joining, deterministic public-card scoring requires a routed niche plus enough visible campaign evidence. Only that evidence threshold, the current standing authorization, durable claimed intent, one-attempt browser adapter and verified readback permit the mutation.
 
 ## Phase 2 store, worker and resource wiring
 

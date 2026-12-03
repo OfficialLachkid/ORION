@@ -66,6 +66,20 @@ function applyOperatorAssumptions(campaign, assumptions) {
   });
 }
 
+function applyConfiguredUnderlyingIpPolicy(campaign, searchProfile) {
+  const policy = searchProfile.rights.configured_underlying_ip_policy;
+  if (!policy) return campaign;
+  return normalizeCampaignImport({
+    ...campaign,
+    rights: {
+      ...campaign.rights,
+      underlying_ip_basis: policy.basis,
+      underlying_ip_evidence_url: policy.evidence_url,
+      policy_revision: policy.revision,
+    },
+  });
+}
+
 function bindCampaignIdentity(campaign, identity) {
   return normalizeCampaignImport({
     ...campaign,
@@ -170,7 +184,7 @@ export async function runSupervisedCampaignIntake({
     await inspectModel({
       baseUrl: config.models.qualification.endpoint,
       model: config.models.qualification.model,
-      requireIdle: true,
+      requireIdle: false,
     });
     modelStage = 'extraction';
     const capturedAt = asOf.toISOString();
@@ -193,7 +207,8 @@ export async function runSupervisedCampaignIntake({
     });
     modelStage = 'normalization';
     const boundCampaign = bindCampaignIdentity(extracted, identity);
-    const campaign = applyOperatorAssumptions(boundCampaign, normalized.operatorAssumptions);
+    const policyBoundCampaign = applyConfiguredUnderlyingIpPolicy(boundCampaign, searchProfile);
+    const campaign = applyOperatorAssumptions(policyBoundCampaign, normalized.operatorAssumptions);
     const shortlist = buildCampaignShortlist([campaign], {
       searchProfile,
       channelProfile,
@@ -233,13 +248,6 @@ export async function runSupervisedCampaignIntake({
       external_writes: [],
     };
   } catch (error) {
-    if (modelStage === 'preflight' && /already in use/u.test(String(error?.message || ''))) {
-      return blockedResult('deferred_resource_busy', inspection, {
-        resource: 'ollama',
-        reason: 'model_loaded',
-        retryable: true,
-      });
-    }
     return blockedResult('model_processing_failed', inspection, {
       stage: modelStage,
       error_type: String(error?.name || 'Error'),
