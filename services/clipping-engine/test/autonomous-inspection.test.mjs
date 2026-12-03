@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import {
   buildLocalQualificationBatches,
   routeDiscoveredCampaigns,
+  scoreDiscoveredCampaignForInspection,
   selectInspectionJoinCandidates,
 } from '../src/campaign-discovery.mjs';
 import { ClippingCampaignStore } from '../src/campaign-store.mjs';
@@ -48,7 +49,7 @@ test('one broad campaign set routes into matching niche profiles before bounded 
       {
         source_url: 'https://contentrewards.com/c/campaigns/gta',
         title: 'GTA 6 creator campaign',
-        observed_text: 'Grand Theft Auto VI short-form gameplay clips',
+        observed_text: 'Grand Theft Auto VI clips for TikTok. $1 CPM. Creator-provided footage.',
       },
       {
         source_url: 'https://contentrewards.com/c/campaigns/podcast',
@@ -75,6 +76,53 @@ test('one broad campaign set routes into matching niche profiles before bounded 
   ], { minimumScore: 60, safetyLimit: 20 });
   assert.equal(selected.length, 1);
   assert.equal(selected[0].candidate.source_url, routed[0].source_url);
+  assert.equal(selected[0].deterministic_assessment.score, 65);
+});
+
+test('deterministic public evidence authorizes inspection while the local model remains advisory', async () => {
+  const { config } = await setup();
+  const [candidate] = routeDiscoveredCampaigns({
+    candidates: [{
+      source_url: 'https://contentrewards.com/c/campaigns/gta-evidence',
+      title: 'GTA VI gameplay campaign',
+      observed_text: 'Instagram Reels. $2 per 1,000 views. Minimum payout at 2,000 views. Source footage included.',
+    }],
+    searchProfiles: config.search_profiles,
+    includeDisabled: true,
+  });
+  assert.equal(scoreDiscoveredCampaignForInspection(candidate).score, 70);
+
+  const selectedDespiteWeakModel = selectInspectionJoinCandidates(candidate ? [candidate] : [], [{
+    source_url: candidate.source_url,
+    fit_score: 0,
+    recommendation: 'skip',
+    reasons: ['Model did not understand the minimum payout.'],
+  }]);
+  assert.equal(selectedDespiteWeakModel.length, 1);
+  assert.equal(selectedDespiteWeakModel[0].selection_score, 70);
+
+  const selectedWithoutModel = selectInspectionJoinCandidates([candidate], []);
+  assert.equal(selectedWithoutModel.length, 1);
+  assert.equal(selectedWithoutModel[0].assessment, undefined);
+});
+
+test('a topic match without enough visible campaign evidence is not joined for inspection', async () => {
+  const { config } = await setup();
+  const [candidate] = routeDiscoveredCampaigns({
+    candidates: [{
+      source_url: 'https://contentrewards.com/c/campaigns/gta-sparse',
+      title: 'GTA VI',
+      observed_text: 'Gaming clips',
+    }],
+    searchProfiles: config.search_profiles,
+    includeDisabled: true,
+  });
+  assert.equal(scoreDiscoveredCampaignForInspection(candidate).score, 45);
+  assert.equal(selectInspectionJoinCandidates([candidate], [{
+    source_url: candidate.source_url,
+    fit_score: 100,
+    recommendation: 'shortlist',
+  }]).length, 0);
 });
 
 test('standing operator authorization permits inspection join without a per-campaign model approval', async () => {

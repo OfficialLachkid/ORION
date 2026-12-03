@@ -94,6 +94,20 @@ const AudioRightsBasisSchema = z.enum([
   'game_dialogue_and_sfx',
 ]);
 
+const PayoutReachabilitySchema = z.object({
+  preferred_per_clip_maximum_views: z.number().int().positive().max(10_000_000),
+  experimental_per_clip_maximum_views: z.number().int().positive().max(10_000_000),
+}).strict();
+
+const ConfiguredUnderlyingIpPolicySchema = z.object({
+  basis: z.literal('operator_risk_acceptance'),
+  accepted_by: z.string().min(1).max(100),
+  accepted_at: z.string().datetime({ offset: true }),
+  revision: KeySchema,
+  evidence_url: z.string().url().optional(),
+  rationale: z.string().min(1).max(1000),
+}).strict();
+
 const SearchProfileSchema = z.object({
   key: KeySchema,
   channel_profile_key: KeySchema,
@@ -110,7 +124,9 @@ const SearchProfileSchema = z.object({
     allowed_audio_rights_bases: z.array(AudioRightsBasisSchema).min(1),
     incidental_game_music_action: z.literal('mute_or_remove'),
     unknown_rights_action: z.literal('block'),
+    configured_underlying_ip_policy: ConfiguredUnderlyingIpPolicySchema.optional(),
   }).strict(),
+  payout_reachability: PayoutReachabilitySchema,
 }).strict();
 
 function addDuplicateIssues(items, path, context) {
@@ -128,7 +144,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.literal('1.2'),
+  schema_version: z.literal('1.3'),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
@@ -165,6 +181,14 @@ export const ClippingEngineConfigSchema = z.object({
         code: z.ZodIssueCode.custom,
         message: `Unknown channel profile: ${profile.channel_profile_key}`,
         path: ['search_profiles', index, 'channel_profile_key'],
+      });
+    }
+    if (profile.payout_reachability.preferred_per_clip_maximum_views
+        > profile.payout_reachability.experimental_per_clip_maximum_views) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Preferred payout reachability must not exceed the experimental ceiling.',
+        path: ['search_profiles', index, 'payout_reachability'],
       });
     }
   }

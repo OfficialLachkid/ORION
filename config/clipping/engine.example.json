@@ -1,11 +1,11 @@
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
   "budgets": {
     "max_candidates_per_run": 500,
-    "local_model_batch_size": 25,
+    "local_model_batch_size": 3,
     "max_inspection_joins_per_run": 20,
     "max_runs_per_day": 12,
     "max_in_flight_inference_jobs": 1,
@@ -181,7 +181,19 @@
           "game_dialogue_and_sfx"
         ],
         "incidental_game_music_action": "mute_or_remove",
-        "unknown_rights_action": "block"
+        "unknown_rights_action": "block",
+        "configured_underlying_ip_policy": {
+          "basis": "operator_risk_acceptance",
+          "accepted_by": "operator",
+          "accepted_at": "2026-11-30T12:00:00.000Z",
+          "revision": "gta-vi-pilot-2026-11-30",
+          "evidence_url": "https://support.rockstargames.com/articles/7bNaeoMFTV0iUDGhStTXvz/policy-on-posting-copyrighted-rockstar-games-material",
+          "rationale": "Operator accepts the commercial-IP risk for ordinary short-form GTA VI gameplay under the documented pilot exclusions. This is not a Rockstar license or campaign acceptance."
+        }
+      },
+      "payout_reachability": {
+        "preferred_per_clip_maximum_views": 5000,
+        "experimental_per_clip_maximum_views": 50000
       }
     },
     {
@@ -208,6 +220,10 @@
         ],
         "incidental_game_music_action": "mute_or_remove",
         "unknown_rights_action": "block"
+      },
+      "payout_reachability": {
+        "preferred_per_clip_maximum_views": 5000,
+        "experimental_per_clip_maximum_views": 50000
       }
     }
   ]

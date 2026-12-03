@@ -72,7 +72,7 @@ const OperatorAssumptionsSchema = z.object({
   }),
 }).strict();
 
-export const CampaignImportSchema = z.object({
+export const CampaignImportObjectSchema = z.object({
   schema_version: z.literal('1.0').default('1.0'),
   marketplace_key: KeySchema,
   external_campaign_id: z.string().min(1).max(300),
@@ -171,7 +171,9 @@ export const CampaignImportSchema = z.object({
     manifest_sha256: z.string().regex(/^[a-f0-9]{64}$/u).nullable().default(null),
     missing_fields: z.array(z.string().min(1).max(200)).max(100).default([]),
   }).strict(),
-}).strict().superRefine((campaign, context) => {
+}).strict();
+
+export const CampaignImportSchema = CampaignImportObjectSchema.superRefine((campaign, context) => {
   const assumption = campaign.operator_assumptions.cross_posting;
   if (assumption.status === 'accepted') {
     if (!assumption.accepted_by) {
@@ -332,6 +334,92 @@ function dateIsPast(value, now) {
   return Number.isFinite(parsed) && parsed <= now.getTime();
 }
 
+function classifyPayoutTerm(term, policy) {
+  if (term.minimum_views === null) {
+    return {
+      platform: term.platform,
+      minimum_views: null,
+      minimum_scope: term.minimum_scope,
+      band: 'unknown',
+      score_adjustment: -5,
+      review_reason: `payout_minimum_views_unknown:${term.platform}`,
+    };
+  }
+  if (term.minimum_scope === 'unknown') {
+    return {
+      platform: term.platform,
+      minimum_views: term.minimum_views,
+      minimum_scope: term.minimum_scope,
+      band: 'unknown_scope',
+      score_adjustment: -6,
+      review_reason: `payout_minimum_scope_unknown:${term.platform}`,
+    };
+  }
+  const preferred = policy.preferred_per_clip_maximum_views;
+  const experimental = policy.experimental_per_clip_maximum_views;
+  if (term.minimum_scope !== 'per_clip') {
+    return {
+      platform: term.platform,
+      minimum_views: term.minimum_views,
+      minimum_scope: term.minimum_scope,
+      band: term.minimum_views <= experimental ? 'aggregate_experimental' : 'aggregate_difficult',
+      score_adjustment: term.minimum_views <= preferred ? 6 : term.minimum_views <= experimental ? 2 : -4,
+      review_reason: '',
+    };
+  }
+  if (term.minimum_views <= preferred) {
+    return {
+      platform: term.platform,
+      minimum_views: term.minimum_views,
+      minimum_scope: term.minimum_scope,
+      band: 'preferred',
+      score_adjustment: 10,
+      review_reason: '',
+    };
+  }
+  if (term.minimum_views <= experimental) {
+    return {
+      platform: term.platform,
+      minimum_views: term.minimum_views,
+      minimum_scope: term.minimum_scope,
+      band: 'experimental',
+      score_adjustment: 2,
+      review_reason: '',
+    };
+  }
+  return {
+    platform: term.platform,
+    minimum_views: term.minimum_views,
+    minimum_scope: term.minimum_scope,
+    band: 'difficult',
+    score_adjustment: -10,
+    review_reason: `payout_minimum_above_experimental_range:${term.platform}`,
+  };
+}
+
+export function evaluatePayoutReachability({ campaign: input, searchProfile, supportedPlatforms = [] }) {
+  const campaign = normalizeCampaignImport(input);
+  const supported = new Set(supportedPlatforms);
+  const relevantTerms = campaign.payout.terms_by_platform.filter((term) => (
+    supported.size === 0 || supported.has(term.platform)
+  ));
+  const terms = relevantTerms.map((term) => classifyPayoutTerm(
+    term,
+    searchProfile.payout_reachability,
+  ));
+  const rankedTerms = [...terms].sort((left, right) => (
+    right.score_adjustment - left.score_adjustment
+      || (left.minimum_views ?? Number.MAX_SAFE_INTEGER) - (right.minimum_views ?? Number.MAX_SAFE_INTEGER)
+      || left.platform.localeCompare(right.platform)
+  ));
+  return {
+    score_adjustment: rankedTerms[0]?.score_adjustment ?? -5,
+    preferred_platform: rankedTerms[0]?.platform ?? null,
+    terms,
+    review: terms.map((term) => term.review_reason).filter(Boolean),
+  };
+}
+
 export function evaluateCampaignEligibility({ campaign: input, searchProfile, channelProfile, now = new Date() }) {
   const campaign = normalizeCampaignImport(input);
   const blockers = [];
@@ -381,6 +469,13 @@ export function evaluateCampaignEligibility({ campaign: input, searchProfile, ch
     }
   }
 
+  const payoutReachability = evaluatePayoutReachability({
+    campaign,
+    searchProfile,
+    supportedPlatforms: supportedDestinations.map((destination) => destination.platform),
+  });
+  review.push(...payoutReachability.review);
+
   const crossPostingAccepted = ['allowed', 'required'].includes(campaign.distribution.cross_posting)
     || campaign.operator_assumptions.cross_posting.status === 'accepted';
   const configuredSubmissionLimit = campaign.distribution.max_platform_submissions_per_asset;
@@ -396,6 +491,7 @@ export function evaluateCampaignEligibility({ campaign: input, searchProfile, ch
     blockers,
     review,
     warnings,
+    payout_reachability: payoutReachability,
     platform_submission_limit: platformSubmissionLimit,
     supported_destinations: supportedDestinations.map((destination) => ({
       platform: destination.platform,
@@ -421,6 +517,7 @@ export function scoreCampaignCandidate({ campaign: input, eligibility }) {
   score += confirmedRights * 10;
   score += Math.min(10, eligibility.supported_destinations.length * 5);
   if (campaign.distribution.cross_posting === 'allowed') score += 5;
+  score += eligibility.payout_reachability?.score_adjustment || 0;
   if (eligibility.status === 'review_required') score -= Math.min(20, eligibility.review.length * 5);
   return Math.max(0, Math.min(100, Math.round(score)));
 }
