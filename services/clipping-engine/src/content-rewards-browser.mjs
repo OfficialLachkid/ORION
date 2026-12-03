@@ -110,42 +110,21 @@ export function buildContentRewardsDiscoveryRunCode({
     const candidates = await page.evaluate(({ includeTerms: includes, excludeTerms: excludes, limit: maximum }) => {
       const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
       const campaignLinks = Array.from(document.querySelectorAll('a[href*="/c/campaigns/"]'));
-      const linksByHref = new Map();
-      for (const campaignLink of campaignLinks) {
-        const grouped = linksByHref.get(campaignLink.href) || [];
-        grouped.push(campaignLink);
-        linksByHref.set(campaignLink.href, grouped);
-      }
       const seen = new Set();
       const rows = [];
       for (const link of campaignLinks) {
         const href = link.href;
         if (!href || seen.has(href)) continue;
-        let card = link.closest('article, li, [role="listitem"], [class*="card" i], [class*="campaign" i]');
-        if (!card) {
-          let ancestor = link.parentElement;
-          for (let depth = 0; ancestor && depth < 6; depth += 1, ancestor = ancestor.parentElement) {
-            const ancestorText = normalize(ancestor.innerText || '');
-            if (ancestorText.length > 20 && (/\$\s*\d/u.test(ancestorText) || ancestor.querySelector('h1,h2,h3,h4'))) {
-              card = ancestor;
-              break;
-            }
-          }
-        }
-        card ||= link.parentElement;
+        const linkLabel = normalize(link.innerText);
+        if (!linkLabel || /^(?:join campaign|apply|apply now|submit application)$/i.test(linkLabel)) continue;
+        const card = link.closest('article, li, [role="listitem"], [class*="card" i], [class*="campaign" i]') || link;
         const text = normalize(card?.innerText || link.innerText || '');
         const lower = text.toLowerCase();
         if (includes.length > 0 && !includes.some((term) => lower.includes(term))) continue;
         if (excludes.some((term) => lower.includes(term))) continue;
-        const sameCampaignLinks = linksByHref.get(href) || [];
-        const informativeLink = sameCampaignLinks.find((candidateLink) => {
-          const label = normalize(candidateLink.innerText);
-          return label && !/^(?:join campaign|apply|apply now|submit application)$/i.test(label);
-        });
         const title = normalize(
           card?.querySelector('h1,h2,h3,h4')?.textContent
-          || informativeLink?.innerText
-          || (/^join campaign$/i.test(normalize(link.innerText)) ? '' : link.innerText),
+          || linkLabel,
         );
         if (!title || title.length > 500) continue;
         seen.add(href);
