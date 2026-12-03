@@ -67,6 +67,22 @@ export function routeDiscoveredCampaigns({
   });
 }
 
+export function applyInspectionAccessPreflights(routedCandidates, preflights) {
+  const byUrl = new Map((preflights || []).map((preflight) => [
+    preflight.source_url,
+    normalizeCampaignAccessMode(preflight.access_mode),
+  ]));
+  return (routedCandidates || []).map((candidate) => ({
+    ...candidate,
+    access_mode: byUrl.has(candidate.source_url)
+      ? byUrl.get(candidate.source_url)
+      : normalizeCampaignAccessMode(candidate.access_mode),
+    access_evidence_source: byUrl.has(candidate.source_url)
+      ? 'campaign_detail_preflight'
+      : 'unverified',
+  }));
+}
+
 export function buildLocalQualificationBatches(routedCandidates, batchSize = 25) {
   const boundedSize = Math.max(1, Math.min(100, Number(batchSize || 25)));
   const routed = (routedCandidates || []).filter((candidate) => candidate.routes?.length > 0);

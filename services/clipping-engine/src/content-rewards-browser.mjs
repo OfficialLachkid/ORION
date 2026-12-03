@@ -110,30 +110,46 @@ export function buildContentRewardsDiscoveryRunCode({
     const candidates = await page.evaluate(({ includeTerms: includes, excludeTerms: excludes, limit: maximum }) => {
       const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
       const campaignLinks = Array.from(document.querySelectorAll('a[href*="/c/campaigns/"]'));
+      const linksByHref = new Map();
+      for (const campaignLink of campaignLinks) {
+        const grouped = linksByHref.get(campaignLink.href) || [];
+        grouped.push(campaignLink);
+        linksByHref.set(campaignLink.href, grouped);
+      }
       const seen = new Set();
       const rows = [];
       for (const link of campaignLinks) {
         const href = link.href;
         if (!href || seen.has(href)) continue;
-        const card = link.closest('article, li, [role="listitem"], [class*="card" i], [class*="campaign" i]') || link.parentElement;
+        let card = link.closest('article, li, [role="listitem"], [class*="card" i], [class*="campaign" i]');
+        if (!card) {
+          let ancestor = link.parentElement;
+          for (let depth = 0; ancestor && depth < 6; depth += 1, ancestor = ancestor.parentElement) {
+            const ancestorText = normalize(ancestor.innerText || '');
+            if (ancestorText.length > 20 && (/\$\s*\d/u.test(ancestorText) || ancestor.querySelector('h1,h2,h3,h4'))) {
+              card = ancestor;
+              break;
+            }
+          }
+        }
+        card ||= link.parentElement;
         const text = normalize(card?.innerText || link.innerText || '');
         const lower = text.toLowerCase();
         if (includes.length > 0 && !includes.some((term) => lower.includes(term))) continue;
         if (excludes.some((term) => lower.includes(term))) continue;
-        const controls = Array.from(card?.querySelectorAll('button, a, [role="button"]') || [])
-          .map((element) => normalize(element.textContent));
-        const hasJoin = controls.some((label) => /^join campaign$/i.test(label));
-        const hasApplication = controls.some((label) => /^(?:apply|apply now|submit application)$/i.test(label))
-          || /\b(?:application required|apply to join|request access)\b/i.test(text);
-        const hasPrivate = /\b(?:private campaign|invite[ -]only|invitation[ -]only)\b/i.test(text);
-        const accessSignals = [hasJoin, hasApplication, hasPrivate].filter(Boolean).length;
-        const accessMode = accessSignals !== 1
-          ? 'unknown'
-          : hasJoin ? 'open' : hasApplication ? 'application_only' : 'private';
-        const title = normalize(link.innerText || card?.querySelector('h1,h2,h3,h4')?.textContent || text.split('\\n')[0]);
+        const sameCampaignLinks = linksByHref.get(href) || [];
+        const informativeLink = sameCampaignLinks.find((candidateLink) => {
+          const label = normalize(candidateLink.innerText);
+          return label && !/^(?:join campaign|apply|apply now|submit application)$/i.test(label);
+        });
+        const title = normalize(
+          card?.querySelector('h1,h2,h3,h4')?.textContent
+          || informativeLink?.innerText
+          || (/^join campaign$/i.test(normalize(link.innerText)) ? '' : link.innerText),
+        );
         if (!title || title.length > 500) continue;
         seen.add(href);
-        rows.push({ source_url: href, title, observed_text: text.slice(0, 12000), access_mode: accessMode });
+        rows.push({ source_url: href, title, observed_text: text.slice(0, 12000), access_mode: 'unknown' });
         if (rows.length >= maximum) break;
       }
       return rows;
@@ -169,9 +185,32 @@ export function buildContentRewardsInspectionRunCode({ allowedOrigins }) {
         .filter((link, index, all) => all.findIndex((item) => item.url === link.url) === index)
         .slice(0, 100);
       const joinVisible = Array.from(document.querySelectorAll('button, a, [role="button"]'))
-        .some((element) => /join campaign/i.test(normalize(element.textContent)));
+        .filter((element) => /^join campaign$/i.test(normalize(element.textContent)));
+      const applyVisible = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+        .filter((element) => /^(?:apply|apply now|submit application)$/i.test(normalize(element.textContent)));
       const hiddenEvidence = /visible once you join|join to view|join campaign to view/i.test(body);
-      return { title, body: body.slice(0, 30000), links, joinVisible, hiddenEvidence };
+      const privateEvidence = /\b(?:private campaign|invite[ -]only|invitation[ -]only)\b/i.test(body);
+      const applicationEvidence = /\b(?:application required|apply to join|request access)\b/i.test(body);
+      const accessSignals = [joinVisible.length > 0, applyVisible.length > 0 || applicationEvidence, privateEvidence]
+        .filter(Boolean).length;
+      const accessMode = accessSignals !== 1
+        ? 'unknown'
+        : joinVisible.length > 0
+          ? 'open'
+          : applyVisible.length > 0 || applicationEvidence
+            ? 'application_only'
+            : 'private';
+      return {
+        title,
+        body: body.slice(0, 30000),
+        links,
+        joinVisible: joinVisible.length > 0,
+        applyVisible: applyVisible.length > 0,
+        hiddenEvidence,
+        privateEvidence,
+        applicationEvidence,
+        access_mode: accessMode,
+      };
     });
     if (/sign in|send you a 6 digit code|continue with google/i.test(snapshot.body) && /login|sign-in|enter/i.test(currentLocation.pathname)) {
       return { status: 'login_required', url: page.url(), ...snapshot };

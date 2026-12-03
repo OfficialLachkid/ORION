@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  applyInspectionAccessPreflights,
   buildLocalQualificationBatches,
   classifyInspectionJoinCandidates,
   routeDiscoveredCampaigns,
@@ -15,6 +16,7 @@ import {
 } from '../src/automation-policy.mjs';
 import {
   buildContentRewardsDiscoveryRunCode,
+  buildContentRewardsInspectionRunCode,
   buildContentRewardsInspectionJoinRunCode,
   runContentRewardsInspectionJoin,
 } from '../src/content-rewards-browser.mjs';
@@ -41,7 +43,36 @@ test('broad discovery is read-only and can scan hundreds under time and scroll c
   assert.match(code, /maxScrollPasses = 40/u);
   assert.match(code, /maxRuntimeMs = 120000/u);
   assert.match(code, /window\.scrollTo/u);
+  assert.match(code, /access_mode: 'unknown'/u);
+  assert.doesNotMatch(code, /\.click\(|submit\(/u);
+});
+
+test('detail preflight supplies authoritative access before autonomous selection', async () => {
+  const { config } = await setup();
+  const routed = routeDiscoveredCampaigns({
+    candidates: [{
+      source_url: 'https://contentrewards.com/c/campaigns/gta-preflight',
+      title: 'GTA VI creator campaign',
+      observed_text: 'TikTok. $2 per 1,000 views. Source footage included.',
+      access_mode: 'unknown',
+    }],
+    searchProfiles: config.search_profiles,
+    includeDisabled: true,
+  });
+  assert.equal(selectInspectionJoinCandidates(routed, []).length, 0);
+
+  const preflighted = applyInspectionAccessPreflights(routed, [{
+    source_url: routed[0].source_url,
+    access_mode: 'open',
+  }]);
+  assert.equal(preflighted[0].access_evidence_source, 'campaign_detail_preflight');
+  assert.equal(selectInspectionJoinCandidates(preflighted, []).length, 1);
+
+  const code = buildContentRewardsInspectionRunCode({
+    allowedOrigins: ['https://contentrewards.com'],
+  });
   assert.match(code, /access_mode: accessMode/u);
+  assert.match(code, /application_only/u);
   assert.doesNotMatch(code, /\.click\(|submit\(/u);
 });
 
