@@ -116,7 +116,7 @@ export function buildContentRewardsDiscoveryRunCode({
         const href = link.href;
         if (!href || seen.has(href)) continue;
         const linkLabel = normalize(link.innerText);
-        if (!linkLabel || /^(?:join campaign|apply|apply now|submit application)$/i.test(linkLabel)) continue;
+        if (!linkLabel || /^(?:join campaign|apply|apply now|submit application|view campaign|show campaign|preview campaign)$/i.test(linkLabel)) continue;
         const card = link.closest('article, li, [role="listitem"], [class*="card" i], [class*="campaign" i]') || link;
         const text = normalize(card?.innerText || link.innerText || '');
         const lower = text.toLowerCase();

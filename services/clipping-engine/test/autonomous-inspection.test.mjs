@@ -44,6 +44,7 @@ test('broad discovery is read-only and can scan hundreds under time and scroll c
   assert.match(code, /maxRuntimeMs = 120000/u);
   assert.match(code, /window\.scrollTo/u);
   assert.match(code, /if \(!linkLabel/u);
+  assert.match(code, /view campaign\|show campaign\|preview campaign/u);
   assert.match(code, /access_mode: 'unknown'/u);
   assert.doesNotMatch(code, /\.click\(|submit\(/u);
 });
