@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
+import { loadRuntimeConfig } from '../lib/runtime-config.mjs';
 import { buildCampaignShortlist } from './src/campaign-contract.mjs';
 import { buildCampaignShortlistDiscordPayload } from './src/discord-shortlist.mjs';
 import { buildClippingConfigSummary, loadClippingEngineConfig } from './src/config.mjs';
@@ -44,12 +45,18 @@ export async function buildClippingCampaignShortlist({ inputPath, configPath, pr
   };
 }
 
-export async function inspectClippingCampaign({ inputPath, configPath, projectRoot } = {}) {
+export async function inspectClippingCampaign({
+  inputPath,
+  configPath,
+  projectRoot,
+  env = loadRuntimeConfig().env,
+  intakeRunner = runSupervisedCampaignIntake,
+} = {}) {
   if (!inputPath) throw new Error('Supervised campaign intake requires --input <json-file>.');
   const root = projectRoot || process.cwd();
   const config = await loadClippingEngineConfig(configPath, root);
   const request = JSON.parse(await readFile(resolve(root, inputPath), 'utf8'));
-  return runSupervisedCampaignIntake({ request, config, projectRoot: root });
+  return intakeRunner({ request, config, projectRoot: root, env });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
