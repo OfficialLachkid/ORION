@@ -42,18 +42,33 @@ test('NICHE_ROTATION preserves the original 6 niches at positions 0-5 (existing 
   assert.deepEqual(NICHE_ROTATION.slice(0, 6).map((n) => n.key), originalKeys);
 });
 
-test('NICHE_ROTATION currently ships 21 niches (post-2026-09-05 expansion and prune)', () => {
-  // Regression guard: net count settled at 21 after the initial +20
-  // expansion and the -5 prune (schoonheidssalon, ongediertebestrijding,
-  // administratiekantoor, hypotheekadviseur, kinderdagverblijf) once the
-  // first live 26-niche run showed timing pressure and yield mismatch
-  // vs the qualifier's 30/night ceiling. Adjust in tandem with any
-  // deliberate expansion/prune; otherwise the sweep silently narrows or
-  // widens without an obvious diff signal.
+test('NICHE_ROTATION currently ships 33 niches (post-2026-12-06 expansion)', () => {
+  // Regression guard: 21 after 2026-09-05 prune, +12 on 2026-12-06 for
+  // offerte-driven trades/services (tegelzetter, cv_installateur,
+  // zonnepanelen_installateur, laadpaal_installateur, badkamerspecialist,
+  // keukenspecialist, beveiligingsinstallateur, interieurbouwer,
+  // rolluiken_zonwering, autoschadeherstel, garagebedrijf,
+  // hondentrimsalon). Adjust in tandem with any deliberate
+  // expansion/prune; otherwise the sweep silently narrows or widens
+  // without an obvious diff signal.
   assert.equal(
-    NICHE_ROTATION.length, 21,
-    `Expected exactly 21 niches after 2026-09-05 prune; got ${NICHE_ROTATION.length}`,
+    NICHE_ROTATION.length, 33,
+    `Expected exactly 33 niches after 2026-12-06 expansion; got ${NICHE_ROTATION.length}`,
   );
+});
+
+test('NICHE_ROTATION includes the 2026-12-06 expansion niches at the tail', () => {
+  // Explicit guard that the 12 new keys are present — a silent revert
+  // would quietly shrink the sweep back to 21.
+  const expansion2026_12 = [
+    'tegelzetter', 'cv_installateur', 'zonnepanelen_installateur',
+    'laadpaal_installateur', 'badkamerspecialist', 'keukenspecialist',
+    'beveiligingsinstallateur', 'interieurbouwer', 'rolluiken_zonwering',
+    'autoschadeherstel', 'garagebedrijf', 'hondentrimsalon',
+  ];
+  const presentKeys = new Set(NICHE_ROTATION.map((n) => n.key));
+  const missing = expansion2026_12.filter((key) => !presentKeys.has(key));
+  assert.deepEqual(missing, [], `2026-12-06 expansion niches missing: ${JSON.stringify(missing)}`);
 });
 
 test('NICHE_ROTATION does NOT include the 2026-09-05 pruned niches', () => {
