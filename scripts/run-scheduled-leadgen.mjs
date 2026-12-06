@@ -128,6 +128,27 @@ export const NICHE_ROTATION = [
   // in rotation-state.json (harmless — peekNicheCity only reads keys
   // currently in NICHE_ROTATION). If they come back later, they'll
   // resume from their preserved position without a fresh cycle.
+  //
+  // 2026-12-06 expansion (operator ask): 12 new niches targeting
+  // offerte-driven Dutch SMBs with likely weak/template-heavy sites.
+  // Each starts at LOCATION_ROTATION[0] on its first sweep because
+  // peekNicheCity falls back to an empty visited-set for unseen keys.
+  // Conceptual overlap with the existing installer/aannemer family is
+  // expected but domain-level dedup (ON CONFLICT (domain)) + the
+  // per-run skip-domains file mean the same business is scraped and
+  // emailed at most once regardless.
+  { key: 'tegelzetter', term: 'tegelzetter' },
+  { key: 'cv_installateur', term: 'cv installateur' },
+  { key: 'zonnepanelen_installateur', term: 'zonnepanelen installateur' },
+  { key: 'laadpaal_installateur', term: 'laadpaal installateur' },
+  { key: 'badkamerspecialist', term: 'badkamerspecialist' },
+  { key: 'keukenspecialist', term: 'keukenspecialist' },
+  { key: 'beveiligingsinstallateur', term: 'beveiligingsinstallateur' },
+  { key: 'interieurbouwer', term: 'interieurbouwer' },
+  { key: 'rolluiken_zonwering', term: 'rolluiken en zonwering' },
+  { key: 'autoschadeherstel', term: 'autoschadeherstel' },
+  { key: 'garagebedrijf', term: 'garagebedrijf' },
+  { key: 'hondentrimsalon', term: 'hondentrimsalon' },
 ];
 
 
