@@ -1,6 +1,11 @@
 import { spawn } from 'node:child_process';
 import { projectRoot } from '../../lib/runtime-config.mjs';
 import { sanitizeGeneratedDraftFields } from './draft-style.mjs';
+import {
+  TEMPLATE_VERSIONS,
+  getTemplateOverrideInstructions,
+  pickTemplateVersion,
+} from './draft-templates.mjs';
 
 // Qualification is a judgment task, deliberately NOT run on the local
 // Ollama model, every judgment-shaped task this pipeline tried on the
@@ -162,7 +167,7 @@ export async function measurePageSpeed(url, apiKey = process.env.PAGESPEED_API_K
 // exact session after the call regardless of outcome, so a slow/failed
 // screenshot attempt can never leak an orphaned Chromium process across a
 // batch run the way an un-cleaned session could on a shared 16GB machine.
-export function buildQualificationPrompt(lead, pageSpeed = null, renderedSiteText = null, screenshotSessionName = null, operatorFeedback = null) {
+export function buildQualificationPrompt(lead, pageSpeed = null, renderedSiteText = null, screenshotSessionName = null, operatorFeedback = null, templateVersion = null) {
   let pageSpeedNote = '';
   if (pageSpeed?.method === 'lighthouse') {
     const desktopPart = Number.isFinite(pageSpeed.desktop_lcp_seconds)
@@ -177,10 +182,10 @@ export function buildQualificationPrompt(lead, pageSpeed = null, renderedSiteTex
     pageSpeedNote += `\nRENDERED SITE TEXT (the site blocks plain fetches, so our headless browser rendered it, treat this as the site content; WebFetch will likely 403):\n---\n${renderedSiteText}\n---\n`;
   }
 
-  return buildQualificationPromptBody(lead, pageSpeedNote, screenshotSessionName, operatorFeedback);
+  return buildQualificationPromptBody(lead, pageSpeedNote, screenshotSessionName, operatorFeedback, templateVersion);
 }
 
-function buildQualificationPromptBody(lead, pageSpeedNote, screenshotSessionName, operatorFeedback) {
+function buildQualificationPromptBody(lead, pageSpeedNote, screenshotSessionName, operatorFeedback, templateVersion) {
   const feedbackNote = operatorFeedback
     ? `\nOPERATOR FEEDBACK ON A PRIOR DRAFT FOR THIS LEAD (the human reviewer rejected the previous draft and left this note, treat it as authoritative, incorporate it into the new draft, and verify it yourself where you can):\n"${operatorFeedback}"\n`
     : '';
@@ -241,8 +246,8 @@ Respond with ONLY a JSON object, no markdown fences, no commentary:
   "contact_phone": "a public phone actually shown on their site (Dutch preferred in international format), or null if genuinely none is displayed",
   "ai_site_signals": "short note on AI-generated/template-slop tells you observed (2+ corroborating), or null if none/not applicable",
   "draft_subject": "Dutch subject line, or null",
-  "draft_body": "Dutch email body, or null"${screenshotSessionName ? ',\n  "screenshot_reviewed": true | false' : ''}
-}`;
+  "draft_body": "Dutch email body, or null"${screenshotSessionName ? ',\n  "screenshot_reviewed": true | false' : ''}${templateVersion ? `,\n  "template_version": "${templateVersion}"` : ''}
+}${templateVersion ? `\n\n${getTemplateOverrideInstructions(templateVersion) || ''}` : ''}`;
 }
 
 function extractJson(text) {
@@ -321,9 +326,18 @@ export function qualifyLead(lead, config, options = {}) {
       ? `qualifier-${String(lead.id || '').replace(/[^a-zA-Z0-9-]/gu, '').slice(0, 24) || Date.now().toString(36)}`
       : null;
 
+    // Template-pool pick (hash-based so a redraft of the same lead reuses
+    // the same template unless the caller explicitly overrides). Caller
+    // can pass options.templateVersion (one of TEMPLATE_VERSIONS) to force
+    // a specific variant — used by tests and the feedback-redraft path if
+    // operator requests a style switch.
+    const templateVersion = TEMPLATE_VERSIONS.includes(options.templateVersion)
+      ? options.templateVersion
+      : pickTemplateVersion(lead.id);
+
     const args = [
       '-p',
-      buildQualificationPrompt(lead, options.pageSpeed || null, options.renderedSiteText || null, screenshotSessionName, options.operatorFeedback || null),
+      buildQualificationPrompt(lead, options.pageSpeed || null, options.renderedSiteText || null, screenshotSessionName, options.operatorFeedback || null, templateVersion),
       '--model', model,
       '--allowedTools', screenshotSessionName ? `WebFetch,Bash(playwright-cli *),Read` : 'WebFetch',
     ];
@@ -369,6 +383,14 @@ export function qualifyLead(lead, config, options = {}) {
         if (!['qualified', 'rejected', 'extraction_error', 'unverifiable'].includes(parsed.decision)) {
           throw new Error(`Unexpected decision '${parsed.decision}'.`);
         }
+        // Record which template variant drove this draft (hash-pick or
+        // explicit override) so the weekly outreach-analytics review can
+        // group reply rates by template_version. Trust the model's own
+        // echo if present and valid; fall back to the version we asked
+        // for so the field is never missing.
+        parsed.template_version = TEMPLATE_VERSIONS.includes(parsed.template_version)
+          ? parsed.template_version
+          : templateVersion;
         resolvePromise(parsed);
       } catch (error) {
         rejectPromise(new Error(`Could not parse qualification output: ${error.message}`));
