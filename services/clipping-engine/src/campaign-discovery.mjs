@@ -33,6 +33,8 @@ function uniqueCandidates(candidates, limit) {
       source_url: key,
       title: String(candidate.title || '').trim().slice(0, 500),
       observed_text: String(candidate.observed_text || '').trim().slice(0, 12000),
+      collection_label: String(candidate.collection_label || '').trim().slice(0, 500),
+      collection_url: String(candidate.collection_url || '').trim().slice(0, 2000),
       access_mode: normalizeCampaignAccessMode(candidate.access_mode),
     });
     if (output.length >= limit) break;
@@ -49,7 +51,12 @@ export function routeDiscoveredCampaigns({
   const boundedLimit = Math.max(1, Math.min(1000, Number(limit || 500)));
   const profiles = (searchProfiles || []).filter((profile) => includeDisabled || profile.enabled);
   return uniqueCandidates(candidates, boundedLimit).map((candidate) => {
-    const haystack = normalizeText(`${candidate.title}\n${candidate.observed_text}`);
+    const haystack = normalizeText([
+      candidate.title,
+      candidate.observed_text,
+      candidate.collection_label,
+      candidate.collection_url,
+    ].join('\n'));
     const routes = [];
     for (const profile of profiles) {
       const includeTerms = profile.topic.include_terms.map(normalizeText);

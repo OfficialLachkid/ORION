@@ -460,7 +460,10 @@ test('campaign extraction prompt distinguishes campaign audio rights and validat
   assert.match(rightsPrompt, /campaign_provided_license/u);
   assert.match(rightsPrompt, /cross_posting "unknown"/u);
   assert.match(economicsPrompt, /minimum_scope/u);
-  assert.match(economicsPrompt, /Participant count is not approved clip count/u);
+  assert.match(economicsPrompt, /bare "Min payout"/u);
+  assert.match(economicsPrompt, /three-letter ISO code/u);
+  assert.match(economicsPrompt, /Rank denominators/u);
+  assert.match(economicsPrompt, /participant count are not approved clip count/u);
   const extracted = parseCampaignExtractionResponse(JSON.stringify(input));
   assert.equal(extracted.external_campaign_id, input.external_campaign_id);
   assert.equal(extracted.review.approval_actor, 'campaign_team');
@@ -477,6 +480,10 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   assert.equal(formats.identity_source.required.includes('brief'), true);
   assert.ok(formats.rights_distribution_timing.properties.audio_basis);
   assert.ok(formats.economics_review_performance.properties.payout_terms);
+  assert.deepEqual(
+    formats.economics_review_performance.properties.payout_terms.items.properties.currency.enum,
+    ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'JPY', 'CHF', 'UNK'],
+  );
   assert.ok(formats.constraints_evidence_gaps.properties.missing_fields);
   for (const format of Object.values(formats)) {
     assert.equal(format.type, 'object');
@@ -568,16 +575,47 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   let requestIndex = 0;
   sectionResponses.identity_source.source_media_urls = [
     'https://attacker.example/invented-source.mp4',
+    input.source_url,
     input.source.media_urls[0],
   ];
   sectionResponses.identity_source.source_creator_channel_urls = [
     'https://attacker.example/invented-creator',
     ...input.source_creator.channel_urls,
   ];
+  sectionResponses.rights_distribution_timing.allowed_platforms = [
+    ...sectionResponses.rights_distribution_timing.allowed_platforms,
+    'instagram_reels',
+  ];
+  sectionResponses.economics_review_performance.budget_total = 12410;
+  sectionResponses.economics_review_performance.budget_spent = 446;
+  sectionResponses.economics_review_performance.remaining_budget = 11964;
+  sectionResponses.economics_review_performance.approved_views_total = 3_000_000;
+  sectionResponses.economics_review_performance.approved_clip_count = 106;
+  sectionResponses.economics_review_performance.payout_terms[0] = {
+    ...sectionResponses.economics_review_performance.payout_terms[0],
+    currency: '$1.50',
+    minimum_views: 1000,
+    minimum_scope: 'per_clip',
+  };
+  sectionResponses.economics_review_performance.payout_terms.push({
+    ...sectionResponses.economics_review_performance.payout_terms[0],
+    platform: 'instagram_reels',
+  });
   const extracted = await extractCampaignWithOllama({
     snapshot: {
       title: input.title,
-      body: input.brief,
+      body: [
+        input.brief,
+        '$446 / $12,600',
+        '$12,154 remaining',
+        'TikTok',
+        '$1.50 per 1K views',
+        'YouTube',
+        '$1.50 per 1K views',
+        '3M views across every approved clip',
+        'Top clippers',
+        '1 / 106',
+      ].join('\n'),
       links: [
         { label: 'Creator', url: input.source_creator.channel_urls[0] },
         { label: 'Campaign attachment', url: input.source.media_urls[0] },
@@ -606,6 +644,23 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   });
   assert.equal(extracted.external_campaign_id, input.external_campaign_id);
   assert.equal(extracted.evidence.captured_at, NOW.toISOString());
+  assert.equal(extracted.payout.budget_total, null);
+  assert.equal(extracted.payout.budget_spent, 446);
+  assert.equal(extracted.payout.remaining_budget, null);
+  assert.deepEqual(extracted.distribution.allowed_platforms, ['tiktok', 'youtube_shorts']);
+  assert.deepEqual(extracted.payout.terms_by_platform.map((term) => term.platform), [
+    'tiktok',
+    'youtube_shorts',
+  ]);
+  const youtubePayout = extracted.payout.terms_by_platform.find(
+    (term) => term.platform === 'youtube_shorts',
+  );
+  assert.equal(youtubePayout.currency, 'UNK');
+  assert.equal(youtubePayout.minimum_views, 13334);
+  assert.equal(youtubePayout.minimum_scope, 'unknown');
+  assert.equal(extracted.performance_snapshot.approved_views_total, 3_000_000);
+  assert.equal(extracted.performance_snapshot.approved_clip_count, null);
+  assert.equal(extracted.performance_snapshot.participant_count, null);
   assert.deepEqual(extracted.source.media_urls, [input.source.media_urls[0]]);
   assert.deepEqual(extracted.source_creator.channel_urls, [input.source_creator.channel_urls[0]]);
   assert.equal(JSON.stringify(extracted).includes('attacker.example'), false);
@@ -616,6 +671,47 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   ])]);
   assert.equal(requestBodies.length, CAMPAIGN_EXTRACTION_SECTIONS.length);
   assert.equal(requestBodies.every((body) => body.format.type === 'object'), true);
+
+  const retryBodies = [];
+  let retryIndex = 0;
+  const retryResponses = [
+    { ...sectionResponses.identity_source, brief: 42 },
+    sectionResponses.identity_source,
+    sectionResponses.rights_distribution_timing,
+    sectionResponses.economics_review_performance,
+    sectionResponses.constraints_evidence_gaps,
+  ];
+  const retried = await extractCampaignWithOllama({
+    snapshot: {
+      title: input.title,
+      body: input.brief,
+      links: [],
+      url: input.source_url,
+    },
+    defaults: {
+      marketplace_key: input.marketplace_key,
+      external_campaign_id: input.external_campaign_id,
+      search_profile_key: input.search_profile_key,
+      source_url: input.source_url,
+    },
+    capturedAt: NOW.toISOString(),
+    modelConfig: {
+      endpoint: 'http://127.0.0.1:11434', model: 'test-model', keep_alive: 0,
+    },
+    fetchImpl: async (url, options) => {
+      retryBodies.push(JSON.parse(options.body));
+      const response = retryResponses[retryIndex];
+      retryIndex += 1;
+      return {
+        ok: true,
+        json: async () => ({ response: JSON.stringify(response) }),
+      };
+    },
+  });
+  assert.equal(retried.external_campaign_id, input.external_campaign_id);
+  assert.equal(retryBodies.length, CAMPAIGN_EXTRACTION_SECTIONS.length + 1);
+  assert.match(retryBodies[1].prompt, /failed the enforced JSON contract/u);
+  assert.match(retryBodies[1].prompt, /brief/u);
 });
 
 test('Content Rewards browser discovery uses standing authorization and remains read-only', async () => {
