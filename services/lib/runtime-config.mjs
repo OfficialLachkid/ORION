@@ -210,6 +210,9 @@ export function loadRuntimeConfig(options = {}) {
   if (!Object.prototype.hasOwnProperty.call(channelIds, 'orionAnalytics')) {
     channelIds.orionAnalytics = env.DISCORD_ORION_ANALYTICS_CHANNEL_ID || '';
   }
+  if (!Object.prototype.hasOwnProperty.call(channelIds, 'outreachAnalytics')) {
+    channelIds.outreachAnalytics = env.DISCORD_OUTREACH_ANALYTICS_CHANNEL_ID || '';
+  }
   if (!Object.prototype.hasOwnProperty.call(channelIds, 'publishQueueAllChannels')) {
     channelIds.publishQueueAllChannels =
       env.DISCORD_PUBLISH_QUEUE_ALL_CHANNELS_THREAD_ID
