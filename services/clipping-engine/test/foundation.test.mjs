@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { inspectClippingCampaign } from '../index.mjs';
 import {
   buildManualMarketplaceTask,
   evaluateMarketplaceAutomation,
@@ -39,6 +42,30 @@ test('example config proves profiles are dynamic and disabled by default', async
       .map((destination) => destination.platform),
     ['youtube_shorts', 'instagram_reels', 'tiktok'],
   );
+});
+
+test('campaign inspection forwards the shared runtime environment to the intake adapter', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'orion-clipping-env-'));
+  const inputPath = join(directory, 'request.json');
+  const env = {
+    CLIPPING_CONTENT_REWARDS_PROFILE_DIR: '/runtime/content-rewards-profile',
+  };
+  await writeFile(inputPath, '{}', 'utf8');
+
+  try {
+    const result = await inspectClippingCampaign({
+      inputPath,
+      env,
+      intakeRunner: async (options) => ({
+        env: options.env,
+        request: options.request,
+      }),
+    });
+    assert.equal(result.env, env);
+    assert.deepEqual(result.request, {});
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('Discord approval cannot override marketplace terms', () => {
