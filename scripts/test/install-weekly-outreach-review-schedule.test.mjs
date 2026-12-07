@@ -31,17 +31,18 @@ test('plist points at run-weekly-outreach-review.mjs (not the video review)', ()
   assert.doesNotMatch(plist, /run-weekly-analytics-review\.mjs/u);
 });
 
-test('default schedule fires Monday 08:00 (weekday=1, hour=8, minute=0)', () => {
-  // Monday morning is a day after the Sunday social-media digest and
-  // well separated from the Monday 09:15 pokemon analytics window, so
-  // the two never compete for Supabase egress or Claude credits.
-  assert.equal(DEFAULT_WEEKDAY, 1);
-  assert.equal(DEFAULT_HOUR, 8);
-  assert.equal(DEFAULT_MINUTE, 0);
+test('default schedule fires Tuesday 09:30 (weekday=2, hour=9, minute=30)', () => {
+  // Same morning as the Tuesday 09:15 social-media weekly review so
+  // the operator reads both digests in one sitting, with a 15-minute
+  // offset so the two posting bursts never compete for the same
+  // Discord/Supabase rate window.
+  assert.equal(DEFAULT_WEEKDAY, 2);
+  assert.equal(DEFAULT_HOUR, 9);
+  assert.equal(DEFAULT_MINUTE, 30);
   const plist = buildWeeklyOutreachReviewPlistContent(baseArgs);
-  assert.match(plist, /<key>Weekday<\/key>\s*<integer>1<\/integer>/u);
-  assert.match(plist, /<key>Hour<\/key>\s*<integer>8<\/integer>/u);
-  assert.match(plist, /<key>Minute<\/key>\s*<integer>0<\/integer>/u);
+  assert.match(plist, /<key>Weekday<\/key>\s*<integer>2<\/integer>/u);
+  assert.match(plist, /<key>Hour<\/key>\s*<integer>9<\/integer>/u);
+  assert.match(plist, /<key>Minute<\/key>\s*<integer>30<\/integer>/u);
 });
 
 test('plist honors custom weekday + hour + minute', () => {

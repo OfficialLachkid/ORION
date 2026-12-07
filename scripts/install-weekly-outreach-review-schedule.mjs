@@ -7,13 +7,13 @@ import { basename, dirname, resolve } from 'node:path';
 import process from 'node:process';
 import { loadRuntimeConfig, projectRoot } from '../services/lib/runtime-config.mjs';
 
-// Mondays 08:00 CEST — a day after the Sunday social-media digest so the
-// two weekly reviews arrive on different mornings, and far enough from
-// the Monday 09:15 pokemon analytics window that they never compete
-// for Supabase egress or Claude credits.
-export const DEFAULT_WEEKDAY = 1; // 1 = Monday under macOS launchd
-export const DEFAULT_HOUR = 8;
-export const DEFAULT_MINUTE = 0;
+// Tuesdays 09:30 CEST — same morning as the Tuesday 09:15 social-media
+// weekly review so the operator reads both digests in one sitting, with
+// a 15-minute offset so the two posting bursts never compete for the
+// same Discord/Supabase rate window.
+export const DEFAULT_WEEKDAY = 2; // 2 = Tuesday under macOS launchd (matches social weekly review)
+export const DEFAULT_HOUR = 9;
+export const DEFAULT_MINUTE = 30;
 export const DEFAULT_LAUNCH_AGENT_PATH = [
   '/opt/homebrew/bin',
   '/opt/homebrew/opt/node/bin',
@@ -124,17 +124,18 @@ function uninstallLaunchAgent(plistPath) {
 function main() {
   if (hasFlag('--help')) {
     process.stdout.write([
-      'Usage: node scripts/install-weekly-outreach-review-schedule.mjs [--weekday 1] [--hour 8] [--minute 0] [--no-load]',
+      'Usage: node scripts/install-weekly-outreach-review-schedule.mjs [--weekday 2] [--hour 9] [--minute 30] [--no-load]',
       '       node scripts/install-weekly-outreach-review-schedule.mjs --uninstall',
       '',
       'Writes ~/Library/LaunchAgents/io.vbj.orion.weekly-outreach-review.plist and loads it by default.',
       'Each run pulls the last 30 days of outreach-sent leads from Supabase, computes send/reply',
       '/bounce/opt-out stats for the most recent 7 days (plus a 30-day comparison), grouped by niche',
-      'and template variant, and posts the summary to a Discord thread in #outreach-agent. The operator',
-      'reads the summary and adjusts template weights, follow-up cadence, or niche pruning manually.',
+      'and template variant, and posts the summary to a Discord thread in the dedicated',
+      '#outreach-analytics channel (channelIds.outreachAnalytics, falls back to outreachAgent). The',
+      'operator reads the summary and adjusts template weights, follow-up cadence, or niche pruning manually.',
       '',
-      '--weekday N picks the launchd weekday (0 = Sunday, 6 = Saturday). Default: 1 (Monday).',
-      '--hour + --minute pick the launchd fire time (macOS local time). Defaults: 08:00.',
+      '--weekday N picks the launchd weekday (0 = Sunday, 6 = Saturday). Default: 2 (Tuesday, same morning as the social weekly review at 09:15).',
+      '--hour + --minute pick the launchd fire time (macOS local time). Defaults: 09:30.',
       '',
       '--uninstall unloads and removes the plist.',
     ].join('\n'));
