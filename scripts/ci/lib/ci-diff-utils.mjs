@@ -27,7 +27,13 @@ function normalizeLines(value) {
 
 export function listChangedFiles({ base = '', head = 'HEAD', diffFilter = 'ACMR' } = {}) {
   if (base && head) {
-    return normalizeLines(runGit(['diff', '--name-only', `--diff-filter=${diffFilter}`, `${base}..${head}`]));
+    // Three-dot (A...B) compares merge-base(A,B) to B, so this returns the
+    // files THIS branch actually changed since diverging from base — not
+    // files that only differ because base has moved forward with other PRs.
+    // Two-dot (A..B) would incorrectly flag unrelated files when the PR
+    // branch is behind main, producing noisy or false CI failures (e.g. the
+    // script-size guardrail tripping on a file this PR never touched).
+    return normalizeLines(runGit(['diff', '--name-only', `--diff-filter=${diffFilter}`, `${base}...${head}`]));
   }
 
   if (head) {
