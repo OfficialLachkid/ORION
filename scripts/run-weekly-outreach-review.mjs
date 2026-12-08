@@ -38,9 +38,14 @@ const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
 const THREAD_AUTO_ARCHIVE_MINUTES = 10080; // 7 days
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WINDOW_DAYS = 7;
-const COMPARISON_DAYS = 30;
+const DEFAULT_WINDOW_DAYS = 7;
+const DEFAULT_COMPARISON_DAYS = 30;
 const COOLING_DAYS = 2;
+// Hard caps so a typo (e.g. --window-days 90000) cannot hang on a huge
+// Supabase fetch or a multi-megabyte Discord post. 180d covers roughly
+// 6 months of history, well past any realistic one-shot backfill run.
+const MAX_WINDOW_DAYS = 180;
+const MAX_COMPARISON_DAYS = 180;
 
 // Supabase projection — only pull the fields the analyzer reads. Egress
 // matters here: 1000+ rows with full `qualification` jsonb would drag
@@ -213,19 +218,38 @@ export async function runClaudeAnalystLayer({
   return { narrative, posted: true, error: '' };
 }
 
+function clampWindowDays(value, fallback, max) {
+  if (!Number.isFinite(value)) return fallback;
+  const rounded = Math.floor(value);
+  if (rounded <= 0) return fallback;
+  if (rounded > max) return max;
+  return rounded;
+}
+
 export async function runWeeklyOutreachReview({
   config,
   nowMs = Date.now(),
   fetchLeadsFn = null,
   skipClaude = false,
+  windowDays = DEFAULT_WINDOW_DAYS,
+  comparisonDays = DEFAULT_COMPARISON_DAYS,
   runClaudeAnalysisFn = runClaudeAnalysis,
   notifyClaudeFailureFn = notifyWeeklyAnalyticsClaudeFailure,
 } = {}) {
   const resolvedConfig = config || await loadRuntimeConfig();
+  // A backfill run wider than the default (e.g. 90d / 180d) is the only
+  // reason we'd stray from 7/30. Comparison must be >= window so the
+  // delta math in the analyzer stays meaningful (comparing a 90-day
+  // slice against a 7-day slice would mislead on direction of travel).
+  const resolvedWindowDays = clampWindowDays(windowDays, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS);
+  const resolvedComparisonDays = Math.max(
+    resolvedWindowDays,
+    clampWindowDays(comparisonDays, DEFAULT_COMPARISON_DAYS, MAX_COMPARISON_DAYS),
+  );
 
   const windowEndMs = nowMs;
-  const windowStartMs = windowEndMs - WINDOW_DAYS * DAY_MS;
-  const comparisonStartMs = windowEndMs - COMPARISON_DAYS * DAY_MS;
+  const windowStartMs = windowEndMs - resolvedWindowDays * DAY_MS;
+  const comparisonStartMs = windowEndMs - resolvedComparisonDays * DAY_MS;
 
   const sinceIso = new Date(comparisonStartMs).toISOString();
   const untilIso = new Date(windowEndMs).toISOString();
@@ -320,14 +344,30 @@ export async function runWeeklyOutreachReview({
 export const __testables = {
   OUTREACH_LEAD_SELECT,
   resolveAnalyticsChannelId,
-  WINDOW_DAYS,
-  COMPARISON_DAYS,
+  clampWindowDays,
+  DEFAULT_WINDOW_DAYS,
+  DEFAULT_COMPARISON_DAYS,
+  MAX_WINDOW_DAYS,
+  MAX_COMPARISON_DAYS,
   COOLING_DAYS,
 };
 
+function parseIntFlag(flag) {
+  const index = process.argv.indexOf(flag);
+  if (index === -1) return null;
+  const raw = process.argv[index + 1];
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || Math.floor(parsed) !== parsed || parsed <= 0) {
+    throw new Error(`${flag} expects a positive integer; got ${JSON.stringify(raw)}.`);
+  }
+  return parsed;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   const skipClaude = process.argv.includes('--skip-claude');
-  runWeeklyOutreachReview({ skipClaude })
+  const windowDays = parseIntFlag('--window-days') ?? DEFAULT_WINDOW_DAYS;
+  const comparisonDays = parseIntFlag('--comparison-days') ?? DEFAULT_COMPARISON_DAYS;
+  runWeeklyOutreachReview({ skipClaude, windowDays, comparisonDays })
     .then((result) => {
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       process.exit(0);
