@@ -6,6 +6,7 @@ import {
   countLeadsInCoolingWindow,
   filterLeadsByWindow,
   groupAndSummarize,
+  hasSoftOptOutFlag,
   renderOutreachSnapshotForDiscord,
   summarizeLeads,
 } from '../lib/weekly-outreach-analytics/analyzer.mjs';
@@ -26,14 +27,19 @@ function lead({ sent_days_ago = 3, responded = false, status = 'sent', niche = '
   };
 }
 
-test('classifyOutcome returns "replied" when responded_at is set, regardless of status', () => {
-  // responded_at wins — a lead whose first email bounced but who
-  // replied from an alt address is a real conversation, not a bounce.
-  assert.equal(classifyOutcome(lead({ responded: true, status: 'bounced' })), 'replied');
+test('classifyOutcome puts terminal statuses ahead of responded_at (fixes hidden opt-out bug)', () => {
+  // The reply-detector flips status to `unsubscribed` precisely when
+  // it finds an opt-out phrase INSIDE a reply, so responded_at is set
+  // on hard-opt-out rows too. The old ordering (responded_at wins)
+  // hid every auto-unsubscribe inside the "replied" bucket — on the
+  // 2026-12-08 backfill it swallowed 11 real opt-outs and reported
+  // 0% opt-out rate. New order: unsubscribed > bounced > replied.
+  assert.equal(classifyOutcome(lead({ responded: true, status: 'unsubscribed' })), 'unsubscribed');
+  assert.equal(classifyOutcome(lead({ responded: true, status: 'bounced' })), 'bounced');
   assert.equal(classifyOutcome(lead({ responded: true, status: 'sent' })), 'replied');
 });
 
-test('classifyOutcome returns "bounced" / "unsubscribed" for terminal statuses with no reply', () => {
+test('classifyOutcome returns terminal statuses for terminal rows with no reply', () => {
   assert.equal(classifyOutcome(lead({ status: 'bounced' })), 'bounced');
   assert.equal(classifyOutcome(lead({ status: 'unsubscribed' })), 'unsubscribed');
 });
@@ -364,6 +370,89 @@ test('renderOutreachSnapshotForDiscord truncates per-niche to the top N and note
   assert.match(rendered, /niche_9: 6/u);
   assert.doesNotMatch(rendered, /niche_10:/u);
   assert.match(rendered, /\(\+5 smaller niches not shown\)/u);
+});
+
+test('hasSoftOptOutFlag reads both the flat Supabase projection and the nested qualification shape', () => {
+  // Dual-shape matters: the orchestrator's egress-aware projection
+  // returns `soft_opt_out_flagged` as a flat text alias; tests and
+  // in-process callers that pass full rows see it under
+  // `qualification.soft_opt_out_flag` as the original jsonb object.
+  // The analyzer should treat both as present-with-content.
+  assert.equal(hasSoftOptOutFlag(null), false);
+  assert.equal(hasSoftOptOutFlag({}), false);
+  assert.equal(hasSoftOptOutFlag({ qualification: {} }), false);
+  // Flat shape: non-empty string means "flag was set to some jsonb".
+  assert.equal(hasSoftOptOutFlag({ soft_opt_out_flagged: '{"matched":["geen interesse"]}' }), true);
+  // Flat shape: whitespace-only string is treated as unset.
+  assert.equal(hasSoftOptOutFlag({ soft_opt_out_flagged: '  ' }), false);
+  // Nested shape: any non-null object under qualification counts.
+  assert.equal(hasSoftOptOutFlag({ qualification: { soft_opt_out_flag: { matched: ['geen interesse'] } } }), true);
+  // Flat wins when both present: if the projection says missing, trust it.
+  assert.equal(
+    hasSoftOptOutFlag({ soft_opt_out_flagged: null, qualification: { soft_opt_out_flag: { matched: ['x'] } } }),
+    true,
+    'nested shape still counts when flat is explicitly null (missing from projection, present in qualification)',
+  );
+});
+
+test('buildOutreachSnapshot counts soft opt-outs on totals.soft_opt_out_pending', () => {
+  // The whole reason this counter exists is to surface a backlog
+  // the operator is supposed to review but has not been seeing.
+  // Without it the "0 opt-outs" story hides the review queue.
+  const nowMs = WEEK_END;
+  const leads = [
+    lead({ sent_days_ago: 2, responded: true, status: 'sent' }), // plain reply
+    lead({ sent_days_ago: 3, responded: true, status: 'sent' }), // plain reply
+    // Two leads flagged soft via the nested shape (no auto-suppression).
+    { ...lead({ sent_days_ago: 4, responded: true, status: 'sent' }),
+      qualification: { template_version: 'A', soft_opt_out_flag: { matched: ['geen interesse'] } } },
+    { ...lead({ sent_days_ago: 1, responded: true, status: 'sent' }),
+      soft_opt_out_flagged: '{"matched":["niet geïnteresseerd"]}' },
+  ];
+  const snapshot = buildOutreachSnapshot({
+    leads,
+    windowStartMs: WEEK_START,
+    windowEndMs: nowMs,
+    coolingDays: 2,
+  });
+  assert.equal(snapshot.totals.soft_opt_out_pending, 2);
+  // Soft flags do NOT subtract from the reply counter — the reply
+  // happened, it just needs operator judgement.
+  assert.equal(snapshot.totals.replied, 4);
+  // And they do NOT inflate the hard opt-out counter.
+  assert.equal(snapshot.totals.unsubscribed, 0);
+});
+
+test('renderOutreachSnapshotForDiscord surfaces soft-opt-out backlog when > 0 and hides it at 0', () => {
+  // The line should appear every week the backlog is non-zero so the
+  // operator cannot miss it; it should NOT appear on a clean week
+  // (0 soft flags) so the digest stays scannable.
+  const leadsWithSoft = [
+    lead({ sent_days_ago: 2, responded: true, status: 'sent' }),
+    { ...lead({ sent_days_ago: 3, responded: true, status: 'sent' }),
+      qualification: { template_version: 'A', soft_opt_out_flag: { matched: ['geen interesse'] } } },
+  ];
+  const withSoft = renderOutreachSnapshotForDiscord(buildOutreachSnapshot({
+    leads: leadsWithSoft, windowStartMs: WEEK_START, windowEndMs: WEEK_END, coolingDays: 2,
+  }));
+  assert.match(withSoft, /\*\*Soft opt-outs awaiting review:\*\*\s*1\b/u);
+  assert.match(withSoft, /flip each to `unsubscribed` manually/u);
+
+  const leadsNoSoft = [lead({ sent_days_ago: 2, responded: true, status: 'sent' })];
+  const withoutSoft = renderOutreachSnapshotForDiscord(buildOutreachSnapshot({
+    leads: leadsNoSoft, windowStartMs: WEEK_START, windowEndMs: WEEK_END, coolingDays: 2,
+  }));
+  assert.doesNotMatch(withoutSoft, /Soft opt-outs awaiting review/u);
+});
+
+test('OUTREACH_LEAD_SELECT pulls the soft_opt_out_flagged alias off qualification', () => {
+  // Egress check: the Supabase projection must include the jsonb
+  // extraction so the analyzer can count without the orchestrator
+  // round-tripping the full qualification blob for 639+ rows.
+  assert.ok(
+    orchestratorTestables.OUTREACH_LEAD_SELECT.includes('soft_opt_out_flagged:qualification->>soft_opt_out_flag'),
+    'projection must carry the flat soft_opt_out_flagged alias',
+  );
 });
 
 test('clampWindowDays rejects zero, negatives, non-numbers, and over-cap values', () => {

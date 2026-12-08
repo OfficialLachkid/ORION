@@ -27,15 +27,19 @@ function percent(numerator, denominator) {
 }
 
 // Classify one lead row into the mutually-exclusive outcome buckets we
-// report. "replied" takes precedence over everything else — a lead that
-// bounced the first email then replied from an alt address should show
-// as a reply, not a bounce. "bounced" and "unsubscribed" are terminal
-// for the sequence; everything else is "no_reply_yet".
+// report. Terminal statuses take precedence over `responded_at`: the
+// reply-detector flips status to `unsubscribed` precisely when the
+// classifier recognized the opt-out inside a reply, so `responded_at`
+// is set on those rows too. Before this fix the "replied" branch
+// swallowed every hard opt-out; the backfill reported 0 opt-outs on
+// 11 real auto-unsubscribes. Order is: unsubscribed > bounced >
+// replied > no_reply_yet, so each lead lands in the bucket that best
+// describes WHERE THE SEQUENCE ENDED, not the first signal we saw.
 export function classifyOutcome(lead) {
   if (!lead) return 'no_reply_yet';
-  if (lead.responded_at) return 'replied';
-  if (lead.status === 'bounced') return 'bounced';
   if (lead.status === 'unsubscribed') return 'unsubscribed';
+  if (lead.status === 'bounced') return 'bounced';
+  if (lead.responded_at) return 'replied';
   return 'no_reply_yet';
 }
 
@@ -50,6 +54,21 @@ function extractTemplateVersion(lead) {
   const nested = lead?.qualification?.template_version;
   if (nested && typeof nested === 'string') return nested;
   return UNKNOWN_TEMPLATE;
+}
+
+// A lead carries a soft opt-out flag when the reply-classifier matched
+// a LOW-confidence marker ("geen interesse", "niet geïnteresseerd",
+// "geen behoefte", etc.) — the system does NOT auto-unsubscribe those,
+// it flags them for operator review so a "not right now, try later"
+// does not permanently suppress the lead. Dual-shape read: flat alias
+// from the Supabase projection, or nested under qualification when
+// callers pass whole rows.
+export function hasSoftOptOutFlag(lead) {
+  if (!lead) return false;
+  if (lead.soft_opt_out_flagged !== undefined && lead.soft_opt_out_flagged !== null) {
+    return String(lead.soft_opt_out_flagged).trim() !== '';
+  }
+  return lead?.qualification?.soft_opt_out_flag != null;
 }
 
 function extractNiche(lead) {
@@ -130,6 +149,10 @@ export function buildOutreachSnapshot({
   const perTemplate = groupAndSummarize(windowLeads, extractTemplateVersion);
   const perNiche = groupAndSummarize(windowLeads, extractNiche);
   const coolingCount = countLeadsInCoolingWindow(windowLeads, windowEndMs, coolingDays);
+  // Soft opt-outs sit outside the hard-unsubscribe counter — they are
+  // flagged for operator review, not auto-suppressed. Surface the count
+  // so the digest makes the backlog visible every week.
+  const softOptOutCount = windowLeads.filter(hasSoftOptOutFlag).length;
 
   const windowDays = Math.max(1, Math.round((windowEndMs - windowStartMs) / (24 * 60 * 60 * 1000)));
 
@@ -162,6 +185,7 @@ export function buildOutreachSnapshot({
     totals: {
       ...totals,
       avg_sent_per_day: windowDays > 0 ? round1(totals.sent / windowDays) : 0,
+      soft_opt_out_pending: softOptOutCount,
     },
     per_template: perTemplate,
     per_niche: perNiche,
@@ -186,6 +210,11 @@ export function renderOutreachSnapshotForDiscord(snapshot, { topNiches = 10 } = 
     lines.push(`**Replies:** ${t.replied} (**${t.reply_rate_pct ?? 0}%** reply rate)`);
     lines.push(`**Bounces:** ${t.bounced} (${t.bounce_rate_pct ?? 0}%)`);
     lines.push(`**Opt-outs:** ${t.unsubscribed} (${t.opt_out_rate_pct ?? 0}%)`);
+    if (t.soft_opt_out_pending > 0) {
+      lines.push(
+        `**Soft opt-outs awaiting review:** ${t.soft_opt_out_pending} (operator must decide whether to flip each to \`unsubscribed\` manually).`,
+      );
+    }
     lines.push(`**No reply yet:** ${t.no_reply_yet}`);
   }
 
