@@ -45,6 +45,8 @@ test('broad discovery is read-only and can scan hundreds under time and scroll c
   assert.match(code, /window\.scrollTo/u);
   assert.match(code, /if \(!linkLabel/u);
   assert.match(code, /view campaign\|show campaign\|preview campaign/u);
+  assert.match(code, /collection_label/u);
+  assert.match(code, /collection_url/u);
   assert.match(code, /access_mode: 'unknown'/u);
   assert.doesNotMatch(code, /\.click\(|submit\(/u);
 });
@@ -75,6 +77,9 @@ test('detail preflight supplies authoritative access before autonomous selection
   });
   assert.match(code, /access_mode: accessMode/u);
   assert.match(code, /application_only/u);
+  assert.match(code, /bodyLines/u);
+  assert.match(code, /Similar live campaigns/u);
+  assert.match(code, /Content Rewards Support/u);
   assert.doesNotMatch(code, /\.click\(|submit\(/u);
 });
 
@@ -115,6 +120,26 @@ test('one broad campaign set routes into matching niche profiles before bounded 
   assert.equal(selected.length, 1);
   assert.equal(selected[0].candidate.source_url, routed[0].source_url);
   assert.equal(selected[0].deterministic_assessment.score, 65);
+});
+
+test('marketplace collection context routes semantically titled campaigns without model inference', async () => {
+  const { config } = await setup();
+  const [candidate] = routeDiscoveredCampaigns({
+    candidates: [{
+      source_url: 'https://contentrewards.com/c/campaigns/opaque-title',
+      title: 'Turning Characters Into Cash',
+      observed_text: 'Bounty. $1.50 per 1K views.',
+      collection_label: 'GTA 6 campaigns',
+      collection_url: 'https://contentrewards.com/c/discover/gtavi',
+      access_mode: 'unknown',
+    }],
+    searchProfiles: config.search_profiles,
+    includeDisabled: true,
+  });
+  assert.deepEqual(candidate.routes.map((route) => route.search_profile_key), [
+    'gaming-gta-vi-pilot',
+  ]);
+  assert.deepEqual(candidate.routes[0].matched_include_terms, ['gta 6']);
 });
 
 test('deterministic public evidence authorizes inspection while the local model remains advisory', async () => {

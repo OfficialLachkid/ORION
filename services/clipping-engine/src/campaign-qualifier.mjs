@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { normalizeCampaignImport } from './campaign-contract.mjs';
+import {
+  groundAllowedPlatforms,
+  groundCampaignEconomics,
+} from './campaign-evidence-grounding.mjs';
 
 const ModelAssessmentSchema = z.object({
   revision_hash: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -16,6 +20,7 @@ const ModelResponseSchema = z.object({
 
 const RightsStatusSchema = z.enum(['confirmed', 'claimed', 'missing', 'conflicting']);
 const PlatformSchema = z.enum(['youtube_shorts', 'instagram_reels', 'tiktok']);
+const CurrencySchema = z.enum(['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'JPY', 'CHF', 'UNK']);
 const NullableNumberSchema = z.number().nonnegative().nullable();
 const NullableIntegerSchema = z.number().int().nonnegative().nullable();
 
@@ -67,7 +72,7 @@ const CampaignExtractionSectionSchemas = {
     eligible_view_definition: z.string().max(4000),
     payout_terms: z.array(z.object({
       platform: PlatformSchema,
-      currency: z.string().length(3),
+      currency: CurrencySchema,
       per_thousand_views: NullableNumberSchema,
       minimum_views: NullableIntegerSchema,
       minimum_payout: NullableNumberSchema,
@@ -320,8 +325,10 @@ export function buildCampaignExtractionPrompt({
     economics_review_performance: [
       'Extract only the flat economics, review, and performance fields enforced by the schema.',
       'Extract who approves submissions, whether approval is before or after publication, every approval requirement, and any minimum engagement rate.',
-      'For every payout term, extract minimum_scope as per_clip, per_platform_total, campaign_total, account_total, or unknown. Never infer aggregation.',
-      'Capture campaign performance only when the page provides an exact metric. Participant count is not approved clip count.',
+      'Currency must be a three-letter ISO code from the schema. A currency symbol or payout rate is not a currency code; use UNK when the page does not explicitly identify the currency.',
+      'For every payout term, extract minimum_scope as per_clip, per_platform_total, campaign_total, account_total, or unknown. A bare "Min payout" label does not state aggregation, so use unknown. Never infer aggregation.',
+      'Capture campaign performance only when the page explicitly labels that exact metric. Rank denominators, leaderboard size, and participant count are not approved clip count.',
+      'Copy budget figures only from explicitly labeled totals, spent values, and remaining values. Do not reconstruct or estimate them.',
     ],
     constraints_evidence_gaps: [
       'Extract only the flat constraint fields and missing_fields enforced by the schema.',
@@ -356,7 +363,14 @@ export function parseCampaignExtractionResponse(value) {
 export function parseCampaignExtractionSectionResponse(section, value) {
   const sectionSchema = CampaignExtractionSectionSchemas[section];
   if (!sectionSchema) throw new Error(`Unknown campaign extraction section: ${section}`);
-  return sectionSchema.parse(extractJsonObject(value));
+  const parsed = extractJsonObject(value);
+  if (section === 'economics_review_performance' && Array.isArray(parsed.payout_terms)) {
+    parsed.payout_terms = parsed.payout_terms.map((term) => ({
+      ...term,
+      currency: CurrencySchema.safeParse(term?.currency).success ? term.currency : 'UNK',
+    }));
+  }
+  return sectionSchema.parse(parsed);
 }
 
 function campaignEvidenceUrls(snapshot, defaults) {
@@ -427,7 +441,7 @@ function labeledSourceUrls(snapshot) {
 function buildCampaignFromExtractedFacts({ extracted, defaults, snapshot, capturedAt }) {
   const identity = extracted.identity_source;
   const rights = extracted.rights_distribution_timing;
-  const economics = extracted.economics_review_performance;
+  const economics = groundCampaignEconomics(extracted.economics_review_performance, snapshot);
   const constraints = extracted.constraints_evidence_gaps;
   const missingFields = new Set(constraints.missing_fields);
   const creatorName = String(identity.source_creator_name || '').trim();
@@ -441,7 +455,9 @@ function buildCampaignFromExtractedFacts({ extracted, defaults, snapshot, captur
   const suppliedSourceUrls = labeledSourceUrls(snapshot);
   const sourceMediaUrls = suppliedSourceUrls.length > 0
     ? suppliedSourceUrls
-    : filterKnownUrls(identity.source_media_urls, knownUrls);
+    : filterKnownUrls(identity.source_media_urls, knownUrls).filter((url) => (
+      url !== evidenceUrl && url !== normalizedHttpsUrl(snapshot?.url)
+    ));
   const hasPerformance = [
     economics.approved_views_total,
     economics.approved_clip_count,
@@ -483,7 +499,7 @@ function buildCampaignFromExtractedFacts({ extracted, defaults, snapshot, captur
       },
     },
     distribution: {
-      allowed_platforms: rights.allowed_platforms,
+      allowed_platforms: groundAllowedPlatforms(rights.allowed_platforms, snapshot),
       territories: rights.territories,
       languages: rights.languages,
       content_formats: rights.content_formats,
@@ -615,21 +631,45 @@ export async function extractCampaignWithOllama({
   const capturedAtValue = capturedAt || new Date().toISOString();
   const extracted = {};
   for (const section of CAMPAIGN_EXTRACTION_SECTIONS) {
-    const { response, payload } = await requestOllamaJson({
-      endpoint,
-      modelConfig,
-      prompt: buildCampaignExtractionPrompt({
-        snapshot, defaults, capturedAt: capturedAtValue, section,
-      }),
-      format: buildCampaignExtractionOutputSchema(section),
-      fetchImpl,
-      timeoutMs,
-      temperature: 0,
+    const basePrompt = buildCampaignExtractionPrompt({
+      snapshot, defaults, capturedAt: capturedAtValue, section,
     });
-    if (!response.ok) {
-      throw new Error(`Ollama campaign extraction section ${section} failed with HTTP ${response.status}.`);
+    let validationError;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const repairInstruction = attempt === 0 ? '' : [
+        '',
+        'Your previous response failed the enforced JSON contract.',
+        `Validation problem: ${validationError}`,
+        'Return the same evidence-grounded section again with every required field and valid enum/type values. Return JSON only.',
+      ].join('\n');
+      const { response, payload } = await requestOllamaJson({
+        endpoint,
+        modelConfig,
+        prompt: `${basePrompt}${repairInstruction}`,
+        format: buildCampaignExtractionOutputSchema(section),
+        fetchImpl,
+        timeoutMs,
+        temperature: 0,
+      });
+      if (!response.ok) {
+        throw new Error(`Ollama campaign extraction section ${section} failed with HTTP ${response.status}.`);
+      }
+      try {
+        extracted[section] = parseCampaignExtractionSectionResponse(section, payload.response);
+        validationError = undefined;
+        break;
+      } catch (error) {
+        const issues = error instanceof z.ZodError
+          ? error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || 'root'}: ${issue.message}`)
+          : [error instanceof Error ? error.message : 'invalid JSON response'];
+        validationError = issues.join('; ').slice(0, 1000);
+      }
     }
-    extracted[section] = parseCampaignExtractionSectionResponse(section, payload.response);
+    if (validationError) {
+      throw new Error(
+        `Ollama campaign extraction section ${section} failed validation after one repair attempt: ${validationError}`,
+      );
+    }
   }
   return buildCampaignFromExtractedFacts({
     extracted,

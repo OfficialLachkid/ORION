@@ -119,6 +119,14 @@ export function buildContentRewardsDiscoveryRunCode({
         if (!linkLabel || /^(?:join campaign|apply|apply now|submit application|view campaign|show campaign|preview campaign)$/i.test(linkLabel)) continue;
         const card = link.closest('article, li, [role="listitem"], [class*="card" i], [class*="campaign" i]') || link;
         const text = normalize(card?.innerText || link.innerText || '');
+        const collection = link.closest('section');
+        const collectionLink = Array.from(collection?.querySelectorAll('a[href*="/c/discover/"]') || [])
+          .find((item) => /see all/i.test(normalize(item.textContent)))
+          || collection?.querySelector('a[href*="/c/discover/"]');
+        const collectionLabel = normalize(
+          collection?.querySelector('h1,h2,h3,h4,[role="heading"]')?.textContent || '',
+        );
+        const collectionUrl = String(collectionLink?.href || '');
         const lower = text.toLowerCase();
         if (includes.length > 0 && !includes.some((term) => lower.includes(term))) continue;
         if (excludes.some((term) => lower.includes(term))) continue;
@@ -128,7 +136,14 @@ export function buildContentRewardsDiscoveryRunCode({
         );
         if (!title || title.length > 500) continue;
         seen.add(href);
-        rows.push({ source_url: href, title, observed_text: text.slice(0, 12000), access_mode: 'unknown' });
+        rows.push({
+          source_url: href,
+          title,
+          observed_text: text.slice(0, 12000),
+          collection_label: collectionLabel.slice(0, 500),
+          collection_url: collectionUrl.slice(0, 2000),
+          access_mode: 'unknown',
+        });
         if (rows.length >= maximum) break;
       }
       return rows;
@@ -156,8 +171,20 @@ export function buildContentRewardsInspectionRunCode({ allowedOrigins }) {
     }
     const snapshot = await page.evaluate(() => {
       const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
-      const body = normalize(document.body?.innerText || '');
       const title = normalize(document.querySelector('h1')?.textContent || document.title || '');
+      const bodyLines = String(document.body?.innerText || '')
+        .split(/\\r?\\n/g)
+        .map(normalize)
+        .filter(Boolean);
+      let body = bodyLines.join('\\n');
+      const titleOffset = title ? body.indexOf(title) : -1;
+      if (titleOffset >= 0) body = body.slice(titleOffset);
+      const stopOffsets = [
+        '\\nMore from ',
+        '\\nSimilar live campaigns',
+        '\\nChat\\nContent Rewards Support',
+      ].map((marker) => body.indexOf(marker)).filter((offset) => offset > 0);
+      if (stopOffsets.length > 0) body = body.slice(0, Math.min(...stopOffsets));
       const links = Array.from(document.querySelectorAll('a[href]'))
         .map((link) => ({ label: normalize(link.innerText), url: link.href }))
         .filter((link) => /^https:\\/\\//i.test(link.url))
