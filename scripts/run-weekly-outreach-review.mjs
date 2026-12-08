@@ -59,6 +59,9 @@ const OUTREACH_LEAD_SELECT = [
   'responded_at',
   'status',
   'template_version:qualification->>template_version',
+  // soft_opt_out_flag is a jsonb sub-object — ->> gives the text form
+  // (NULL when missing). The analyzer only needs the presence check.
+  'soft_opt_out_flagged:qualification->>soft_opt_out_flag',
 ].join(',');
 
 async function supabaseFetch(config, path) {

@@ -115,6 +115,19 @@ test('prompt interpolates priorSummary when supplied and omits the block when em
   assert.ok(!/Previous week's summary/u.test(withoutPrior), 'No prior-summary header when nothing was passed.');
 });
 
+test('prompt explains the opt-out semantics so Claude does not conflate hard/soft/reply buckets', () => {
+  // The 2026-12-08 backfill reported 0% opt-out on 11 real hard
+  // unsubscribes because the analyzer had an ordering bug AND Claude
+  // repeated the number without flagging it. The prompt must spell
+  // out what each counter actually measures so narratives stay honest.
+  const prompt = buildOutreachAnalystPrompt(sampleSnapshot);
+  assert.ok(/HARD opt-outs only/u.test(prompt), 'prompt must call hard opt-outs explicit.');
+  assert.ok(/soft_opt_out_pending/u.test(prompt), 'prompt must name the soft counter.');
+  assert.ok(/manually/u.test(prompt), 'prompt must say soft opt-outs need manual review.');
+  assert.ok(/no opt-out LINK/u.test(prompt), 'prompt must clarify there is no link, only reply detection.');
+  assert.ok(/reply_rate/u.test(prompt), 'prompt must warn that reply_rate is not a proxy for interest.');
+});
+
 test('prompt itself does not contain em-dashes or en-dashes (practice-what-you-preach)', () => {
   // Claude is told not to use em/en-dashes in its output. The prompt
   // would be hypocritical if it modeled the thing it forbids — this
