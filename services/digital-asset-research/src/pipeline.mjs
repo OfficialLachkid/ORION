@@ -120,6 +120,7 @@ export async function analyzeResearchHistory(options) {
           report,
           model: config.model,
           existingProducts,
+          evidenceCluster: report.evidence_cluster,
           fetchImpl: options.fetchImpl,
         });
         evidenceHash = researchEvidenceHash(report, recommendation);

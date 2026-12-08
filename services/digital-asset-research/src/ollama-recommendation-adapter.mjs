@@ -1,3 +1,4 @@
+import { conceptTokens, tokenMatches } from './analyzer.mjs';
 import { ResearchRecommendationSchema } from './schemas.mjs';
 
 export class ResearchRecommendationQualityError extends Error {
@@ -172,15 +173,6 @@ function extractJson(value) {
   return JSON.parse(text);
 }
 
-const genericConceptWords = new Set([
-  'asset', 'assets', 'game', 'games', 'original', 'opportunity', 'pack', 'pixel', 'product', 'products', 'rpg',
-]);
-
-function conceptTokens(value) {
-  return new Set((String(value || '').toLowerCase().match(/[a-z0-9]+/gu) || [])
-    .filter((word) => word.length >= 4 && !genericConceptWords.has(word)));
-}
-
 function validateRecommendation(content, options) {
   const parsed = extractJson(content);
   if (parsed?.action === 'new_product') parsed.existing_product_slug = null;
@@ -217,9 +209,22 @@ function validateRecommendation(content, options) {
     recommendation.opportunity.theme,
     recommendation.opportunity.product_type,
   ].join(' '));
+  // When the analyzer picked the evidence cluster around a specific
+  // concept word, require the recommendation to actually name that
+  // concept. Without this the per-listing check below can be satisfied
+  // by scattered incidental tokens, and the recommendation drifts off
+  // the cluster the analyzer identified. Checked first because its
+  // error message is more actionable than the generic per-listing one.
+  const clusterConcept = options.evidenceCluster?.concept;
+  if (clusterConcept) {
+    const clusterMatches = opportunityConcepts.some((word) => tokenMatches(word, clusterConcept));
+    if (!clusterMatches) {
+      throw new Error(`The recommendation must name the evidence cluster concept "${clusterConcept}" in its title, theme, or product_type.`);
+    }
+  }
   const conceptMatches = citedRows.filter((item) => {
     const listingConcepts = conceptTokens(item.title);
-    return [...opportunityConcepts].some((word) => listingConcepts.has(word));
+    return opportunityConcepts.some((word) => listingConcepts.some((other) => tokenMatches(word, other)));
   });
   if (conceptMatches.length < 2) {
     throw new Error('At least two cited listing titles must support a specific theme or product-type term in the recommendation.');
@@ -285,33 +290,39 @@ export async function generateResearchRecommendation(options) {
     throw new Error('Local recommendation generation requires at least two comparable snapshots.');
   }
   const endpoint = assertLocalEndpoint(options.model.endpoint);
+  const clusterConcept = options.evidenceCluster?.concept;
+  const clusterDirective = clusterConcept
+    ? `The evidence clusters around the concept "${clusterConcept}". The recommendation title, theme, or product_type must contain this exact word (or a direct variant such as "${clusterConcept}s" or "${clusterConcept}ing") so the product names the pattern you are citing.`
+    : null;
+  const systemLines = [
+    'You are ORION research. Return one JSON recommendation only.',
+    'Fill every field required by the provided response schema with concrete values.',
+    'Name a specific original product; placeholder titles such as Original Product Opportunity are forbidden.',
+    'Cite at least two coherent observations from at least two different creators.',
+    'At least two cited listing titles must share a specific theme or product-type term with the recommendation.',
+    'Generic words such as pixel, art, asset, pack, game, and RPG do not establish concept support.',
+  ];
+  if (clusterDirective) systemLines.push(clusterDirective);
+  systemLines.push(
+    'Rationales must use the exact titles, ranks, and rank changes in the cited evidence.',
+    'Do not repeat the schema, required shape, or evidence report.',
+    'Use only supplied evidence. Marketplace rank is a proxy, never a sales count.',
+    'Do not claim sales, downloads, revenue, purchases, or conversion rates.',
+    'Do not cite brands, copyrighted franchises, or facts absent from the evidence.',
+    'Because this is one source and two snapshots, demand cannot be high and confidence must be an integer from 20 to 60.',
+    'The opportunity field must conform to ORION ProductOpportunity schema_version 1.0 and status validated.',
+    'Set generation medium to pixel art, background to transparent, and chroma_key to #ff00ff.',
+    'Set currency to EUR, marketplace_candidates to ["itch.io"], cross_marketplace_evidence to weak, and ip_risk to low.',
+    'Every recommendation evidence_id must be an observation_id supplied below.',
+  );
   const messages = [
-    {
-      role: 'system',
-      content: [
-        'You are ORION research. Return one JSON recommendation only.',
-        'Fill every field required by the provided response schema with concrete values.',
-        'Name a specific original product; placeholder titles such as Original Product Opportunity are forbidden.',
-        'Cite at least two coherent observations from at least two different creators.',
-        'At least two cited listing titles must share a specific theme or product-type term with the recommendation.',
-        'Generic words such as pixel, art, asset, pack, game, and RPG do not establish concept support.',
-        'Rationales must use the exact titles, ranks, and rank changes in the cited evidence.',
-        'Do not repeat the schema, required shape, or evidence report.',
-        'Use only supplied evidence. Marketplace rank is a proxy, never a sales count.',
-        'Do not claim sales, downloads, revenue, purchases, or conversion rates.',
-        'Do not cite brands, copyrighted franchises, or facts absent from the evidence.',
-        'Because this is one source and two snapshots, demand cannot be high and confidence must be an integer from 20 to 60.',
-        'The opportunity field must conform to ORION ProductOpportunity schema_version 1.0 and status validated.',
-        'Set generation medium to pixel art, background to transparent, and chroma_key to #ff00ff.',
-        'Set currency to EUR, marketplace_candidates to ["itch.io"], cross_marketplace_evidence to weak, and ip_risk to low.',
-        'Every recommendation evidence_id must be an observation_id supplied below.',
-      ].join(' '),
-    },
+    { role: 'system', content: systemLines.join(' ') },
     {
       role: 'user',
       content: JSON.stringify({
         existing_products: options.existingProducts || [],
         evidence_report: options.report,
+        ...(clusterConcept ? { evidence_cluster_concept: clusterConcept } : {}),
         decision_request: 'Recommend one concrete, original product opportunity supported by a pattern across the supplied observations.',
       }),
     },
