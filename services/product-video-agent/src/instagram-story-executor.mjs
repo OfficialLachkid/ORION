@@ -160,7 +160,9 @@ export async function publishInstagramStory({
     await onRendered({ ...prepared.asset, renderedAt: asOf });
   }
   const client = graphClient || createInstagramGraphClient(runtimeEnv, prepared.target);
-  const staging = stagingClient || createInstagramStagingClient(runtimeEnv);
+  const staging = stagingClient || createInstagramStagingClient(runtimeEnv, {
+    accountKey: publication.account_key,
+  });
   const existingMediaId = normalizeText(publication.metadata?.instagram_story_media_id);
   if (existingMediaId) {
     const media = await client.fetchMedia(existingMediaId);

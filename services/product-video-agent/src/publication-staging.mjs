@@ -34,6 +34,15 @@ function envBoolean(value, fallback = false) {
   return ['1', 'true', 'yes', 'on'].includes(normalized);
 }
 
+function parseAccountKeySet(value) {
+  return new Set(
+    String(value || '')
+      .split(',')
+      .map((item) => normalizeText(item))
+      .filter(Boolean),
+  );
+}
+
 function isFallbackEligible(error) {
   if (error instanceof R2PublicationUncertainError) return false;
   if (error instanceof R2UsageCircuitOpenError) return true;
@@ -156,7 +165,12 @@ export function createPublicationStagingClient(runtimeEnv = {}, options = {}) {
     createReadStreamImpl: options.createReadStreamImpl,
     uuidImpl: options.uuidImpl,
   });
-  const primaryEnabled = envBoolean(runtimeEnv.R2_PUBLICATION_ENABLED, false);
+  const accountKey = normalizeText(options.accountKey);
+  const canaryAccountKeys = parseAccountKeySet(
+    runtimeEnv.R2_PUBLICATION_CANARY_ACCOUNT_KEYS,
+  );
+  const primaryEnabled = envBoolean(runtimeEnv.R2_PUBLICATION_ENABLED, false)
+    || (Boolean(accountKey) && canaryAccountKeys.has(accountKey));
   const canResumeR2 = [
     runtimeEnv.R2_PUBLICATION_ACCOUNT_ID,
     runtimeEnv.R2_PUBLICATION_ACCESS_KEY_ID,

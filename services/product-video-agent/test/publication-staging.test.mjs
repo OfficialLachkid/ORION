@@ -34,6 +34,31 @@ test('publication staging creates a guarded router only when explicitly enabled'
   assert.equal(staging.primary.bucketName, 'orion-publication-media');
 });
 
+test('publication staging enables R2 only for an exact canary account key', () => {
+  const runtimeEnv = {
+    R2_PUBLICATION_ENABLED: 'false',
+    R2_PUBLICATION_CANARY_ACCOUNT_KEYS: 'poke-quizzz-instagram, poke-quizz-tiktok',
+    R2_PUBLICATION_ACCOUNT_ID: 'account-id',
+    R2_PUBLICATION_ACCESS_KEY_ID: 'access-key',
+    R2_PUBLICATION_SECRET_ACCESS_KEY: 'secret-key',
+    R2_PUBLICATION_ANALYTICS_TOKEN: 'analytics-token',
+    SUPABASE_URL: 'https://project.supabase.co',
+    SUPABASE_SECRET_KEY: 'secret',
+  };
+
+  const canary = createPublicationStagingClient(runtimeEnv, {
+    accountKey: 'poke-quizzz-instagram',
+  });
+  const nonCanary = createPublicationStagingClient(runtimeEnv, {
+    accountKey: 'trivamon-instagram',
+  });
+
+  assert.equal(canary instanceof PublicationStagingRouter, true);
+  assert.equal(canary.primaryEnabled, true);
+  assert.equal(nonCanary instanceof PublicationStagingRouter, true);
+  assert.equal(nonCanary.primaryEnabled, false);
+});
+
 test('disabled R2 resumes existing R2 intents but sends new uploads to Supabase', async () => {
   const calls = [];
   const router = new PublicationStagingRouter({

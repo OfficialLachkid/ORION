@@ -348,12 +348,15 @@ export async function publishBufferVideo({
   asOf = new Date().toISOString(),
   statImpl = stat,
   hashFileImpl = hashFileSha256,
-  stagingClient = createSupabaseStagingClient(runtimeEnv),
+  stagingClient = null,
   bufferClient = createBufferApiClient(runtimeEnv),
   onStagingIntent = null,
   onStaged = null,
   onInitialized = null,
 }) {
+  const staging = stagingClient || createSupabaseStagingClient(runtimeEnv, {
+    accountKey: publication.account_key,
+  });
   const prepared = await prepareBufferPublication({
     publication,
     videoRow,
@@ -371,7 +374,7 @@ export async function publishBufferVideo({
       objectPath: existingObjectPath,
       sizeBytes: prepared.videoSizeBytes,
     }
-    : await stagingClient.stageFile({
+    : await staging.stageFile({
       publicationId: publication.id,
       filePath: prepared.renderPath,
       objectPath: existingObjectPath,
@@ -389,8 +392,8 @@ export async function publishBufferVideo({
       videoSha256: prepared.videoSha256,
     });
   }
-  if (typeof stagingClient.verifyPublicObject === 'function') {
-    await stagingClient.verifyPublicObject(staged.publicUrl);
+  if (typeof staging.verifyPublicObject === 'function') {
+    await staging.verifyPublicObject(staged.publicUrl);
   }
 
   const createInput = {
@@ -446,7 +449,7 @@ export async function publishBufferVideo({
   const workflowState = mapBufferStatus(post.status);
   let stagingRemoved = false;
   if (workflowState === 'published') {
-    await stagingClient.removeObject(staged.objectPath);
+    await staging.removeObject(staged.objectPath);
     stagingRemoved = true;
   }
   return {
@@ -474,9 +477,12 @@ export async function fetchBufferPublicationStatus({
   target,
   runtimeEnv = {},
   asOf = new Date().toISOString(),
-  stagingClient = createSupabaseStagingClient(runtimeEnv),
+  stagingClient = null,
   bufferClient = createBufferApiClient(runtimeEnv),
 }) {
+  const staging = stagingClient || createSupabaseStagingClient(runtimeEnv, {
+    accountKey: publication.account_key,
+  });
   const buffer = resolveBufferConfig(target);
   const videoUrl = normalizeText(publication?.metadata?.buffer_staging_public_url);
   let post = null;
@@ -507,7 +513,7 @@ export async function fetchBufferPublicationStatus({
   const objectPath = normalizeText(publication?.metadata?.buffer_staging_object_path);
   let stagingRemoved = false;
   if (status === 'published' && objectPath) {
-    await stagingClient.removeObject(objectPath);
+    await staging.removeObject(objectPath);
     stagingRemoved = true;
   }
   return {
