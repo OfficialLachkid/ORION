@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 // Weekly outreach analytics: pulls the last 30 days of outreach-sent
 // leads from Supabase, computes send/reply/bounce/opt-out stats for the
-// most recent 7 days (plus a 30-day comparison), and posts the summary
-// to a dedicated Discord thread in #outreach-agent. Operator reads the
-// numbers there and decides whether to adjust template weights, follow-up
-// cadence, or prune under-performing niches — this script does NOT edit
-// configs or open PRs, matching the video weekly-review's operator-ask
-// pattern (scripts/run-weekly-analytics-review.mjs).
+// most recent 7 days (plus a 30-day comparison), posts the raw summary
+// to a dedicated Discord thread, then hands the snapshot to Claude for
+// a "what is working / not working / concrete adjustments" narrative
+// posted as a second message in the same thread. Operator reads both
+// and adjusts template weights, follow-up cadence, or niche pruning
+// manually. Matches the video weekly-review's operator-ask pattern
+// (scripts/run-weekly-analytics-review.mjs).
 //
 // Scheduled via scripts/install-weekly-outreach-review-schedule.mjs
-// (Mondays 08:00 CEST — a day after the Sunday video review so the two
-// digests arrive on different mornings).
+// (Tuesdays 09:30 CEST, same morning as the social-media weekly review
+// at 09:15 so the operator reads both digests in one sitting).
+//
+// Pass --skip-claude on the CLI to post only the raw snapshot (useful
+// when backfilling or verifying Discord wiring without burning tokens).
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -23,6 +27,11 @@ import {
   buildOutreachSnapshot,
   renderOutreachSnapshotForDiscord,
 } from './lib/weekly-outreach-analytics/analyzer.mjs';
+import { buildOutreachAnalystPrompt } from './lib/weekly-outreach-analytics/analyst-prompt.mjs';
+import {
+  runClaudeAnalysis,
+  notifyWeeklyAnalyticsClaudeFailure,
+} from './lib/weekly-analytics-claude.mjs';
 
 const STATE_PATH = resolve(projectRoot, 'data', 'analytics', 'weekly-outreach-review-state.json');
 const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
@@ -73,11 +82,12 @@ async function fetchRecentOutreachLeads(config, sinceIso) {
 }
 
 async function loadState() {
-  if (!existsSync(STATE_PATH)) return { thread_id: '', last_run_at: '', last_summary_totals: null };
+  const empty = { thread_id: '', last_run_at: '', last_summary_totals: null, last_summary: '' };
+  if (!existsSync(STATE_PATH)) return empty;
   try {
-    return JSON.parse(await readFile(STATE_PATH, 'utf8'));
+    return { ...empty, ...JSON.parse(await readFile(STATE_PATH, 'utf8')) };
   } catch {
-    return { thread_id: '', last_run_at: '', last_summary_totals: null };
+    return empty;
   }
 }
 
@@ -154,7 +164,63 @@ function resolveAnalyticsChannelId(config) {
     || '';
 }
 
-export async function runWeeklyOutreachReview({ config, nowMs = Date.now(), fetchLeadsFn = null } = {}) {
+// Claude analyst layer, extracted so it is testable without needing to
+// mock Discord's REST calls. Returns { narrative, posted, error } so the
+// caller can decide whether to overwrite last_summary in state (a failed
+// week should not break next week's continuity reference). Failures are
+// ALWAYS swallowed here: the raw snapshot is already posted upstream;
+// losing the narrative to a Claude outage is not a reason to error out.
+export async function runClaudeAnalystLayer({
+  snapshot,
+  priorSummary = '',
+  config,
+  threadId,
+  skipClaude = false,
+  runClaudeAnalysisFn = runClaudeAnalysis,
+  notifyClaudeFailureFn = notifyWeeklyAnalyticsClaudeFailure,
+  postToThreadFn,
+} = {}) {
+  if (skipClaude) {
+    process.stdout.write('[weekly-outreach-review] skipClaude set, skipping analyst layer.\n');
+    return { narrative: '', posted: false, error: '' };
+  }
+  const analystPrompt = buildOutreachAnalystPrompt(snapshot, priorSummary);
+  let narrative = '';
+  let error = '';
+  try {
+    narrative = await runClaudeAnalysisFn(analystPrompt, config);
+  } catch (claudeError) {
+    error = claudeError?.message || String(claudeError);
+    process.stderr.write(`[weekly-outreach-review] claude analyst failed: ${error}\n`);
+    try {
+      await notifyClaudeFailureFn(config, claudeError);
+    } catch (notifyError) {
+      process.stderr.write(
+        `[weekly-outreach-review] claude failure notify also failed: ${notifyError?.message || notifyError}\n`,
+      );
+    }
+    return { narrative: '', posted: false, error };
+  }
+  if (!narrative) return { narrative: '', posted: false, error: '' };
+  await postToThreadFn({
+    config,
+    threadId,
+    content: `**Analyst read (Claude):**\n\n${narrative}`,
+  });
+  process.stdout.write(
+    `[weekly-outreach-review] posted claude narrative (${narrative.length} chars) to thread ${threadId}.\n`,
+  );
+  return { narrative, posted: true, error: '' };
+}
+
+export async function runWeeklyOutreachReview({
+  config,
+  nowMs = Date.now(),
+  fetchLeadsFn = null,
+  skipClaude = false,
+  runClaudeAnalysisFn = runClaudeAnalysis,
+  notifyClaudeFailureFn = notifyWeeklyAnalyticsClaudeFailure,
+} = {}) {
   const resolvedConfig = config || await loadRuntimeConfig();
 
   const windowEndMs = nowMs;
@@ -217,10 +283,24 @@ export async function runWeeklyOutreachReview({ config, nowMs = Date.now(), fetc
     `[weekly-outreach-review] posted summary (${rendered.length} chars, ${snapshot.totals.sent} sent, ${snapshot.totals.replied} replies) to thread ${threadId}.\n`,
   );
 
+  const { narrative: claudeNarrative, posted: claudePosted, error: claudeError } = await runClaudeAnalystLayer({
+    snapshot,
+    priorSummary: state.last_summary || '',
+    config: resolvedConfig,
+    threadId,
+    skipClaude,
+    runClaudeAnalysisFn,
+    notifyClaudeFailureFn,
+    postToThreadFn: postToThread,
+  });
+
   await saveState({
     thread_id: threadId,
     last_run_at: untilIso,
     last_summary_totals: snapshot.totals,
+    // Only overwrite last_summary on a successful Claude post, so a
+    // failed week does not break next week's continuity reference.
+    last_summary: claudePosted ? claudeNarrative : (state.last_summary || ''),
   });
 
   return {
@@ -229,6 +309,8 @@ export async function runWeeklyOutreachReview({ config, nowMs = Date.now(), fetc
     rendered_chars: rendered.length,
     window: { since: new Date(windowStartMs).toISOString(), until: untilIso },
     totals: snapshot.totals,
+    claude_posted: claudePosted,
+    claude_error: claudeError,
   };
 }
 
@@ -244,7 +326,8 @@ export const __testables = {
 };
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  runWeeklyOutreachReview()
+  const skipClaude = process.argv.includes('--skip-claude');
+  runWeeklyOutreachReview({ skipClaude })
     .then((result) => {
       process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
       process.exit(0);
