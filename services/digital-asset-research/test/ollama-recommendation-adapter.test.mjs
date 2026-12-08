@@ -204,3 +204,89 @@ test('rejects citations that do not support the proposed product concept', async
     }), { status: 200 }),
   }), /two cited listing titles must support/iu);
 });
+
+test('seeds the cluster concept into the system prompt when provided', async () => {
+  // The analyzer picks a cluster around a specific word (e.g.
+  // "character") and threads it through as evidenceCluster. The prompt
+  // must name that word so the model stops producing titles like
+  // "Original Fantasy Pack" that no listing in the cluster supports.
+  let requestBody;
+  await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    evidenceCluster: { concept: 'effect', listing_count: 2, creator_count: 2 },
+    fetchImpl: async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(recommendation()) } }), { status: 200 });
+    },
+  });
+  assert.match(requestBody.messages[0].content, /clusters around the concept "effect"/u);
+  assert.match(requestBody.messages[1].content, /"evidence_cluster_concept":"effect"/u);
+});
+
+test('rejects a recommendation that names a different concept than the seeded cluster', async () => {
+  // Even when per-listing concept tokens happen to overlap, the
+  // recommendation must name the cluster concept the analyzer picked,
+  // or the product drifts off the pattern that justified calling the
+  // cluster coherent in the first place.
+  const offCluster = recommendation();
+  offCluster.title = 'Combat Hazards Pack';
+  offCluster.opportunity.title = 'Combat Hazards Pack';
+  offCluster.opportunity.theme = 'combat';
+  offCluster.opportunity.product_type = 'hazards';
+  await assert.rejects(() => generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    evidenceCluster: { concept: 'effect', listing_count: 2, creator_count: 2 },
+    fetchImpl: async () => new Response(JSON.stringify({ message: { content: JSON.stringify(offCluster) } }), { status: 200 }),
+  }), /evidence cluster concept "effect"/u);
+});
+
+test('loosened concept match accepts plural and prefix variants of listing titles', async () => {
+  // Pre-fix: model titles like "Character Portraits Pack" would fail
+  // concept support when listings were titled "Characters" because the
+  // adapter compared literal lowercase tokens. Stem + prefix match
+  // under tokenMatches lets character ↔ characters and effect ↔
+  // effective pass without opening the gate to unrelated prefixes.
+  const pluralEvidence = [
+    {
+      observation_id: '33333333-3333-4333-8333-333333333333',
+      view_id: 'top-sellers-pixel-art',
+      current_rank: 2,
+      title: 'Fantasy Characters',
+      listing_url: 'https://one.itch.io/fantasy-characters',
+      observed_at: '2026-10-17T15:00:00.000Z',
+      creator: 'One',
+    },
+    {
+      observation_id: '44444444-4444-4444-8444-444444444444',
+      view_id: 'top-sellers-pixel-art',
+      current_rank: 5,
+      title: 'Hero Characters',
+      listing_url: 'https://two.itch.io/hero-characters',
+      observed_at: '2026-10-17T15:00:00.000Z',
+      creator: 'Two',
+    },
+  ];
+  const singular = recommendation();
+  singular.title = 'Pixel Character Portraits';
+  singular.opportunity.title = 'Pixel Character Portraits';
+  singular.opportunity.theme = 'character portraiture';
+  singular.opportunity.product_type = 'character portrait pack';
+  singular.evidence_ids = [pluralEvidence[0].observation_id, pluralEvidence[1].observation_id];
+  singular.opportunity.evidence = [
+    { label: 'one', source: pluralEvidence[0].listing_url, observed_at: pluralEvidence[0].observed_at },
+    { label: 'two', source: pluralEvidence[1].listing_url, observed_at: pluralEvidence[1].observed_at },
+  ];
+
+  const result = await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: pluralEvidence },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    evidenceCluster: { concept: 'character', listing_count: 2, creator_count: 2 },
+    fetchImpl: async () => new Response(JSON.stringify({ message: { content: JSON.stringify(singular) } }), { status: 200 }),
+  });
+  assert.equal(result.title, 'Pixel Character Portraits');
+});

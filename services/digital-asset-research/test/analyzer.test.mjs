@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildEvidenceReport, selectCoherentEvidenceCluster } from '../src/analyzer.mjs';
+import {
+  buildEvidenceReport,
+  conceptTokens,
+  selectCoherentEvidenceCluster,
+  tokenMatches,
+} from '../src/analyzer.mjs';
 
 function row(runId, observedAt, rank, suffix = 'weapon') {
   return {
@@ -45,6 +50,30 @@ test('selects one coherent multi-creator concept before local inference', () => 
   assert.equal(clustered.evidence_cluster.concept, 'effect');
   assert.equal(clustered.evidence_cluster.creator_count, 2);
   assert.deepEqual(clustered.evidence.map((item) => item.title), ['Magic Effects', 'Combat Effects']);
+});
+
+test('conceptTokens stems trailing plurals and drops generic marketplace words', () => {
+  // Shared with the adapter validator: if these rules drift between
+  // the two stages the analyzer can pick a cluster the validator will
+  // never let through. "pixel"/"pack"/"original" are noise; "character"
+  // and "characters" must collapse to the same stem so a cluster on
+  // "character" matches listings titled "Characters".
+  assert.deepEqual(conceptTokens('Pixel RPG original pack'), []);
+  assert.deepEqual(conceptTokens('Characters'), ['character']);
+  assert.deepEqual(conceptTokens('Combat Effects'), ['combat', 'effect']);
+});
+
+test('tokenMatches allows morphological variants but not short prefix collisions', () => {
+  assert.equal(tokenMatches('character', 'character'), true);
+  // After stemming, both sides should normalize to the same token, but
+  // tokenMatches also handles the longer-stem case (characteristic).
+  assert.equal(tokenMatches('character', 'characteristic'), true);
+  assert.equal(tokenMatches('spell', 'spelling'), true);
+  // Shorter than 5 chars on the shorter side: must not prefix-match
+  // unrelated longer words. Keeps "fire" from matching "firearm" via
+  // prefix alone.
+  assert.equal(tokenMatches('fire', 'firearm'), false);
+  assert.equal(tokenMatches('combat', 'tileset'), false);
 });
 
 test('does not invoke inference for unrelated marketplace listings', () => {

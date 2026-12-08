@@ -28,15 +28,45 @@ function compactEvidence(row, previous) {
   };
 }
 
-const GENERIC_CONCEPT_WORDS = new Set([
-  'asset', 'assets', 'game', 'games', 'pack', 'packs', 'pixel', 'pixels',
-  'sprite', 'sprites', 'art', 'with', 'from', 'your', 'free', 'paid',
+// Noise words that have shown up in cluster / match evaluation but
+// carry no product-concept signal. Shared by the analyzer (cluster
+// selection) and the adapter (recommendation validation) so the two
+// stages agree on what counts as support for a product idea.
+export const GENERIC_CONCEPT_WORDS = new Set([
+  'asset', 'assets', 'game', 'games', 'original', 'opportunity',
+  'pack', 'packs', 'pixel', 'pixels', 'product', 'products', 'rpg',
+  'sprite', 'sprites', 'with', 'from', 'your', 'free', 'paid',
 ]);
 
-function conceptTokens(value) {
+// Lightweight English stemmer: strips a trailing `s` from words long
+// enough that the stem is still meaningful (character/characters,
+// effect/effects, warrior/warriors). Keeps short tokens (hero, boss)
+// untouched to avoid collapsing 4-letter roots into 3-letter noise.
+function stem(word) {
+  return word.endsWith('s') && word.length > 5 ? word.slice(0, -1) : word;
+}
+
+// Tokenize a title / theme / product-type into the concept words we
+// use to decide cluster membership and recommendation support. Exported
+// so the adapter's validator uses the exact same rules — mismatches
+// between the two stages were how we ended up with clusters the
+// validator could never satisfy.
+export function conceptTokens(value) {
   return [...new Set((String(value || '').toLowerCase().match(/[a-z0-9]+/gu) || [])
     .filter((word) => word.length >= 4 && !GENERIC_CONCEPT_WORDS.has(word))
-    .map((word) => (word.endsWith('s') && word.length > 5 ? word.slice(0, -1) : word)))];
+    .map(stem))];
+}
+
+// Loose match between two already-tokenized concept words: equal after
+// stemming, or one is a prefix of the other where the shorter side is
+// at least five characters (character ↔ characteristic, warrior ↔
+// warriors, spell ↔ spelling). The 5-char floor keeps common 4-letter
+// roots like "fire" or "hero" from prefix-matching unrelated words.
+export function tokenMatches(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  return shorter.length >= 5 && longer.startsWith(shorter);
 }
 
 function clusterScore(rows) {
