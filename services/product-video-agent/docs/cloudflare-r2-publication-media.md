@@ -27,6 +27,7 @@ Store secrets only in `/Users/Agent/Workspace/ORION/config/product-video/.env` w
 
 ```dotenv
 R2_PUBLICATION_ENABLED=false
+R2_PUBLICATION_CANARY_ACCOUNT_KEYS=
 R2_PUBLICATION_ACCOUNT_ID=
 R2_PUBLICATION_ACCESS_KEY_ID=
 R2_PUBLICATION_SECRET_ACCESS_KEY=
@@ -48,6 +49,23 @@ R2_PUBLICATION_SUPABASE_FALLBACK_DAILY_MAX_BYTES=0
 ```
 
 Replace `<ACCOUNT_ID>` with the same account identifier used by the R2 endpoint. Do not surround values with Markdown backticks. Keep `R2_PUBLICATION_ENABLED=false` while entering and validating credentials.
+
+For a bounded rollout, keep the global switch false and set
+`R2_PUBLICATION_CANARY_ACCOUNT_KEYS` to a comma-separated list of exact publication
+account keys. Only those Instagram Reel, Instagram Story, and Buffer/TikTok rows use
+R2 for new staging. Rows outside the allowlist continue using Supabase Storage. An
+existing R2 intent always resumes through R2 by its persisted object path, even after
+an account is removed from the canary list.
+
+The initial Poke Quizz canary uses:
+
+```dotenv
+R2_PUBLICATION_ENABLED=false
+R2_PUBLICATION_CANARY_ACCOUNT_KEYS=poke-quizzz-instagram,poke-quizz-tiktok
+```
+
+The Story child inherits `poke-quizzz-instagram`, so it does not require a separate
+allowlist entry.
 
 ## Durable flow
 
@@ -102,10 +120,15 @@ An upload whose outcome is ambiguous never falls back to Supabase. ORION preserv
 
    The command bypasses only the feature flag for its isolated canary; it does not enable scheduled R2 publication.
 3. Confirm unauthenticated write/delete is rejected and `n8n1.vbservices.org` remains unaffected.
-4. Enable one supervised future Poke Quizz publication.
+4. Enable the exact Poke Quizz Instagram and TikTok account keys through
+   `R2_PUBLICATION_CANARY_ACCOUNT_KEYS`, while keeping `R2_PUBLICATION_ENABLED=false`.
 5. Verify the remote publication, durable receipt, R2 deletion, metrics, cache headers, and Discord behavior.
 6. Observe for 24–48 hours.
 7. Expand through the shared configuration; never hardcode account names in the staging engine.
 8. Compare Supabase Storage egress for at least seven days.
 
-Rollback is `R2_PUBLICATION_ENABLED=false`. New staging immediately returns to Supabase, while persisted R2 intents and cleanup continue to route to R2 by their provider path. Preserve the R2 credentials until those active receipts are reconciled, preserve T7 sources and durable receipts, and delete only verified temporary objects.
+Canary rollback is an empty `R2_PUBLICATION_CANARY_ACCOUNT_KEYS` value. Global rollback
+is `R2_PUBLICATION_ENABLED=false`. New staging immediately returns to Supabase, while
+persisted R2 intents and cleanup continue to route to R2 by their provider path.
+Preserve the R2 credentials until those active receipts are reconciled, preserve T7
+sources and durable receipts, and delete only verified temporary objects.
