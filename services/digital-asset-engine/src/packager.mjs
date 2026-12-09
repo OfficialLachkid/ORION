@@ -200,29 +200,49 @@ export async function createCover(candidates, product) {
   // 4-asset packs are unchanged.
   const gridSpan = 568;
   const cellWidth = Math.floor(gridSpan / Math.max(1, columnsPerRow));
-  const cellHeight = collection.weaponsOnly && rowCount <= 2
-    ? 142
-    : Math.floor(324 / Math.max(1, rowCount));
+  // Stretch the grid vertically for small packs so the asset fills
+  // more of the frame. For large packs (2 rows) keep the historical
+  // 142px cell so two 4-wide rows still fit the cover.
+  const cellHeight = collection.weaponsOnly && rowCount <= 1
+    ? 288
+    : collection.weaponsOnly && rowCount <= 2
+      ? 142
+      : Math.floor(324 / Math.max(1, rowCount));
   const gridLeft = Math.floor((COVER_WIDTH - gridSpan) / 2);
   const gridTop = collection.weaponsOnly && rowCount <= 2 ? 112 : 105;
-  const assetWidth = collection.weaponsOnly ? 128 : 112;
-  const assetHeight = collection.weaponsOnly ? 64 : Math.min(112, cellHeight - 30);
+  // Scale up weapon sprites for small packs so they actually anchor
+  // the cover visually. Cap at a size that still prints crisply at
+  // nearest-neighbor upscale.
+  const assetWidth = collection.weaponsOnly
+    ? (rowCount <= 1 ? Math.min(176, cellWidth - 20) : 128)
+    : 112;
+  const labelReserve = 24;
+  const availableHeight = Math.max(32, cellHeight - labelReserve);
+  const assetHeight = collection.weaponsOnly
+    ? (rowCount <= 1 ? Math.min(220, availableHeight - 12) : 64)
+    : Math.min(112, cellHeight - 30);
   const cellLeft = (position) => gridLeft
     + Math.floor(position.rowOffsetUnits * cellWidth)
     + (position.column * cellWidth);
+  // Center the asset vertically in the cell minus the label reserve
+  // at the bottom, so the asset actually sits in the middle of its
+  // slot instead of being pinned to the top.
+  const assetTop = (position) => gridTop + (position.row * cellHeight)
+    + Math.max(6, Math.floor((availableHeight - assetHeight) / 2));
+  const assetCenterX = (position) => cellLeft(position) + (cellWidth / 2);
+  const assetCenterY = (position) => assetTop(position) + Math.floor(assetHeight / 2);
   const composites = [];
   for (let index = 0; index < shownCandidates.length; index += 1) {
     const scaled = await resizePreviewAsset(shownCandidates[index].buffer, assetWidth, assetHeight);
     composites.push({
       input: scaled,
       left: cellLeft(positions[index]) + Math.floor((cellWidth - assetWidth) / 2),
-      top: gridTop + (positions[index].row * cellHeight)
-        + Math.max(6, Math.floor((cellHeight - assetHeight - 20) / 2)),
+      top: assetTop(positions[index]),
     });
   }
 
   const labels = shownCandidates.map(({ asset }, index) => {
-    const x = cellLeft(positions[index]) + (cellWidth / 2);
+    const x = assetCenterX(positions[index]);
     const y = gridTop + (positions[index].row * cellHeight) + cellHeight - 8;
     const fontSize = previewLabelFontSize(asset.name);
     return `<text x="${x}" y="${y}" text-anchor="middle" fill="${theme.label}" font-family="Arial, sans-serif" font-size="${fontSize}" font-weight="700">${escapeXml(asset.name)}</text>`;
@@ -241,9 +261,13 @@ export async function createCover(candidates, product) {
     `<text x="315" y="456" text-anchor="middle" fill="${theme.muted}" font-family="Arial, sans-serif" font-size="14">Protected preview · clean transparent PNG files in download · ${product.style.width} × ${product.style.height} px</text>`,
     '</svg>',
   ].join(''));
+  // Watermark on the asset's actual center so it overlaps the sprite
+  // and does its job. The previous fixed offset (y + 55) landed above
+  // the sprite for small packs and inside empty space for stretched
+  // cells.
   const protectionMarks = shownCandidates.map((_, index) => {
-    const centerX = cellLeft(positions[index]) + (cellWidth / 2);
-    const centerY = gridTop + (positions[index].row * cellHeight) + 55;
+    const centerX = assetCenterX(positions[index]);
+    const centerY = assetCenterY(positions[index]);
     return `<text x="${centerX}" y="${centerY}" text-anchor="middle" fill="#ffffff" fill-opacity="0.34" stroke="#10131d" stroke-opacity="0.55" stroke-width="1" font-family="Arial, sans-serif" font-size="15" font-weight="700" transform="rotate(-17 ${centerX} ${centerY})">PREVIEW</text>`;
   }).join('');
   const protectionOverlay = Buffer.from([
@@ -271,11 +295,26 @@ export async function createMarketplacePreview(candidates, product, options = {}
   const cellHeight = Math.floor(gridHeight / Math.max(1, rowCount));
   const gridLeft = 40;
   const gridTop = 126;
-  const assetWidth = Math.min(192, cellWidth - 28);
-  const assetHeight = Math.min(96, cellHeight - 54);
+  // Reserve room at the top (cell padding) and bottom (label strip) so
+  // the asset centers vertically in the remaining area. Previously the
+  // asset was pinned at top:+18 which left huge empty space below and
+  // put the PREVIEW watermark in the dead area instead of on the
+  // asset itself.
+  const topPadding = 18;
+  const labelReserve = 36;
+  const availableHeight = Math.max(32, cellHeight - topPadding - labelReserve);
+  // Scale assets up to fill most of the cell (pixel-art uses
+  // nearest-neighbor upscale so crispness is preserved). Caps keep
+  // readability stable across pack sizes.
+  const assetWidth = Math.min(256, cellWidth - 36);
+  const assetHeight = Math.min(220, availableHeight);
   const cellLeft = (position) => gridLeft
     + Math.floor(position.rowOffsetUnits * cellWidth)
     + (position.column * cellWidth);
+  const assetTop = (position) => gridTop + (position.row * cellHeight)
+    + topPadding + Math.max(0, Math.floor((availableHeight - assetHeight) / 2));
+  const assetCenterX = (position) => cellLeft(position) + (cellWidth / 2);
+  const assetCenterY = (position) => assetTop(position) + Math.floor(assetHeight / 2);
   const composites = [];
 
   for (let index = 0; index < candidates.length; index += 1) {
@@ -283,7 +322,7 @@ export async function createMarketplacePreview(candidates, product, options = {}
     composites.push({
       input: scaled,
       left: cellLeft(positions[index]) + Math.floor((cellWidth - assetWidth) / 2),
-      top: gridTop + (positions[index].row * cellHeight) + 18,
+      top: assetTop(positions[index]),
     });
   }
 
@@ -307,9 +346,13 @@ export async function createMarketplacePreview(candidates, product, options = {}
     `<text x="480" y="501" text-anchor="middle" fill="${theme.muted}" font-family="Arial, sans-serif" font-size="14">Protected marketplace preview · clean transparent PNG files are included in the paid download</text>`,
     '</svg>',
   ].join(''));
+  // Watermark sits at the asset's own center (not at a fixed fraction
+  // of the cell) so it actually overlaps the asset — otherwise the
+  // watermark lands in the dead space below and does nothing to
+  // protect the preview.
   const watermarkCells = candidates.map((_, index) => {
-    const centerX = cellLeft(positions[index]) + (cellWidth / 2);
-    const centerY = gridTop + (positions[index].row * cellHeight) + Math.floor(cellHeight * 0.46);
+    const centerX = assetCenterX(positions[index]);
+    const centerY = assetCenterY(positions[index]);
     return `<text x="${centerX}" y="${centerY}" text-anchor="middle" fill="#ffffff" fill-opacity="0.36" stroke="#0c1019" stroke-opacity="0.5" stroke-width="1" font-family="Arial, sans-serif" font-size="25" font-weight="700" transform="rotate(-17 ${centerX} ${centerY})">PREVIEW</text>`;
   }).join('');
   const watermark = Buffer.from([
