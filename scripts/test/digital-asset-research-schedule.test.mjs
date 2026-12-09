@@ -35,6 +35,24 @@ test('research preflight recognizes night-shift and rendering processes', () => 
   assert.deepEqual(blocking.map((entry) => entry.pid), [101, 102]);
 });
 
+test('research preflight ignores bare file-viewer processes whose args match a blocking path', () => {
+  // A terminal left on `tail -F .../product-video-agent/*.log` was
+  // deferring every scheduled research run with reason
+  // blocking_process_running — the regex matched the log path, not a
+  // live producer. Same for less/vim/code pointed at the same files.
+  // Real node invocations of the scripts must still block.
+  const processes = parseProcessTable([
+    '201 tail -n 20 -F /Users/x/ORION/data/runtime/product-video-agent/foo.log',
+    '202 less /Users/x/ORION/scripts/run-night-shift.mjs',
+    '203 vim /Users/x/ORION/scripts/run-scheduled-leadgen.mjs',
+    '204 /opt/homebrew/bin/code /Users/x/ORION/services/digital-asset-engine/index.mjs',
+    '205 /opt/homebrew/bin/node /Users/x/ORION/scripts/run-night-shift.mjs --limit 30',
+    '206 /opt/homebrew/bin/ffmpeg -i source.mov',
+  ].join('\n'), -1);
+  const blocking = findBlockingProcesses(processes);
+  assert.deepEqual(blocking.map((entry) => entry.pid), [205, 206]);
+});
+
 test('runtime resource lock distinguishes active and stale owners', () => {
   const serialized = JSON.stringify({ pid: 4321, startedAt: '2026-10-19T01:30:00.000Z' });
   const active = inspectRuntimeResourceLock('/tmp/research.lock', {
