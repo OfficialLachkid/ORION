@@ -9,6 +9,7 @@ import {
   postResearchFailureAlert,
   postResearchReview,
   recordResearchReviewDecision,
+  renderCitedListings,
 } from '../src/discord-review.mjs';
 
 // Regression: 2026-11-04 → 2026-11-13 the nightly research pipeline
@@ -97,6 +98,59 @@ test('genuine research failures post only to the configured alerts channel', asy
   assert.match(String(request.url), /channels\/alerts-1\/messages$/u);
   assert.match(request.body.embeds[0].description, /Marketplace request failed/iu);
   assert.deepEqual(request.body.allowed_mentions, { parse: [] });
+});
+
+test('renderCitedListings strips view/rank prefix and renders clickable links', () => {
+  // Local-adapter labels look like "top-sellers-pixel-art rank 3: Pack
+  // Title"; simulation labels are the bare title. The operator reads
+  // the Discord card, so pack names should link straight to itch.io
+  // like leadgen posts do for business names.
+  const value = renderCitedListings([
+    { label: 'top-sellers-pixel-art rank 3: Pixel Effects', source: 'https://a.itch.io/pixel-effects', observed_at: 'x' },
+    { label: 'Combat Effects', source: 'https://b.itch.io/combat-effects', observed_at: 'x' },
+  ]);
+  assert.equal(value, '- [Pixel Effects](https://a.itch.io/pixel-effects)\n- [Combat Effects](https://b.itch.io/combat-effects)');
+});
+
+test('renderCitedListings deduplicates by URL and truncates with a +N footer', () => {
+  // Same listing_url can appear across snapshots as separate
+  // observation_ids. We cite the pack once, and we cap at the
+  // configured maximum so the embed field stays well under Discord's
+  // 1024-char limit.
+  const evidence = [];
+  for (let i = 0; i < 10; i += 1) {
+    evidence.push({ label: `view rank ${i + 1}: Pack ${i + 1}`, source: `https://maker.itch.io/pack-${i + 1}`, observed_at: 'x' });
+  }
+  evidence.push({ label: 'view rank 1: Pack 1 (duplicate snapshot)', source: 'https://maker.itch.io/pack-1', observed_at: 'y' });
+  const value = renderCitedListings(evidence, { maximum: 3 });
+  const lines = value.split('\n');
+  assert.equal(lines.length, 4);
+  assert.match(lines[0], /\[Pack 1\]/u);
+  assert.match(lines[3], /_\+7 more cited listings_/u);
+});
+
+test('buildResearchEmbed includes a Cited listings field with clickable pack names', () => {
+  const recommendation = {
+    schema_version: '1.0',
+    recommendation_id: 'opp-001',
+    action: 'new_product',
+    title: 'Fantasy Scythe Pack',
+    summary: 'summary',
+    rationale: ['one', 'two'],
+    confidence: 55,
+    evidence_ids: ['a', 'b'],
+    opportunity: {
+      evidence: [
+        { label: 'top-sellers-pixel-art rank 2: Cute Fantasy RPG', source: 'https://kenmi-art.itch.io/cute-fantasy-rpg', observed_at: 'x' },
+        { label: 'newest-pixel-art rank 3: Fantasy Scythe Elite Edition', source: 'https://pixellootstore.itch.io/pixelloot-fantasy-scythe-elite-edition', observed_at: 'x' },
+      ],
+    },
+  };
+  const embed = buildResearchEmbed({ snapshot_count: 4, minimum_snapshots: 2 }, recommendation);
+  const listings = embed.fields.find((field) => field.name === 'Cited listings');
+  assert.ok(listings, 'Cited listings field should appear on the approval embed.');
+  assert.match(listings.value, /\[Cute Fantasy RPG\]\(https:\/\/kenmi-art\.itch\.io\/cute-fantasy-rpg\)/u);
+  assert.match(listings.value, /\[Fantasy Scythe Elite Edition\]\(https:\/\/pixellootstore\.itch\.io\//u);
 });
 
 test('labels a quality-gated result as evidence monitoring without approval', () => {
