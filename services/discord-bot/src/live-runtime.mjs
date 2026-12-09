@@ -391,6 +391,31 @@ export function scheduleResearchGenerationWorker(jobPath, options = {}) {
   }
 }
 
+export function scheduleAssetRevisionWorker({ outputRoot, slug }, options = {}) {
+  if (!outputRoot || !slug) return false;
+  try {
+    const spawnImpl = options.spawnImpl || spawn;
+    const child = spawnImpl(
+      process.execPath,
+      [
+        `${projectRoot}/services/digital-asset-engine/asset-revision-worker.mjs`,
+        '--output-root', outputRoot,
+        '--slug', slug,
+      ],
+      {
+        cwd: projectRoot,
+        detached: true,
+        stdio: 'ignore',
+      },
+    );
+    child.unref();
+    return true;
+  } catch (error) {
+    process.stderr.write(`Could not start asset revision worker: ${error.message}\n`);
+    return false;
+  }
+}
+
 export function scheduleManualImageGenerationWorker(archiveRoot, options = {}) {
   if (!archiveRoot) return false;
   try {
@@ -1880,6 +1905,8 @@ export async function runLiveDiscordBot(config) {
                 ? `Package revision ${decision.row.review_revision} approved creatively. It is ready for a separate marketplace setup step; nothing was published.`
                 : decision.nextAction === 'distribution_review'
                   ? `Package revision ${decision.row.review_revision} approved. The separate publication gate is being prepared; the current public release is unchanged.`
+                : decision.nextAction === 'asset_revision'
+                  ? `Revision requested for ${decision.row.affected_asset_ids.length} asset(s). The rejected files are being deleted and regenerated; you'll see the refreshed previews back in this thread with new review buttons.`
                 : `Recorded ${decision.row.decision.toUpperCase()} for package revision ${decision.row.review_revision}.`,
             });
             if (error) return;
@@ -1940,6 +1967,17 @@ export async function runLiveDiscordBot(config) {
                 if (!continuation.reused) {
                   scheduleDigitalAssetDistributionPreparationWorker(continuation.statePath);
                 }
+              } else if (recorded.nextAction === 'asset_revision') {
+                // Operator submitted request_changes on specific assets.
+                // The worker deletes those files, mutates their baked
+                // prompts to carry the reason, regenerates only the
+                // deleted assets, repackages cover/preview/manifest,
+                // bumps review_revision, clears last_decision, and
+                // re-posts the asset messages with fresh review buttons.
+                scheduleAssetRevisionWorker({
+                  outputRoot: config.env.DIGITAL_ASSET_ARCHIVE_ROOT,
+                  slug: recorded.productSlug,
+                });
               }
             } catch (error) {
               process.stderr.write(
