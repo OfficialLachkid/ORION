@@ -183,6 +183,43 @@ test('supervised intake binds the exact URL and permission revision and emits a 
   assert.equal('body' in result.inspection, false);
 });
 
+test('supervised intake persists the inspected revision and enqueues qualification without posting Discord', async () => {
+  const { config, request } = await setup();
+  const writes = [];
+  let qualifiedInline = false;
+  let released = false;
+  const result = await runSupervisedCampaignIntake({
+    request,
+    config,
+    asOf: NOW,
+    inspectCampaign: async () => ({ status: 'inspected', url: CAMPAIGN_URL, body: '', links: [] }),
+    acquireLock: () => () => { released = true; },
+    inspectModel: async () => ({ installed: true }),
+    extractCampaign: async () => campaign(),
+    qualifyCampaigns: async () => { qualifiedInline = true; return { assessments: [] }; },
+    store: {
+      upsertCampaignRevision: async (normalized) => {
+        writes.push(['campaign', normalized]);
+        const { createCampaignRevisionHash } = await import('../src/campaign-contract.mjs');
+        return { id: 'campaign-id', revision_hash: createCampaignRevisionHash(normalized) };
+      },
+      enqueueQualification: async (binding) => {
+        writes.push(['job', binding]);
+        return { id: 'job-id', status: 'queued' };
+      },
+    },
+  });
+  assert.equal(result.status, 'qualification_queued');
+  assert.equal(result.persisted, true);
+  assert.equal(result.discord_posted, false);
+  assert.equal(result.persistence.campaign_id, 'campaign-id');
+  assert.equal(result.persistence.qualification_job_id, 'job-id');
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1][1].revisionHash, result.deterministic_assessment.revision_hash);
+  assert.equal(qualifiedInline, false);
+  assert.equal(released, true);
+});
+
 test('campaign-specific review rules are not supplied by the intake runner', async () => {
   const { config, request } = await setup({ operator_assumptions: undefined });
   const extracted = campaign({

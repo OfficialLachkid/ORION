@@ -49,6 +49,11 @@ import {
   upsertPersistedPendingTask,
 } from './pending-task-store.mjs';
 import {
+  isClippingCampaignDecisionTask,
+  persistClippingCampaignDecision,
+  publicClippingDecisionError,
+} from '../../clipping-engine/src/campaign-decision.mjs';
+import {
   buildPokeQuizzDeleteTask,
   buildPokeQuizzFeedbackRegenerationTask,
   buildPokeQuizzPublicationReviewTask,
@@ -2020,12 +2025,52 @@ export async function runLiveDiscordBot(config) {
           };
 
           if (result.accepted && result.route === 'approval' && result.decision?.taskId) {
+            pendingApprovalTask = pendingTasks.get(result.decision.taskId)
+              || findPersistedPendingTask(config, result.decision.taskId);
+            interactionApprovalOrigin = resolveInteractionApprovalOrigin(
+              payload.d,
+              trackedTaskMessages,
+              result.decision.taskId,
+            );
+            result.decision.actor = actorName;
+            result.decision.actorId = approvalMessage.author?.id || '';
+            result.decision.channelId = interactionApprovalOrigin.interactionChannelId || '';
+            result.decision.messageId = result.decision.messageId
+              || interactionApprovalOrigin.approvalMessageId
+              || '';
+            result.decision.interactionId = payload.d.id || '';
+            const isClippingDecision = isClippingCampaignDecisionTask(pendingApprovalTask);
+            if (isClippingDecision) {
+              await sendDiscordInteractionCallback(payload.d.id, payload.d.token, {
+                type: DISCORD_INTERACTION_CALLBACK_DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+                data: { flags: DISCORD_MESSAGE_FLAG_EPHEMERAL },
+              });
+            }
+            try {
+              const domainDecision = await persistClippingCampaignDecision({
+                task: pendingApprovalTask,
+                decision: result.decision,
+                config,
+              });
+              result.decision.clippingDecisionPersisted = Boolean(domainDecision);
+            } catch (error) {
+              const content = truncateMessage(
+                `Campaign decision was not accepted: ${publicClippingDecisionError(error)}`,
+              );
+              if (isClippingDecision) {
+                await editDiscordInteractionResponse(payload.d.application_id, payload.d.token, { content });
+              } else {
+                await sendDiscordInteractionCallback(payload.d.id, payload.d.token, {
+                  type: DISCORD_INTERACTION_CALLBACK_CHANNEL_MESSAGE_WITH_SOURCE,
+                  data: { content, flags: DISCORD_MESSAGE_FLAG_EPHEMERAL },
+                });
+              }
+              return;
+            }
             resolvedApprovals.set(result.decision.taskId, {
               decision: result.decision.decision,
               actor: actorName,
             });
-            pendingApprovalTask = pendingTasks.get(result.decision.taskId)
-              || findPersistedPendingTask(config, result.decision.taskId);
             const approvalWaitMs = computeElapsedMs(pendingApprovalTask?.submitted_at);
             safeRecordMetric('approval_button_resolution', {
               taskId: result.decision.taskId,
@@ -2066,9 +2111,15 @@ export async function runLiveDiscordBot(config) {
             );
             const { interactionChannelId, approvalMessageId } = interactionApprovalOrigin;
 
-            await sendDiscordInteractionCallback(payload.d.id, payload.d.token, {
-              type: DISCORD_INTERACTION_CALLBACK_DEFERRED_UPDATE_MESSAGE,
-            });
+            if (result.decision.clippingDecisionPersisted) {
+              await editDiscordInteractionResponse(payload.d.application_id, payload.d.token, {
+                content: truncateMessage('Campaign decision recorded in durable state.'),
+              });
+            } else {
+              await sendDiscordInteractionCallback(payload.d.id, payload.d.token, {
+                type: DISCORD_INTERACTION_CALLBACK_DEFERRED_UPDATE_MESSAGE,
+              });
+            }
 
             if (interactionChannelId && approvalMessageId) {
               try {
@@ -2248,12 +2299,29 @@ export async function runLiveDiscordBot(config) {
             const actorName = message.author.displayName || message.author.username || message.author.id || 'operator';
             result.decision.actor = actorName;
             result.decision.actorId = message.author?.id || '';
+            result.decision.channelId = message.channelId || '';
+            result.decision.interactionId = message.messageId || '';
+            pendingApprovalTask = pendingTasks.get(result.decision.taskId)
+              || findPersistedPendingTask(config, result.decision.taskId);
+            try {
+              const domainDecision = await persistClippingCampaignDecision({
+                task: pendingApprovalTask,
+                decision: result.decision,
+                config,
+              });
+              result.decision.clippingDecisionPersisted = Boolean(domainDecision);
+            } catch (error) {
+              await postChannelMessage(
+                token,
+                message.channelId,
+                truncateMessage(`Campaign decision was not accepted: ${publicClippingDecisionError(error)}`),
+              );
+              return;
+            }
             resolvedApprovals.set(result.decision.taskId, {
               decision: result.decision.decision,
               actor: actorName,
             });
-            pendingApprovalTask = pendingTasks.get(result.decision.taskId)
-              || findPersistedPendingTask(config, result.decision.taskId);
             const approvalWaitMs = computeElapsedMs(pendingApprovalTask?.submitted_at);
             safeRecordMetric('approval_text_resolution', {
               taskId: result.decision.taskId,
@@ -2885,6 +2953,34 @@ export async function runLiveDiscordBot(config) {
     pendingTasks.delete(decision.taskId);
     removePersistedPendingTask(config, decision.taskId);
     const approvalWaitMs = computeElapsedMs(pendingTask?.submitted_at);
+
+    if (isClippingCampaignDecisionTask(pendingTask)) {
+      if (decision.clippingDecisionPersisted !== true) {
+        throw new Error('Clipping campaign decision was not durably persisted.');
+      }
+      const accepted = decision.decision === 'approve';
+      recordTaskStateChange(pendingTask, accepted ? 'approved' : 'rejected', {
+        approvalWaitMs,
+      });
+      await fanOutOutboundEvents(token, config, [{
+        channelKey: 'clipping',
+        type: 'clipping_campaign_decision',
+        body: accepted
+          ? `${decision.taskId} was accepted for the exact inspected revision. Media production remains disabled.`
+          : `${decision.taskId} was rejected. No media production was started.`,
+        metadata: {
+          taskId: decision.taskId,
+          status: accepted ? 'accepted' : 'rejected',
+          campaignId: pendingTask.clipping_campaign_decision.campaign_id,
+          revisionHash: pendingTask.clipping_campaign_decision.revision_hash,
+          actor: decision.actor || '',
+          actorId: decision.actorId || '',
+          reason: decision.reason || '',
+          mediaProductionEnabled: false,
+        },
+      }], trackedTaskMessages);
+      return;
+    }
 
     if (decision.decision === 'reject') {
       recordTaskStateChange(pendingTask, 'rejected', {

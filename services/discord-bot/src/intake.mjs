@@ -37,6 +37,7 @@ const APPROVAL_CHANNEL_KEYS = new Set([
   'outreachWaitingApproval',
   'orionReview',
   'pokeQuizzReview',
+  'clipping',
 ]);
 
 function resolvePublicationReviewChannelKey(message, config) {

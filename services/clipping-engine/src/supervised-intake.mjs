@@ -123,6 +123,7 @@ export async function runSupervisedCampaignIntake({
   qualifyCampaigns = qualifyCampaignsWithOllama,
   acquireLock = acquireRuntimeResourceLock,
   inspectModel = inspectOllamaRuntime,
+  store = null,
 } = {}) {
   const normalized = validateRequest(request);
   const marketplace = config.marketplaces.find((item) => item.key === normalized.marketplaceKey);
@@ -218,6 +219,41 @@ export async function runSupervisedCampaignIntake({
     if (shortlist.length === 0) {
       return blockedResult('not_shortlisted', inspection, { campaign });
     }
+    if (store) {
+      releaseLock?.();
+      releaseLock = null;
+      modelStage = 'persistence';
+      const campaignRow = await store.upsertCampaignRevision(shortlist[0].campaign);
+      if (!campaignRow?.id || campaignRow.revision_hash !== shortlist[0].revision_hash) {
+        throw new Error('Persisted campaign revision did not match the normalized intake revision.');
+      }
+      const job = await store.enqueueQualification({
+        campaignId: campaignRow.id,
+        revisionHash: campaignRow.revision_hash,
+      });
+      if (!job?.id) throw new Error('Campaign qualification job was not durably enqueued.');
+      return {
+        schema: INTAKE_SCHEMA,
+        status: 'qualification_queued',
+        permission_revision: permissionRevision,
+        inspection: publicInspectionSummary(inspection),
+        campaign: shortlist[0].campaign,
+        deterministic_assessment: {
+          revision_hash: shortlist[0].revision_hash,
+          score: shortlist[0].score,
+          eligibility: shortlist[0].eligibility,
+        },
+        persistence: {
+          campaign_id: campaignRow.id,
+          revision_hash: campaignRow.revision_hash,
+          qualification_job_id: job.id,
+          qualification_job_status: job.status,
+        },
+        persisted: true,
+        discord_posted: false,
+        external_writes: ['supabase:clipping_campaigns', 'supabase:orion_jobs'],
+      };
+    }
     modelStage = 'qualification';
     const modelResult = await qualifyCampaigns({
       shortlist,
@@ -248,10 +284,10 @@ export async function runSupervisedCampaignIntake({
       external_writes: [],
     };
   } catch (error) {
-    return blockedResult('model_processing_failed', inspection, {
+    return blockedResult(modelStage === 'persistence' ? 'persistence_failed' : 'model_processing_failed', inspection, {
       stage: modelStage,
       error_type: String(error?.name || 'Error'),
-      retryable: modelStage !== 'normalization',
+      retryable: modelStage === 'persistence' ? error?.retryable !== false : modelStage !== 'normalization',
     });
   } finally {
     releaseLock?.();

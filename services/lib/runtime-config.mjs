@@ -207,6 +207,9 @@ export function loadRuntimeConfig(options = {}) {
   if (!Object.prototype.hasOwnProperty.call(channelIds, 'pokemon')) {
     channelIds.pokemon = env.DISCORD_POKEMON_CHANNEL_ID || '';
   }
+  if (!Object.prototype.hasOwnProperty.call(channelIds, 'clipping')) {
+    channelIds.clipping = env.DISCORD_CLIPPING_CHANNEL_ID || '';
+  }
   if (!Object.prototype.hasOwnProperty.call(channelIds, 'orionAnalytics')) {
     channelIds.orionAnalytics = env.DISCORD_ORION_ANALYTICS_CHANNEL_ID || '';
   }

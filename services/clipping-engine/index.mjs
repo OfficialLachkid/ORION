@@ -5,6 +5,8 @@ import { loadRuntimeConfig } from '../lib/runtime-config.mjs';
 import { buildCampaignShortlist } from './src/campaign-contract.mjs';
 import { buildCampaignShortlistDiscordPayload } from './src/discord-shortlist.mjs';
 import { buildClippingConfigSummary, loadClippingEngineConfig } from './src/config.mjs';
+import { ClippingCampaignStore } from './src/campaign-store.mjs';
+import { runCampaignQualificationWorkerOnce } from './src/campaign-review-worker.mjs';
 import { runSupervisedCampaignIntake } from './src/supervised-intake.mjs';
 
 export async function validateClippingEngine(options = {}) {
@@ -51,12 +53,35 @@ export async function inspectClippingCampaign({
   projectRoot,
   env = loadRuntimeConfig().env,
   intakeRunner = runSupervisedCampaignIntake,
+  persist = false,
+  store,
 } = {}) {
   if (!inputPath) throw new Error('Supervised campaign intake requires --input <json-file>.');
   const root = projectRoot || process.cwd();
   const config = await loadClippingEngineConfig(configPath, root);
   const request = JSON.parse(await readFile(resolve(root, inputPath), 'utf8'));
-  return intakeRunner({ request, config, projectRoot: root, env });
+  const persistenceStore = persist ? (store || ClippingCampaignStore.fromEnv(env)) : null;
+  return intakeRunner({ request, config, projectRoot: root, env, store: persistenceStore });
+}
+
+export async function qualifyOneClippingCampaign({
+  configPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  store,
+  postToDiscord = false,
+  workerRunner = runCampaignQualificationWorkerOnce,
+} = {}) {
+  if (!postToDiscord) {
+    throw new Error('Qualification posting is disabled unless --post-to-discord is supplied.');
+  }
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  if (config.enabled !== true || !config.search_profiles.some((profile) => profile.enabled)) {
+    throw new Error('Clipping engine and at least one search profile must be enabled before qualification.');
+  }
+  const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig.env);
+  return workerRunner({ config, runtimeConfig, store: campaignStore, projectRoot: root });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -65,12 +90,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const configPath = configFlagIndex >= 0 ? process.argv[configFlagIndex + 1] : undefined;
   const inputFlagIndex = process.argv.indexOf('--input');
   const inputPath = inputFlagIndex >= 0 ? process.argv[inputFlagIndex + 1] : undefined;
+  const persist = process.argv.includes('--persist');
+  const postToDiscord = process.argv.includes('--post-to-discord');
   const result = command === 'validate'
     ? await validateClippingEngine({ configPath })
     : command === 'shortlist'
       ? await buildClippingCampaignShortlist({ inputPath, configPath })
       : command === 'inspect-campaign'
-        ? await inspectClippingCampaign({ inputPath, configPath })
+        ? await inspectClippingCampaign({ inputPath, configPath, persist })
+        : command === 'qualify-once'
+          ? await qualifyOneClippingCampaign({ configPath, postToDiscord })
       : (() => { throw new Error(`Unsupported clipping command: ${command}`); })();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

@@ -1,6 +1,6 @@
 # ORION Clipping Engine architecture and roadmap
 
-Status: Phase 1 foundation and the supervised Phase 2 intake contract are merged. The current implementation adds broad Content Rewards discovery, deterministic niche routing, explicit campaign access modes, a standing operator authorization for autonomous join-for-inspection of open campaigns, durable one-attempt join jobs and a fail-closed browser adapter with readback receipts. The dedicated Mac browser profile is provisioned, authenticated and proven by a read-only discovery canary. Configuration and all profiles remain disabled. There is no permanent clipping worker command or schedule, and no media processing, publication, marketplace submission or deployed migration exists yet. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
+Status: Phase 1 foundation is merged and the production clipping migrations are applied and access-verified. Phase 2 now has an explicit supervised persistence path and a one-job qualification command: an inspected normalized campaign revision can be stored, enqueued idempotently, qualified under `ollama.lock`, posted to the configured clipping Discord channel and accepted or rejected against that exact revision. The dedicated Mac browser profile is provisioned and authenticated. Configuration and all profiles remain disabled; there is no schedule, launchd job, media processing, publication or marketplace submission. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
 
 ## Product boundary
 
@@ -30,10 +30,10 @@ ORION must always state whether a step is automatic, waiting for the operator or
 
 | Stage | Phase 1 today | Intended pilot behavior | Human responsibility |
 | --- | --- | --- | --- |
-| Find campaign | Manual | ORION performs one broad bounded marketplace scan, then routes candidates into all matching niche/channel profiles | Request an ad-hoc scan only when the future schedule is insufficient |
+| Find campaign | Ad-hoc worker primitives; no schedule | ORION performs one broad bounded marketplace scan, then routes candidates into all matching niche/channel profiles | Request an ad-hoc scan only when the future schedule is insufficient |
 | Join to reveal hidden terms | Manual | Under the versioned standing authorization, ORION may join only an explicitly `open` campaign after deterministic public-card prequalification; local-model output is advisory and every mutation has intent, one attempt and readback | Re-authenticate or review ambiguous UI/results; handle application-only/private campaigns; no per-campaign open-join approval |
-| Inspect terms and source rights | Manual | ORION normalizes and checks required fields, revisions, expiry and conflicts after joining | Accept or reject the exact fully inspected campaign revision in Discord |
-| Qualify campaign | Unavailable | ORION runs bounded deterministic checks plus one local-model assessment | Review only exceptions and the Discord shortlist |
+| Inspect terms and source rights | Supervised command | `inspect-campaign --persist` normalizes, checks and stores one exact revision, then enqueues qualification | Supply/review the authorized campaign intake until discovery orchestration is wired |
+| Qualify campaign | Supervised one-job command | `qualify-once --post-to-discord` claims one job, runs bounded deterministic and local-model checks and posts one card | Accept or reject the exact revision in `#clipping` |
 | Obtain source | Manual | ORION downloads only from an authorized source listed in the accepted campaign | Resolve missing access or source permission |
 | Transcribe, select, cut and render | Manual | ORION produces resumable T7 artifacts under shared resource locks | Give revision feedback when a rendered candidate fails creative review |
 | Validate clip | Manual | ORION checks duration, dimensions, captions, audio/music policy, completeness and file integrity | Decide ambiguous content/music cases |
@@ -143,7 +143,7 @@ Required properties:
 - one Discord message updated from durable state;
 - reconciliation before retrying any ambiguous external write.
 
-The migration is committed but is not applied. The Mac-native sync worker only synchronizes Git, restarts existing services when needed and runs health checks; it never applies Supabase migrations. Migration application is a separate explicit database-admin operation and is not required until the Phase 2 store/worker is ready.
+The two migrations are committed and applied in production. The Mac-native sync worker only synchronizes Git, restarts existing services when needed and runs health checks; it never applies Supabase migrations. Future migrations remain separate explicit database-admin operations.
 
 ### Migration deployment and verification
 
@@ -158,6 +158,8 @@ Before applying `supabase/migrations/20261124_create_orion_jobs_and_clipping_cam
 7. Record commit SHA, migration SHA-256, project reference, actor, timestamp and verification result in a compact deployment receipt and link it from issue #315. Never record credentials.
 
 If application fails, stop and inspect the transaction result rather than editing production manually. Runtime rollback disables the clipping profile and launch job and revokes worker/RPC access. Applied rows and receipts remain for audit; incident rollback does not drop tables.
+
+Production verification completed after application: all three tables and four RPCs were present; `service_role` had only the required table operations while `anon`/`authenticated` access was denied. The deployed source commit was `85fab60005a1bb960fb751bbe301bd15f86e75fc`; the migration SHA-256 values were `7dcf58837d1dea813714272458915bcc75651baddf92f5b502e79342ac299131` and `a9dcfd766549433a50046d2403bb22f9fd0c04726c6bfd634fcd993882670c46` in timestamp order.
 
 ## Silent failure and model health
 
@@ -240,13 +242,13 @@ Before any autonomous inspection join, the deterministic gate additionally requi
 
 ## Phase 2 store, worker and resource wiring
 
-The existing supervised command remains `npm run clipping:inspect-campaign -- --input <request.json>`. It binds an exact campaign URL to a current discovery permission revision and performs no join click. The new autonomous foundation separates four worker stages: broad read-only discovery and routing; read-only detail access preflight; `join_campaign_for_inspection`; then full inspection, normalization and final campaign-acceptance card creation.
+The existing dry-run command remains `npm run clipping:inspect-campaign -- --input <request.json>`. Adding `--persist` stores the exact normalized revision and enqueues one idempotent `qualify_campaign` job; it does not post Discord or perform inline qualification. `npm run clipping:qualify-once -- --post-to-discord` claims at most one clipping job and posts one revision-bound card. While local inference is active it renews the database lease every two minutes; these are compact RPC calls and consume no model tokens. If the shared clipping namespace yields a different job type, this focused worker releases it to a bounded five-minute resource wait for the compatible worker instead of consuming or failing it. The explicit posting flag prevents an accidental external write. There is no recurring trigger or permanent worker service in this slice.
 
 Before a join click, the store creates a stable idempotent job from marketplace, external campaign ID, canonical URL, `access_mode=open`, search-profile routes and inspection-policy revision. The worker must atomically claim that job. The browser adapter verifies the exact HTTPS origin/path, authentication state, hidden-evidence marker, absence of application/private signals and expected join-button cardinality. It makes at most one click and immediately reads back the joined state. Direct success completes the job with a compact receipt; already joined completes without a click; application/private controls, login, redirect, UI drift, a newly observed confirmation dialog or ambiguous readback moves the claimed job to `review`. The confirmation dialog is intentionally not automated until a supervised canary records its exact contract.
 
-The inactive-after-inspection disposition is currently compact job output/receipt metadata, not a new `clipping_campaigns.status`; the committed migration has not been applied and its status constraint intentionally remains unchanged. The worker integration must persist that disposition when it is added. A future schema change is justified only when membership lifecycle queries are actually required.
+The inactive-after-inspection disposition remains compact job output/receipt metadata, not a new `clipping_campaigns.status`; the applied status constraint intentionally remains unchanged. A future schema change is justified only when membership lifecycle queries are actually required.
 
-After verified join, ORION runs the existing extraction and qualification path against the revealed terms, persists the campaign revision, and will create or update one Discord message containing the final acceptance decision. Sending/updating that message and dispatching accepted campaigns are the next worker integration step; the current branch provides the policy, browser, routing and durable-store primitives but does not enable them.
+After verified join, ORION can run the existing extraction path against the revealed terms, persist the exact revision and enqueue qualification. The qualification worker posts one Discord acceptance card to `DISCORD_CLIPPING_CHANNEL_ID`. The pending-task record contains the campaign, job, revision, channel and message bindings. A button is accepted only from that exact message by an authorized operator; stale revisions, mismatched message references, opposite decisions and duplicate interactions fail closed. The immutable decision is written to Supabase before Discord is visually resolved. Acceptance explicitly leaves media production disabled.
 
 `npm run clipping:validate` prints the current `discovery_approval_revision`. A supervised request uses this contract; `operator_assumptions` is optional and must remain distinct from marketplace evidence:
 
@@ -269,7 +271,9 @@ After verified join, ORION runs the existing extraction and qualification path a
 
 Campaign review criteria are evidence, not engine policy: approval actor, engagement floor, quality rules and rejection criteria are extracted independently for every campaign. The GTA/Foltyn 0.75% engagement floor must never be copied into another campaign unless that campaign's own evidence states it.
 
-The server-side `ClippingCampaignStore` will use the Supabase service role and compact explicit projections. It inserts immutable campaign revisions, enqueues jobs with the namespace/idempotency uniqueness constraint and uses the migration RPCs for claim, heartbeat, stale recovery and completion. Writes use minimal returns unless a returned identifier is required. The dashboard remains optional and read-only.
+The server-side `ClippingCampaignStore` accepts ORION's current opaque `SUPABASE_SECRET_KEY` or the legacy `SUPABASE_SERVICE_ROLE_KEY` and uses compact explicit projections. Opaque `sb_secret_...` keys are sent only as the API gateway key, never incorrectly parsed as bearer JWTs. It inserts immutable campaign revisions without downgrading an existing accepted row, enqueues jobs with the namespace/idempotency uniqueness constraint and uses the migration RPCs for claim, heartbeat, stale recovery and completion. Writes return only the receipt fields required for the next boundary. The dashboard remains optional and read-only.
+
+The Discord surface is configured by stable key rather than a code constant. The pilot channel is `#clipping`; production supplies its ID through `DISCORD_CLIPPING_CHANNEL_ID`. The numeric channel ID is not embedded in worker business logic.
 
 HTTP 402 from Supabase is classified as `supabase_quota_exhausted`, is not blindly retried and moves the affected run to a visible deferred/review state. Phase 2 development and concurrency verification use a disposable Postgres service and make no production Supabase request while the current egress limit is exhausted.
 
@@ -282,6 +286,18 @@ The Mac worker will be a dedicated launchd job using the generic `orion_jobs` su
 Contention moves the durable job to `waiting_for_resources` with a retry timestamp. A dead/unreadable owner is an incident, not permission to run concurrently. Every stage writes a small receipt and reuses a previously verified artifact on restart.
 
 The T7 is mounted today, but `/Volumes/T7/ORION/clipping` is not yet provisioned. Before enabling Phase 2, create and verify the operator-owned root plus bounded `evidence`, `sources`, `transcripts`, `renders`, `manifests` and `quarantine` subdirectories. The worker must check free space and atomic-write capability before accepting media work.
+
+### Composition strategies for the later media benchmark
+
+Composition is deliberately outside the campaign-intake worker. The benchmark will select a configured strategy per source rather than use one universal face crop:
+
+- `talking_head` tracks the dominant active speaker;
+- `multi_speaker` preserves multiple podcast participants with bounded speaker switching, split framing or a conservative group crop;
+- `gameplay` initially favors the source camera center/aim point, action salience and HUD-safe zones with strict anti-jitter limits;
+- `mixed` treats gameplay and a creator facecam as separate regions;
+- `unknown` uses a conservative center crop or letterbox fallback.
+
+The first gameplay benchmark will not claim to identify the player avatar among nearby NPCs. Player/avatar tracking and aggressive subject-following are promoted only after measured fixtures show stable identity through cuts, occlusion and camera motion. Podcast fixtures must include two or more visible speakers so a single-face success cannot falsely validate the multi-speaker strategy.
 
 ## Security boundary for untrusted media
 
@@ -329,8 +345,8 @@ Before the production migration or worker is enabled, CI must start a disposable
 
 ## Roadmap
 
-1. **Foundation (merged):** config/schema, capability gate, shared durable job migration, lifecycle/watchdog logic and tests. Runtime remains disabled and the migration remains unapplied.
-2. **Authorized intake and Discord shortlist (in progress):** authenticated broad bounded Content Rewards discovery, cross-profile routing, standing-authorized join-for-inspection, durable one-attempt receipts, normalization, hard rights/audio/cross-post checks, local-model ranking and revision-bound campaign acceptance. Remaining activation work is the confirmation-UI mutation canary, worker orchestration, persistence and Discord message update.
+1. **Foundation (merged/deployed schema):** config/schema, capability gate, shared durable job migration, lifecycle/watchdog logic and tests. Runtime remains disabled; the migrations are applied and verified.
+2. **Authorized intake and Discord shortlist (implemented, supervised activation pending):** authenticated broad bounded Content Rewards discovery, cross-profile routing, standing-authorized join-for-inspection, durable one-attempt receipts, normalization, hard rights/audio/cross-post checks, persisted qualification jobs, local-model ranking and exact-revision Discord decisions. Remaining work is the confirmation-UI mutation canary, end-to-end production canary and later scheduling policy.
 3. **One accepted source to reviewed clip:** T7 provisioning, transcript/highlight/contact-sheet/cut/render validation, music policy and revision loop.
 4. **One-account publication pilot:** separate publication approval, shared publisher and public-state readback.
 5. **Submission adapter:** partner/API or explicitly permitted browser adapter; otherwise manual task remains.
@@ -339,4 +355,4 @@ Before the production migration or worker is enabled, CI must start a disposable
 
 ## Rollout and rollback
 
-Foundation defaults to `enabled: false`. Applying the migration creates additive tables/functions and no schedule; Mac sync does not apply it. The first live worker must run as a supervised canary for one accepted campaign revision. The operator approves the first three publications individually. Disable the profile, unload its launch job and revoke worker access to roll back behavior; durable jobs and receipts remain for audit. Database rollback preserves rows and revokes access rather than dropping tables during an incident.
+Foundation defaults to `enabled: false`. The applied migration created additive tables/functions and no schedule; Mac sync did not apply it. The first live worker must run as a supervised canary for one campaign revision. The operator approves the first three publications individually. Before any schedule exists, rollback is simply to stop invoking the explicit commands, leave profiles disabled and unset the clipping Discord channel if needed. Later, disable the profile, unload its launch job and revoke worker access; durable jobs and receipts remain for audit. Database rollback preserves rows and revokes access rather than dropping tables during an incident.
