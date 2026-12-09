@@ -29,7 +29,14 @@ export async function recoverResearchGenerationJobs(options) {
   const jobsRoot = resolve(archiveRoot, 'generation-jobs');
   let filenames;
   try {
-    filenames = (await readdir(jobsRoot)).filter((name) => name.endsWith('.json')).sort();
+    filenames = (await readdir(jobsRoot))
+      // macOS writes AppleDouble sidecars like `._orion-recommendation-001.json`
+      // next to real files on non-APFS volumes (the T7 digital-asset
+      // drive is exFAT). The sidecar matches *.json but its content is
+      // binary resource-fork bytes, not JSON, so parsing it crashed
+      // the whole recovery scan. Dotfiles are never real job files.
+      .filter((name) => !name.startsWith('.') && name.endsWith('.json'))
+      .sort();
   } catch (error) {
     if (error?.code === 'ENOENT') return { scanned: 0, recovered: [], active: [], skipped: [] };
     throw error;

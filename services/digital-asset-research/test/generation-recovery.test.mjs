@@ -90,6 +90,36 @@ test('restart recovery resumes resource waits and legacy lock failures only', as
   assert.match(legacy.last_resource_wait_error, /generation job holds/iu);
 });
 
+test('restart recovery ignores macOS AppleDouble sidecar files in the jobs folder', async () => {
+  // The digital-asset T7 drive is exFAT, so every write produces a
+  // hidden `._<name>.json` resource-fork sidecar whose contents are
+  // binary AppleDouble bytes. The sidecar matches *.json but is not
+  // valid JSON, and the scan crashed on the whole folder when it
+  // hit one — leaving all queued jobs (including the pack we were
+  // trying to retry) silently unrecovered on bot restart.
+  const root = await mkdtemp(resolve(tmpdir(), 'orion-generation-sidecar-'));
+  const realPath = await writeJob(root, 'queued-job', {
+    job_id: 'queued-job', status: 'queued', worker_pid: null,
+  });
+  // Write the AppleDouble sidecar as raw binary bytes so a greedy
+  // filter would blow up with "Unexpected token" on readdir.
+  const jobsRoot = resolve(root, 'generation-jobs');
+  await writeFile(resolve(jobsRoot, '._queued-job.json'), Buffer.from([0x00, 0x05, 0x16, 0x07, 0xff, 0xaa]));
+  await writeFile(resolve(jobsRoot, '.DS_Store'), Buffer.from([0x00, 0x00, 0x00, 0x01]));
+
+  const scheduled = [];
+  const report = await recoverResearchGenerationJobs({
+    archiveRoot: root,
+    now: '2026-12-09T12:00:00.000Z',
+    processAlive: () => false,
+    scheduleJob(path) { scheduled.push(path); return true; },
+  });
+  assert.deepEqual(scheduled, [realPath]);
+  assert.equal(report.scanned, 1);
+  assert.equal(report.recovered.length, 1);
+  assert.equal(report.recovered[0].job_id, 'queued-job');
+});
+
 test('restart recovery leaves a live resource-wait worker alone', async () => {
   const root = await mkdtemp(resolve(tmpdir(), 'orion-generation-live-wait-'));
   await writeJob(root, 'waiting-job', {
