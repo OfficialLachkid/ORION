@@ -10,6 +10,41 @@ const COVER_HEIGHT = 500;
 const MARKETPLACE_PREVIEW_WIDTH = 960;
 const MARKETPLACE_PREVIEW_HEIGHT = 540;
 const MAX_ASSETS_PER_MARKETING_IMAGE = 8;
+
+// Balanced row counts for the cover / marketplace-preview grid so no
+// pack (1-8 assets) shows up with a lopsided or left-aligned layout.
+// The previous renderer always used a hard 4-column grid regardless of
+// candidate count, which left 3-item packs looking uncared-for with
+// one empty column on the right. Keep the row count stable (<= 2) so
+// the cellHeight guard in createCover still applies.
+export function pickRowLayout(count) {
+  if (count <= 0) return [];
+  if (count <= 4) return [count];
+  if (count === 5) return [3, 2];
+  if (count === 6) return [3, 3];
+  if (count === 7) return [4, 3];
+  return [4, 4];
+}
+
+// For each candidate index, return its row, column within that row,
+// and the horizontal offset the row needs to be centered on the grid.
+// Example: 3 assets → [{row:0, column:0, rowOffsetX:0},
+// {row:0, column:1, rowOffsetX:0}, {row:0, column:2, rowOffsetX:0}]
+// with columnsPerRow=3. For [3, 2]: the 2-item row gets a half-cell
+// offset so it sits centered beneath the 3-item row.
+export function layoutPositions(count) {
+  const layout = pickRowLayout(count);
+  const columnsPerRow = Math.max(1, ...layout);
+  const positions = [];
+  for (let row = 0; row < layout.length; row += 1) {
+    const itemsInRow = layout[row];
+    const rowOffsetUnits = (columnsPerRow - itemsInRow) / 2;
+    for (let column = 0; column < itemsInRow; column += 1) {
+      positions.push({ row, column, rowOffsetUnits });
+    }
+  }
+  return { layout, columnsPerRow, rowCount: layout.length, positions };
+}
 const SHEET_COLUMNS = 4;
 const SHEET_PADDING = 16;
 
@@ -159,32 +194,36 @@ export async function createCover(candidates, product) {
   const shownCandidates = selectRepresentativeCandidates(candidates);
   const collection = describeAssetCollection(product, allCandidates);
   const theme = previewTheme(product);
-  const cellWidth = 142;
-  const rows = Math.ceil(shownCandidates.length / 4);
-  const cellHeight = collection.weaponsOnly && rows <= 2
+  const { columnsPerRow, rowCount, positions } = layoutPositions(shownCandidates.length);
+  // Keep the grid span constant (the old renderer used 4 * 142 = 568)
+  // so a 3-asset pack gets wider cells and more breathing room while
+  // 4-asset packs are unchanged.
+  const gridSpan = 568;
+  const cellWidth = Math.floor(gridSpan / Math.max(1, columnsPerRow));
+  const cellHeight = collection.weaponsOnly && rowCount <= 2
     ? 142
-    : Math.floor(324 / rows);
-  const gridLeft = 31;
-  const gridTop = collection.weaponsOnly && rows <= 2 ? 112 : 105;
+    : Math.floor(324 / Math.max(1, rowCount));
+  const gridLeft = Math.floor((COVER_WIDTH - gridSpan) / 2);
+  const gridTop = collection.weaponsOnly && rowCount <= 2 ? 112 : 105;
   const assetWidth = collection.weaponsOnly ? 128 : 112;
   const assetHeight = collection.weaponsOnly ? 64 : Math.min(112, cellHeight - 30);
+  const cellLeft = (position) => gridLeft
+    + Math.floor(position.rowOffsetUnits * cellWidth)
+    + (position.column * cellWidth);
   const composites = [];
   for (let index = 0; index < shownCandidates.length; index += 1) {
-    const column = index % 4;
-    const row = Math.floor(index / 4);
     const scaled = await resizePreviewAsset(shownCandidates[index].buffer, assetWidth, assetHeight);
     composites.push({
       input: scaled,
-      left: gridLeft + (column * cellWidth) + Math.floor((cellWidth - assetWidth) / 2),
-      top: gridTop + (row * cellHeight) + Math.max(6, Math.floor((cellHeight - assetHeight - 20) / 2)),
+      left: cellLeft(positions[index]) + Math.floor((cellWidth - assetWidth) / 2),
+      top: gridTop + (positions[index].row * cellHeight)
+        + Math.max(6, Math.floor((cellHeight - assetHeight - 20) / 2)),
     });
   }
 
   const labels = shownCandidates.map(({ asset }, index) => {
-    const column = index % 4;
-    const row = Math.floor(index / 4);
-    const x = gridLeft + (column * cellWidth) + (cellWidth / 2);
-    const y = gridTop + (row * cellHeight) + cellHeight - 8;
+    const x = cellLeft(positions[index]) + (cellWidth / 2);
+    const y = gridTop + (positions[index].row * cellHeight) + cellHeight - 8;
     const fontSize = previewLabelFontSize(asset.name);
     return `<text x="${x}" y="${y}" text-anchor="middle" fill="${theme.label}" font-family="Arial, sans-serif" font-size="${fontSize}" font-weight="700">${escapeXml(asset.name)}</text>`;
   }).join('');
@@ -203,10 +242,8 @@ export async function createCover(candidates, product) {
     '</svg>',
   ].join(''));
   const protectionMarks = shownCandidates.map((_, index) => {
-    const column = index % 4;
-    const row = Math.floor(index / 4);
-    const centerX = gridLeft + (column * cellWidth) + (cellWidth / 2);
-    const centerY = gridTop + (row * cellHeight) + 55;
+    const centerX = cellLeft(positions[index]) + (cellWidth / 2);
+    const centerY = gridTop + (positions[index].row * cellHeight) + 55;
     return `<text x="${centerX}" y="${centerY}" text-anchor="middle" fill="#ffffff" fill-opacity="0.34" stroke="#10131d" stroke-opacity="0.55" stroke-width="1" font-family="Arial, sans-serif" font-size="15" font-weight="700" transform="rotate(-17 ${centerX} ${centerY})">PREVIEW</text>`;
   }).join('');
   const protectionOverlay = Buffer.from([
@@ -227,34 +264,32 @@ export async function createMarketplacePreview(candidates, product, options = {}
   const allCandidates = options.allCandidates || candidates;
   const collection = describeAssetCollection(product, allCandidates);
   const theme = previewTheme(product);
-  const columns = Math.min(4, candidates.length);
-  const rows = Math.ceil(candidates.length / columns);
+  const { columnsPerRow, rowCount, positions } = layoutPositions(candidates.length);
   const gridWidth = 880;
   const gridHeight = 340;
-  const cellWidth = Math.floor(gridWidth / columns);
-  const cellHeight = Math.floor(gridHeight / rows);
+  const cellWidth = Math.floor(gridWidth / Math.max(1, columnsPerRow));
+  const cellHeight = Math.floor(gridHeight / Math.max(1, rowCount));
   const gridLeft = 40;
   const gridTop = 126;
   const assetWidth = Math.min(192, cellWidth - 28);
   const assetHeight = Math.min(96, cellHeight - 54);
+  const cellLeft = (position) => gridLeft
+    + Math.floor(position.rowOffsetUnits * cellWidth)
+    + (position.column * cellWidth);
   const composites = [];
 
   for (let index = 0; index < candidates.length; index += 1) {
-    const column = index % columns;
-    const row = Math.floor(index / columns);
     const scaled = await resizePreviewAsset(candidates[index].buffer, assetWidth, assetHeight);
     composites.push({
       input: scaled,
-      left: gridLeft + (column * cellWidth) + Math.floor((cellWidth - assetWidth) / 2),
-      top: gridTop + (row * cellHeight) + 18,
+      left: cellLeft(positions[index]) + Math.floor((cellWidth - assetWidth) / 2),
+      top: gridTop + (positions[index].row * cellHeight) + 18,
     });
   }
 
   const cells = candidates.map(({ asset }, index) => {
-    const column = index % columns;
-    const row = Math.floor(index / columns);
-    const left = gridLeft + (column * cellWidth);
-    const top = gridTop + (row * cellHeight);
+    const left = cellLeft(positions[index]);
+    const top = gridTop + (positions[index].row * cellHeight);
     const centerX = left + (cellWidth / 2);
     const labelY = top + cellHeight - 18;
     return [
@@ -273,10 +308,8 @@ export async function createMarketplacePreview(candidates, product, options = {}
     '</svg>',
   ].join(''));
   const watermarkCells = candidates.map((_, index) => {
-    const column = index % columns;
-    const row = Math.floor(index / columns);
-    const centerX = gridLeft + (column * cellWidth) + (cellWidth / 2);
-    const centerY = gridTop + (row * cellHeight) + Math.floor(cellHeight * 0.46);
+    const centerX = cellLeft(positions[index]) + (cellWidth / 2);
+    const centerY = gridTop + (positions[index].row * cellHeight) + Math.floor(cellHeight * 0.46);
     return `<text x="${centerX}" y="${centerY}" text-anchor="middle" fill="#ffffff" fill-opacity="0.36" stroke="#0c1019" stroke-opacity="0.5" stroke-width="1" font-family="Arial, sans-serif" font-size="25" font-weight="700" transform="rotate(-17 ${centerX} ${centerY})">PREVIEW</text>`;
   }).join('');
   const watermark = Buffer.from([
