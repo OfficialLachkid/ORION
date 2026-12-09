@@ -24,6 +24,24 @@ const BLOCKING_PROCESS_PATTERNS = Object.freeze([
   /\bbutler\b/iu,
 ]);
 
+// Bare file-viewer and inspector commands that can legitimately point
+// at paths matching the blocking patterns above without actually being
+// the blocking process. A terminal left on `tail -F
+// .../product-video-agent/foo.log` was deferring every scheduled
+// research run — the regex matched the log path, not a live producer.
+const FILE_VIEWER_COMMAND_BASENAMES = new Set([
+  'tail', 'cat', 'less', 'more', 'head', 'grep', 'egrep', 'fgrep',
+  'rg', 'ag', 'ack', 'sed', 'awk', 'vim', 'nvim', 'vi', 'nano',
+  'view', 'bat', 'code', 'cursor', 'fswatch', 'watch', 'file',
+  'stat', 'ls', 'od', 'xxd', 'hexdump', 'strings',
+]);
+
+export function isFileViewerCommand(command) {
+  const firstToken = String(command || '').trim().split(/\s+/u, 1)[0] || '';
+  const basename = firstToken.replace(/\\/gu, '/').split('/').pop();
+  return FILE_VIEWER_COMMAND_BASENAMES.has(basename);
+}
+
 function parseDate(value) {
   const timestamp = Date.parse(String(value || ''));
   return Number.isFinite(timestamp) ? timestamp : null;
@@ -50,7 +68,10 @@ export function parseProcessTable(output, currentPid = process.pid) {
 }
 
 export function findBlockingProcesses(processes, patterns = BLOCKING_PROCESS_PATTERNS) {
-  return processes.filter((entry) => patterns.some((pattern) => pattern.test(entry.command)));
+  return processes.filter((entry) => (
+    !isFileViewerCommand(entry.command)
+    && patterns.some((pattern) => pattern.test(entry.command))
+  ));
 }
 
 export function readScheduleState(statePath) {
