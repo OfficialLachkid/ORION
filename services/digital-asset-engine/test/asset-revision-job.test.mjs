@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { runAssetRevisionJob } from '../src/asset-revision-job.mjs';
+import { isVagueRevisionReason, runAssetRevisionJob } from '../src/asset-revision-job.mjs';
 
 async function writeJson(path, value) {
   await mkdir(resolve(path, '..'), { recursive: true });
@@ -252,6 +252,51 @@ test('asset revision records the completed revision into revision_history for au
   assert.equal(reviewState.revision_history[0].revision, 1);
   assert.equal(reviewState.revision_history[0].reviewer_discord_id, 'operator-1');
   assert.match(reviewState.revision_history[0].reason, /silhouette/u);
+});
+
+test('isVagueRevisionReason catches short / non-actionable feedback and spares descriptive feedback', () => {
+  // These phrases carry no actionable negative guidance, so we must
+  // fall back to the original prompt rather than inject them.
+  for (const vague of ['Redo this one', 'redo', 'retry', 'try again', 'bad', 'no good', 'nope', 'meh', '', '  ', 'fix']) {
+    assert.equal(isVagueRevisionReason(vague), true, `expected "${vague}" to be vague`);
+  }
+  // These phrases are specific enough to feed the model as negative
+  // guidance verbatim.
+  for (const actionable of [
+    'no small ornaments on the blade',
+    'remove the floating blue symbol near the tip',
+    'make the handle longer and the blade shorter',
+    'avoid any green glowing elements',
+  ]) {
+    assert.equal(isVagueRevisionReason(actionable), false, `expected "${actionable}" to be actionable`);
+  }
+});
+
+test('asset revision falls back to the original prompt when the reason is vague', async () => {
+  // "Redo this one" is not useful as negative guidance. Prepending
+  // "Avoid: Redo this one" to the prompt just adds noise; the honest
+  // behaviour is to re-roll with a fresh seed and nothing else.
+  const { outputRoot, productRoot } = await setupFixture(['asset-two']);
+  const reviewStatePath = resolve(productRoot, 'review', 'discord.json');
+  const state = JSON.parse(await readFile(reviewStatePath, 'utf8'));
+  state.last_decision.reason = 'Redo this one';
+  await writeFile(reviewStatePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  await runAssetRevisionJob({
+    outputRoot,
+    slug: 'test-pack',
+    opportunity: sampleOpportunity(),
+    config: {},
+    generateProduct: async () => ({ product: sampleProduct() }),
+    packageProduct: async () => ({ manifest: { manifest_hash: 'cc'.repeat(32), listing_hash: 'dd'.repeat(32) } }),
+    postReview: null,
+  });
+  const updated = JSON.parse(await readFile(resolve(productRoot, 'product.json'), 'utf8'));
+  const affected = updated.assets.find((asset) => asset.asset_id === 'asset-two');
+  assert.equal(affected.generation_prompt, 'ORIGINAL PROMPT TWO');
+  // Audit entry marks the revision as a vague-reason fallback so the
+  // operator can see which revisions were pure re-rolls vs guided.
+  const reviewState = JSON.parse(await readFile(reviewStatePath, 'utf8'));
+  assert.equal(reviewState.revision_history[0].vague_reason_fallback, true);
 });
 
 test('asset revision refuses to run without a request_changes last_decision', async () => {

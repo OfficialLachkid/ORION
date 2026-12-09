@@ -67,13 +67,37 @@ async function deleteAll(paths) {
   await Promise.all(paths.map((path) => rm(path, { force: true })));
 }
 
+// Vague feedback phrases that carry no actionable negative guidance.
+// Prepending "Avoid: redo this one" to the prompt doesn't help the
+// model and actively hurts by adding noise. When the reason matches
+// one of these we fall back to the original prompt so the regen is
+// just a re-roll on a fresh seed, which is the honest behaviour.
+const VAGUE_REASON_PATTERNS = Object.freeze([
+  /^(redo|retry|try again|again|one more|another)( this( one)?)?\.?$/iu,
+  // Standalone negations only — "no" followed by concrete guidance
+  // like "no small ornaments on the blade" is actionable and must NOT
+  // match here. Each phrase has to be the whole reason.
+  /^(no good|not good|not quite|no|bad|wrong|nope|meh|nah)\.?$/iu,
+  /^(fix|change|update)( this( one)?)?\.?$/iu,
+]);
+
+export function isVagueRevisionReason(reason) {
+  const text = String(reason || '').replace(/\s+/gu, ' ').trim();
+  if (!text) return true;
+  if (text.length <= 10) return true;
+  return VAGUE_REASON_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 // Prepend the operator's reason to the baked generation prompt. The
 // prompt is the literal text sent to the image model, so putting an
 // explicit "Avoid: <reason>." phrase at the front gives the model a
 // direct negative instruction that it can honor on the next pass.
+// For vague reasons (short or matching known non-actionable patterns),
+// fall back to the original prompt — a re-roll on a new seed is more
+// honest than injecting noise into the prompt.
 function applyRevisionReasonToPrompt(originalPrompt, reason) {
+  if (isVagueRevisionReason(reason)) return originalPrompt;
   const trimmed = String(reason || '').replace(/\s+/gu, ' ').trim();
-  if (!trimmed) return originalPrompt;
   const normalized = trimmed.replace(/[.!?]$/u, '');
   return `Revision request from the operator. Avoid: ${normalized}. Then regenerate the asset: ${originalPrompt}`;
 }
@@ -175,6 +199,7 @@ export async function runAssetRevisionJob(options) {
         affected_asset_ids: affectedIds,
         reviewer_discord_id: lastDecision.reviewer_discord_id,
         reason: lastDecision.reason,
+        vague_reason_fallback: isVagueRevisionReason(lastDecision.reason),
         decided_at: lastDecision.decided_at,
         completed_at: revisedProduct.updated_at,
       },
