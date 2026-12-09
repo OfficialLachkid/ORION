@@ -15,6 +15,50 @@ function clean(value, maximum = 1024) {
   return text.length <= maximum ? text : `${text.slice(0, maximum - 3)}...`;
 }
 
+// Evidence labels arrive in two shapes depending on where the
+// recommendation came from: the local adapter writes
+// "<view_id> rank <N>: <title>", while the simulation paths write
+// the bare title. Strip the view/rank prefix if present so the pack
+// name reads naturally inside a [title](url) link.
+function extractListingTitle(label) {
+  const text = String(label || '').trim();
+  const match = /^\S+\s+rank\s+\d+:\s*(.+)$/iu.exec(text);
+  return (match ? match[1] : text).replace(/\s+/gu, ' ').trim();
+}
+
+function escapeDiscordLinkText(value) {
+  // Discord markdown links break on unescaped square brackets in the
+  // label — titles like "Pack [v2]" would otherwise split the link.
+  return String(value || '').replace(/([[\]])/gu, '\\$1');
+}
+
+// Render the cited listings as clickable `[Title](URL)` lines for the
+// Discord embed, matching the leadgen/qualification posts. Deduplicates
+// by URL (the same listing can be cited across snapshots under
+// different observation_ids) and caps the list so the field value
+// stays under Discord's 1024-char limit; any trailing listings are
+// summarized with a `+N more` footer line.
+export function renderCitedListings(evidence, { maximum = 6, charLimit = 1000 } = {}) {
+  const seen = new Set();
+  const lines = [];
+  let hidden = 0;
+  for (const item of evidence || []) {
+    const url = String(item?.source || '').trim();
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const title = extractListingTitle(item.label) || url;
+    const candidate = `- [${escapeDiscordLinkText(title)}](${url})`;
+    if (lines.length >= maximum
+      || lines.join('\n').length + candidate.length + 1 > charLimit) {
+      hidden += 1;
+      continue;
+    }
+    lines.push(candidate);
+  }
+  if (hidden > 0) lines.push(`- _+${hidden} more cited listing${hidden === 1 ? '' : 's'}_`);
+  return lines.join('\n');
+}
+
 function customId(action, recommendationId, evidenceHash) {
   return [PREFIX, action, recommendationId, evidenceHash.slice(0, 16)].join('|');
 }
@@ -96,6 +140,10 @@ export function buildResearchEmbed(report, recommendation = null) {
       { name: 'Confidence', value: `**${recommendation.confidence}%**`, inline: true },
       { name: 'Evidence', value: `**${recommendation.evidence_ids.length}** cited observations across **${report.snapshot_count}** snapshots`, inline: true },
       { name: 'Why', value: recommendation.rationale.map((item) => `- ${clean(item, 350)}`).join('\n'), inline: false },
+      ...(() => {
+        const listings = renderCitedListings(recommendation.opportunity?.evidence);
+        return listings ? [{ name: 'Cited listings', value: listings, inline: false }] : [];
+      })(),
       ...(recommendation.simulation ? [{
         name: 'Simulation notice',
         value: 'This candidate tests ORION\'s workflow. Its product choice is **not** presented as a market conclusion.',
