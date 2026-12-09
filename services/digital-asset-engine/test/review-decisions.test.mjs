@@ -670,6 +670,40 @@ test('request changes accepts unselected assets and flags only selected assets',
     ['asset-rail-rifle', 'approve'],
     ['asset-arc-launcher', 'request_changes'],
   ]);
+  // The asset-revision worker is wired behind this nextAction string.
+  // If this ever drifts the bot handler will stop scheduling the worker
+  // and request_changes decisions will dead-end again (as they did
+  // before the revision worker landed).
+  assert.equal(result.nextAction, 'asset_revision');
+  assert.deepEqual(result.row.affected_asset_ids, ['asset-arc-launcher']);
+});
+
+test('request_changes with an empty affected set does not produce an asset_revision hand-off', async () => {
+  // Defensive: the modal validator already blocks empty submissions on
+  // request_changes, but the nextAction logic must not produce a
+  // revision hand-off from a legacy or malformed row either.
+  const archiveRoot = await createArchiveFixture();
+  const request = getDigitalAssetReviewModalRequest(packInteraction(1));
+  const modal = buildDigitalAssetReviewModal(request, assets);
+  const interaction = packInteraction(1, {
+    type: 5,
+    data: {
+      custom_id: modal.custom_id,
+      components: [
+        { type: 18, component: { custom_id: 'affected_assets', values: [] } },
+        { type: 18, component: { custom_id: 'reason', value: 'Nothing specific; just redo.' } },
+      ],
+    },
+  });
+  await assert.rejects(
+    () => recordDigitalAssetReviewDecision({
+      interaction,
+      archiveRoot,
+      config: { guildId: 'guild-1', operatorRoleId: 'operator-role', operatorUserIds: [], env: {} },
+      store: { async insert() {} },
+    }),
+    /at least one asset/iu,
+  );
 });
 
 test('rejects package decisions from users outside the operator allowlist', async () => {

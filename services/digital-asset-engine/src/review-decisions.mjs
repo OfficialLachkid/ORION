@@ -491,13 +491,24 @@ export async function recordDigitalAssetReviewDecision(options) {
       ? 'Open Current itch.io Page'
       : 'Open itch.io Draft',
   };
-  const nextAction = row.decision !== 'approve'
-    ? null
-    : context.marketplaceReview.mode === 'local_generation'
+  // Previously only 'approve' decisions produced a nextAction. That left
+  // request_changes decisions dead-ended: the UI went yellow, the decision
+  // got persisted, but no worker ever picked the affected assets up to
+  // regenerate them. The 'asset_revision' hand-off below tells the bot
+  // to schedule the asset-revision worker, which deletes the rejected
+  // files, re-runs generation for just those assets, and repackages the
+  // pack.
+  const nextAction = row.decision === 'approve'
+    ? (context.marketplaceReview.mode === 'local_generation'
       ? 'marketplace_setup'
       : context.marketplaceReview.mode === 'published_update'
         ? 'distribution_review'
-        : null;
+        : null)
+    : (row.decision === 'request_changes'
+      && Array.isArray(row.affected_asset_ids)
+      && row.affected_asset_ids.length > 0)
+      ? 'asset_revision'
+      : null;
   return {
     row,
     productSlug: context.product.slug,
