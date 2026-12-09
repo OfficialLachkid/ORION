@@ -37,11 +37,23 @@ export function validateOpportunity(input, config, options = {}) {
       opportunity.signals.competition === 'saturated' ? 'fail' : 'pass',
       `Competition is ${opportunity.signals.competition}.`,
     ),
-    check(
-      'confidence',
-      opportunity.signals.confidence >= config.validation.minimum_confidence ? 'pass' : 'fail',
-      `Confidence ${opportunity.signals.confidence}; minimum ${config.validation.minimum_confidence}.`,
-    ),
+    // Research-sourced opportunities already passed a human gate — the
+    // operator clicked Approve on the Discord review card after seeing
+    // the exact evidence. Research adapter also caps confidence at 60
+    // on purpose (one source, two snapshots), so the engine's 70-floor
+    // would otherwise reject every research recommendation structurally.
+    // Every other check still applies to research opportunities.
+    opportunity.origin === 'research'
+      ? check(
+        'confidence',
+        'pass',
+        `Confidence ${opportunity.signals.confidence}; floor skipped because origin is research (operator approval replaces the auto-gate).`,
+      )
+      : check(
+        'confidence',
+        opportunity.signals.confidence >= config.validation.minimum_confidence ? 'pass' : 'fail',
+        `Confidence ${opportunity.signals.confidence}; minimum ${config.validation.minimum_confidence}.`,
+      ),
     check(
       'generation_scope',
       opportunity.generation.assets.length <= config.validation.maximum_assets_per_product

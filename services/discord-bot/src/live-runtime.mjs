@@ -521,7 +521,12 @@ export function resolveResearchGenerationArchiveRoot(config) {
   const explicit = String(config?.env?.DIGITAL_ASSET_RESEARCH_ARCHIVE_ROOT || '').trim();
   if (explicit) return resolve(explicit);
   const products = String(config?.env?.DIGITAL_ASSET_ARCHIVE_ROOT || '').trim();
-  return products ? resolve(products, '..', 'research') : '';
+  // The research pipeline itself writes to <products>/research (see
+  // scripts/lib/night-shift/digital-asset-research.mjs); the earlier
+  // resolve(products, '..', 'research') pattern pointed at a sibling
+  // of the products root and silently created orphan handoff and job
+  // files there, where neither the pipeline nor any UI would look.
+  return products ? resolve(products, 'research') : '';
 }
 
 function truncateMessage(content) {

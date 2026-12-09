@@ -44,10 +44,19 @@ export const AssetRequestSchema = z.object({
   alpha_tolerance: z.number().int().min(0).max(441).default(48),
 });
 
+// Identifies where an opportunity came from so downstream gates can
+// apply source-appropriate rules. 'research' means it was posted to
+// Discord as an operator-review card and only queued for generation
+// after a human clicked Approve — the confidence floor doesn't need to
+// re-litigate that. 'simulation' marks workflow-test fixtures. Absent
+// means an unlabeled / legacy path and the default gates all apply.
+export const OpportunityOriginSchema = z.enum(['research', 'simulation']);
+
 export const ProductOpportunitySchema = z.object({
   schema_version: z.literal('1.0'),
   opportunity_id: z.string().min(1),
   status: z.literal('validated'),
+  origin: OpportunityOriginSchema.optional(),
   title: z.string().min(1),
   category: z.string().min(1),
   product_type: z.string().min(1),

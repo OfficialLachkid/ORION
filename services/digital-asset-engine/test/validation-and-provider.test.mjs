@@ -33,6 +33,36 @@ test('final opportunity validation rejects stale and high-risk work', async () =
   assert.deepEqual(result.failures.sort(), ['freshness', 'ip_risk']);
 });
 
+test('research-origin opportunity bypasses the minimum_confidence floor but still fails other checks', async () => {
+  // The research adapter produces opportunities with confidence 20-60
+  // on purpose (one source, two snapshots) and the operator's Discord
+  // Approve click is the real gate. The engine's confidence floor must
+  // skip for origin: research or every research-approved rec would be
+  // structurally rejected at planning; every other gate (freshness,
+  // IP risk, demand) stays active.
+  const { opportunity, config } = await fixtures();
+  const research = { ...opportunity, origin: 'research', signals: { ...opportunity.signals, confidence: 40 } };
+  const pass = validateOpportunity(research, config, { now: '2026-10-12T12:00:00.000Z' });
+  assert.equal(pass.generation_eligible, true);
+  assert.equal(pass.checks.find((check) => check.name === 'confidence').status, 'pass');
+  assert.match(pass.checks.find((check) => check.name === 'confidence').detail, /operator approval/u);
+
+  // Still fails on unrelated gates.
+  const stillFails = validateOpportunity(
+    { ...research, risk: { ...research.risk, ip_risk: 'high' } },
+    config,
+    { now: '2026-10-12T12:00:00.000Z' },
+  );
+  assert.equal(stillFails.generation_eligible, false);
+  assert.ok(stillFails.failures.includes('ip_risk'));
+
+  // Opportunities without origin still get the floor enforced.
+  const unlabeled = { ...opportunity, signals: { ...opportunity.signals, confidence: 40 } };
+  const unlabeledResult = validateOpportunity(unlabeled, config, { now: '2026-10-12T12:00:00.000Z' });
+  assert.equal(unlabeledResult.generation_eligible, false);
+  assert.ok(unlabeledResult.failures.includes('confidence'));
+});
+
 test('an opportunity may pin a reproducible generation seed', async () => {
   const { opportunity, config } = await fixtures();
   const validation = validateOpportunity({

@@ -245,7 +245,12 @@ function archiveRoot(config) {
   if (explicit) return resolve(explicit);
   const products = String(config.env.DIGITAL_ASSET_ARCHIVE_ROOT || '').trim();
   if (!products) throw new Error('DIGITAL_ASSET_RESEARCH_ARCHIVE_ROOT or DIGITAL_ASSET_ARCHIVE_ROOT is required.');
-  return resolve(products, '..', 'research');
+  // Research pipeline writes to <products>/research (see
+  // scripts/lib/night-shift/digital-asset-research.mjs). The earlier
+  // resolve(products, '..', 'research') pointed at a sibling root and
+  // silently created orphan approved/ and generation-jobs/ folders
+  // there — found neither by the pipeline nor any UI.
+  return resolve(products, 'research');
 }
 
 export async function recordResearchReviewDecision(options) {

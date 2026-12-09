@@ -461,12 +461,17 @@ test('distribution preparation worker is detached from the Discord interaction l
   assert.deepEqual(calls[1], { unref: true });
 });
 
-test('research generation recovery resolves its archive beside the product archive', () => {
+test('research generation recovery resolves its archive inside the product archive', () => {
+  // Research writes to <products>/research (see
+  // scripts/lib/night-shift/digital-asset-research.mjs). The bot's
+  // fallback used to resolve('..', 'research') and silently landed
+  // handoffs in a sibling root nothing else looked at; align it with
+  // where the pipeline actually writes.
   assert.equal(
     resolveResearchGenerationArchiveRoot({
       env: { DIGITAL_ASSET_ARCHIVE_ROOT: '/Volumes/T7/O.R.I.O.N. Digital Assets' },
     }),
-    resolve('/Volumes/T7/O.R.I.O.N. Digital Assets', '..', 'research'),
+    resolve('/Volumes/T7/O.R.I.O.N. Digital Assets', 'research'),
   );
   assert.equal(
     resolveResearchGenerationArchiveRoot({
