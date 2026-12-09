@@ -35,8 +35,16 @@ export function getReconnectPlan({ closeCode, shuttingDown, sessionState, sequen
     return { shouldReconnect: false, shouldResume: false };
   }
 
+  // Close codes 1000 (normal) and 1001 (going away) can be sent by
+  // Discord's gateway for session expiry or routine server rotation.
+  // Prior logic treated them as "we must have shut down ourselves"
+  // and stopped reconnecting — but intentional shutdowns already set
+  // shuttingDown above. Treat 1000/1001 as reconnectable; because
+  // the session may be invalidated, force a fresh identify (do not
+  // resume) so the bot comes back online cleanly and starts receiving
+  // interactions again.
   if (closeCode === 1000 || closeCode === 1001) {
-    return { shouldReconnect: false, shouldResume: false };
+    return { shouldReconnect: true, shouldResume: false };
   }
 
   return {

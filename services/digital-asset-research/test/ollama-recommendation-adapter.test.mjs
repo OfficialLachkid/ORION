@@ -205,6 +205,19 @@ test('rejects citations that do not support the proposed product concept', async
   }), /two cited listing titles must support/iu);
 });
 
+test('stamps origin: research on the opportunity so the engine skips its confidence floor', async () => {
+  // Research-side recommendations must carry origin: research through
+  // to the engine. Without it, planDigitalAssetProduct rejects every
+  // approval at the 70-floor (adapter hard-caps confidence at 60).
+  const result = await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({ message: { content: JSON.stringify(recommendation()) } }), { status: 200 }),
+  });
+  assert.equal(result.opportunity.origin, 'research');
+});
+
 test('seeds the cluster concept into the system prompt when provided', async () => {
   // The analyzer picks a cluster around a specific word (e.g.
   // "character") and threads it through as evidenceCluster. The prompt

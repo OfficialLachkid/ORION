@@ -176,6 +176,13 @@ function extractJson(value) {
 function validateRecommendation(content, options) {
   const parsed = extractJson(content);
   if (parsed?.action === 'new_product') parsed.existing_product_slug = null;
+  // Stamp origin: research on the opportunity so the engine's
+  // validator skips the minimum_confidence floor downstream. The
+  // operator's Discord Approve click is the real gate for this path,
+  // and the research adapter deliberately caps confidence at 60.
+  if (parsed?.opportunity && typeof parsed.opportunity === 'object') {
+    parsed.opportunity.origin = 'research';
+  }
   const suppliedById = new Map(options.report.evidence.map((item) => [item.observation_id, item]));
   if (Array.isArray(parsed?.evidence_ids) && parsed?.opportunity) {
     const citedRows = parsed.evidence_ids.map((id) => suppliedById.get(id));
