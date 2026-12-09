@@ -762,6 +762,79 @@ test('campaign store uses bounded projections and recognizes Supabase HTTP 402',
   assert.doesNotMatch(requests[0].url, /select=\*/u);
 });
 
+test('campaign store supports opaque backend secret keys without treating them as JWTs', async () => {
+  let headers;
+  const store = ClippingCampaignStore.fromEnv({
+    SUPABASE_URL: 'https://example.supabase.co',
+    SUPABASE_SECRET_KEY: 'sb_secret_example',
+    SUPABASE_SERVICE_ROLE_KEY: 'legacy-should-not-win',
+  }, {
+    fetchImpl: async (_url, options) => {
+      headers = options.headers;
+      return { status: 200, ok: true, json: async () => [] };
+    },
+  });
+  await store.listShortlistCandidates({ searchProfileKey: 'gaming-gta-vi-pilot' });
+  assert.equal(headers.apikey, 'sb_secret_example');
+  assert.equal('Authorization' in headers, false);
+});
+
+test('campaign revision upsert does not downgrade an existing accepted revision', async () => {
+  const requests = [];
+  const existing = {
+    id: 'campaign-id',
+    revision_hash: createCampaignRevisionHash(campaign()),
+    status: 'accepted',
+  };
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'legacy-jwt-key',
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return {
+        status: 200,
+        ok: true,
+        json: async () => options.method === 'POST' ? [] : [existing],
+      };
+    },
+  });
+  const result = await store.upsertCampaignRevision(campaign());
+  assert.equal(result.status, 'accepted');
+  assert.match(requests[0].options.headers.Prefer, /ignore-duplicates/u);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].url, /revision_hash=eq\./u);
+});
+
+test('campaign decision store rejects an older campaign revision before inserting a decision', async () => {
+  const original = {
+    id: 'campaign-old',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'gta-pilot',
+    revision_hash: 'a'.repeat(64),
+  };
+  const newer = { ...original, id: 'campaign-new', revision_hash: 'b'.repeat(64) };
+  let requestCount = 0;
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async () => {
+      requestCount += 1;
+      return {
+        status: 200,
+        ok: true,
+        json: async () => requestCount === 1 ? [original] : [newer],
+      };
+    },
+  });
+  await assert.rejects(() => store.recordDecision({
+    campaignId: original.id,
+    revisionHash: original.revision_hash,
+    decision: 'accepted',
+    operatorId: 'operator-id',
+  }), /newer revision exists/u);
+  assert.equal(requestCount, 2);
+});
+
 test('normalization retains explicit evidence instead of inferring rights', () => {
   const normalized = normalizeCampaignImport(campaign());
   assert.equal(normalized.source.permission.status, 'confirmed');

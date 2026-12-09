@@ -1,5 +1,6 @@
 import { createCampaignRevisionHash, normalizeCampaignImport } from './campaign-contract.mjs';
 import { createJobIdempotencyKey, createJobInputRevision } from './job-lifecycle.mjs';
+import { createSupabaseApiHeaders } from '../../lib/supabase-api-headers.mjs';
 
 const CAMPAIGN_PROJECTION = [
   'id',
@@ -30,7 +31,22 @@ const JOB_PROJECTION = [
   'attempt_count',
   'max_attempts',
   'next_retry_at',
+  'discord_channel_id',
+  'discord_message_id',
   'created_at',
+].join(',');
+
+const DECISION_PROJECTION = [
+  'id',
+  'campaign_id',
+  'revision_hash',
+  'decision',
+  'operator_id',
+  'discord_channel_id',
+  'discord_message_id',
+  'discord_interaction_id',
+  'reason',
+  'decided_at',
 ].join(',');
 
 const CLAIMED_JOB_PROJECTION = [
@@ -69,6 +85,7 @@ function compactTermsSummary(campaign) {
       captured_at: campaign.evidence.captured_at,
       urls: campaign.evidence.urls,
       manifest_sha256: campaign.evidence.manifest_sha256,
+      missing_fields: campaign.evidence.missing_fields,
     },
   };
 }
@@ -84,14 +101,14 @@ export class ClippingCampaignStore {
     this.serviceRoleKey = String(serviceRoleKey || '');
     this.fetchImpl = fetchImpl;
     if (!this.supabaseUrl || !this.serviceRoleKey) {
-      throw new Error('Supabase URL and service-role key are required for ClippingCampaignStore.');
+      throw new Error('Supabase URL and backend secret key are required for ClippingCampaignStore.');
     }
   }
 
   static fromEnv(env = process.env, options = {}) {
     return new ClippingCampaignStore({
       supabaseUrl: env.SUPABASE_URL,
-      serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
+      serviceRoleKey: env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY,
       ...options,
     });
   }
@@ -99,12 +116,10 @@ export class ClippingCampaignStore {
   async request(path, { method = 'GET', body, prefer = '', expect = 'json' } = {}) {
     const response = await this.fetchImpl(`${this.supabaseUrl}${path}`, {
       method,
-      headers: {
-        apikey: this.serviceRoleKey,
-        Authorization: `Bearer ${this.serviceRoleKey}`,
+      headers: createSupabaseApiHeaders(this.serviceRoleKey, {
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         ...(prefer ? { Prefer: prefer } : {}),
-      },
+      }),
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (response.status === 402) throw new SupabaseQuotaError();
@@ -123,7 +138,7 @@ export class ClippingCampaignStore {
       `/rest/v1/clipping_campaigns?on_conflict=marketplace_key,external_campaign_id,revision_hash&select=${CAMPAIGN_PROJECTION}`,
       {
         method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=representation',
+        prefer: 'resolution=ignore-duplicates,return=representation',
         body: [{
           marketplace_key: campaign.marketplace_key,
           external_campaign_id: campaign.external_campaign_id,
@@ -139,7 +154,11 @@ export class ClippingCampaignStore {
         }],
       },
     );
-    return rows?.[0] || null;
+    return rows?.[0] || this.getCampaignRevisionByIdentity({
+      marketplaceKey: campaign.marketplace_key,
+      externalCampaignId: campaign.external_campaign_id,
+      revisionHash,
+    });
   }
 
   async listShortlistCandidates({ searchProfileKey, statuses = ['imported', 'qualified'], limit = 25 }) {
@@ -153,6 +172,52 @@ export class ClippingCampaignStore {
       `limit=${boundedLimit}`,
     ].join('&');
     return this.request(`/rest/v1/clipping_campaigns?${query}`);
+  }
+
+  async getCampaignRevision({ campaignId, revisionHash }) {
+    const query = [
+      `select=${CAMPAIGN_PROJECTION}`,
+      `id=eq.${encodeURIComponent(campaignId)}`,
+      `revision_hash=eq.${encodeURIComponent(revisionHash)}`,
+      'limit=1',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/clipping_campaigns?${query}`);
+    return rows?.[0] || null;
+  }
+
+  async getCampaignRevisionByIdentity({ marketplaceKey, externalCampaignId, revisionHash }) {
+    const query = [
+      `select=${CAMPAIGN_PROJECTION}`,
+      `marketplace_key=eq.${encodeURIComponent(marketplaceKey)}`,
+      `external_campaign_id=eq.${encodeURIComponent(externalCampaignId)}`,
+      `revision_hash=eq.${encodeURIComponent(revisionHash)}`,
+      'limit=1',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/clipping_campaigns?${query}`);
+    return rows?.[0] || null;
+  }
+
+  async getLatestCampaignRevision({ marketplaceKey, externalCampaignId }) {
+    const query = [
+      `select=${CAMPAIGN_PROJECTION}`,
+      `marketplace_key=eq.${encodeURIComponent(marketplaceKey)}`,
+      `external_campaign_id=eq.${encodeURIComponent(externalCampaignId)}`,
+      'order=source_updated_at.desc.nullslast,created_at.desc',
+      'limit=1',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/clipping_campaigns?${query}`);
+    return rows?.[0] || null;
+  }
+
+  async getJobByIdempotencyKey(idempotencyKey) {
+    const query = [
+      `select=${JOB_PROJECTION}`,
+      'namespace=eq.clipping',
+      `idempotency_key=eq.${encodeURIComponent(idempotencyKey)}`,
+      'limit=1',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/orion_jobs?${query}`);
+    return rows?.[0] || null;
   }
 
   async enqueueQualification({ campaignId, revisionHash, priority = 0 }) {
@@ -180,7 +245,7 @@ export class ClippingCampaignStore {
         }],
       },
     );
-    return rows?.[0] || null;
+    return rows?.[0] || this.getJobByIdempotencyKey(idempotencyKey);
   }
 
   async enqueueInspectionJoin({
@@ -259,6 +324,81 @@ export class ClippingCampaignStore {
     });
   }
 
+  async heartbeatClaimedJob({ jobId, claimToken, leaseSeconds = 900 }) {
+    return this.request('/rest/v1/rpc/heartbeat_orion_job', {
+      method: 'POST',
+      body: {
+        p_job_id: jobId,
+        p_claim_token: claimToken,
+        p_lease_seconds: leaseSeconds,
+      },
+    });
+  }
+
+  async markClaimedJobAwaitingReview({
+    jobId,
+    claimToken,
+    outputRef = {},
+    receipt = {},
+    discordChannelId,
+    discordMessageId,
+  }) {
+    const filters = [
+      `id=eq.${encodeURIComponent(jobId)}`,
+      `claim_token=eq.${encodeURIComponent(claimToken)}`,
+      'status=eq.running',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/orion_jobs?${filters}&select=${JOB_PROJECTION}`, {
+      method: 'PATCH',
+      prefer: 'return=representation',
+      body: {
+        status: 'awaiting_review',
+        output_ref: outputRef,
+        receipt,
+        discord_channel_id: discordChannelId,
+        discord_message_id: discordMessageId,
+        worker_id: null,
+        claim_token: null,
+        claimed_at: null,
+        heartbeat_at: null,
+        lease_expires_at: null,
+        next_retry_at: null,
+        last_error: '',
+      },
+    });
+    if (!Array.isArray(rows) || rows.length !== 1) {
+      throw new Error('Claimed qualification job could not enter awaiting_review.');
+    }
+    return rows[0];
+  }
+
+  async deferClaimedJob({ jobId, claimToken, nextRetryAt, receipt = {}, error }) {
+    const filters = [
+      `id=eq.${encodeURIComponent(jobId)}`,
+      `claim_token=eq.${encodeURIComponent(claimToken)}`,
+      'status=eq.running',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/orion_jobs?${filters}&select=${JOB_PROJECTION}`, {
+      method: 'PATCH',
+      prefer: 'return=representation',
+      body: {
+        status: 'waiting_for_resources',
+        next_retry_at: nextRetryAt,
+        worker_id: null,
+        claim_token: null,
+        claimed_at: null,
+        heartbeat_at: null,
+        lease_expires_at: null,
+        receipt,
+        last_error: String(error || 'Job deferred for a compatible clipping worker.').slice(0, 1200),
+      },
+    });
+    if (!Array.isArray(rows) || rows.length !== 1) {
+      throw new Error('Claimed clipping job could not be deferred safely.');
+    }
+    return rows[0];
+  }
+
   async markClaimedJobForReview({ jobId, claimToken, receipt = {}, error }) {
     const filters = [
       `id=eq.${encodeURIComponent(jobId)}`,
@@ -296,8 +436,18 @@ export class ClippingCampaignStore {
     discordInteractionId,
     reason = '',
   }) {
+    const campaign = await this.getCampaignRevision({ campaignId, revisionHash });
+    if (!campaign) throw new Error('Clipping campaign revision no longer exists.');
+    const latest = await this.getLatestCampaignRevision({
+      marketplaceKey: campaign.marketplace_key,
+      externalCampaignId: campaign.external_campaign_id,
+    });
+    if (!latest || latest.id !== campaignId || latest.revision_hash !== revisionHash) {
+      throw new Error('Clipping campaign approval is stale because a newer revision exists.');
+    }
+
     const rows = await this.request(
-      '/rest/v1/clipping_campaign_decisions?on_conflict=campaign_id,revision_hash&select=id,campaign_id,revision_hash,decision,operator_id,decided_at',
+      `/rest/v1/clipping_campaign_decisions?on_conflict=campaign_id,revision_hash&select=${DECISION_PROJECTION}`,
       {
         method: 'POST',
         prefer: 'resolution=ignore-duplicates,return=representation',
@@ -313,8 +463,34 @@ export class ClippingCampaignStore {
         }],
       },
     );
-    return rows?.[0] || null;
+    let recorded = rows?.[0] || null;
+    let duplicate = false;
+    if (!recorded) {
+      const existingRows = await this.request(
+        `/rest/v1/clipping_campaign_decisions?campaign_id=eq.${encodeURIComponent(campaignId)}&revision_hash=eq.${encodeURIComponent(revisionHash)}&select=${DECISION_PROJECTION}&limit=1`,
+      );
+      recorded = existingRows?.[0] || null;
+      duplicate = true;
+    }
+    if (!recorded) throw new Error('Clipping campaign decision was not persisted.');
+    if (recorded.decision !== decision) {
+      throw new Error(`Clipping campaign revision was already ${recorded.decision}.`);
+    }
+
+    const targetStatus = decision === 'accepted' ? 'accepted' : 'rejected';
+    const updated = await this.request(
+      `/rest/v1/clipping_campaigns?id=eq.${encodeURIComponent(campaignId)}&revision_hash=eq.${encodeURIComponent(revisionHash)}&select=id,status`,
+      {
+        method: 'PATCH',
+        prefer: 'return=representation',
+        body: { status: targetStatus },
+      },
+    );
+    if (!Array.isArray(updated) || updated.length !== 1) {
+      throw new Error('Clipping campaign decision persisted but campaign status reconciliation failed.');
+    }
+    return { ...recorded, duplicate, campaign_status: targetStatus };
   }
 }
 
-export { CAMPAIGN_PROJECTION, CLAIMED_JOB_PROJECTION, JOB_PROJECTION };
+export { CAMPAIGN_PROJECTION, CLAIMED_JOB_PROJECTION, DECISION_PROJECTION, JOB_PROJECTION };

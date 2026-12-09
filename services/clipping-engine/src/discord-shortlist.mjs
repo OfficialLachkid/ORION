@@ -63,7 +63,10 @@ export function createCampaignApprovalTask(shortlistItem, options = {}) {
     submitted_by: options.submittedBy || 'clipping-engine',
     clipping_campaign_decision: {
       campaign_id: String(options.campaignId || ''),
+      job_id: String(options.jobId || ''),
       revision_hash: revisionHash,
+      discord_channel_id: String(options.discordChannelId || ''),
+      discord_message_id: '',
       marketplace_key: campaign.marketplace_key,
       external_campaign_id: campaign.external_campaign_id,
       source_url: campaign.source_url,
