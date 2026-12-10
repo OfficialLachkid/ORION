@@ -326,6 +326,7 @@ test('local generation review posts a creative approval gate without an itch.io 
   assert.deepEqual(overviewComponents[0].components.map((component) => component.label), [
     'Approve Pack',
     'Request Changes',
+    'Expand Pack',
     'Reject Pack',
     'Open Manifest',
   ]);
@@ -372,6 +373,7 @@ test('review revision updates the existing pack and asset messages instead of re
           assert.deepEqual(payload.components[0].components.map((component) => component.label), [
             'Approve Pack',
             'Request Changes',
+            'Expand Pack',
             'Reject Pack',
             'Open itch.io Draft',
             'Open Manifest',

@@ -13,7 +13,7 @@ const MESSAGE_COMPONENT = 3;
 const MODAL_SUBMIT = 5;
 const BUTTON_PREFIX = 'dpr';
 const MODAL_PREFIX = 'dprm';
-const ACTION_CODES = Object.freeze({ approve: 'a', request_changes: 'c', reject: 'r' });
+const ACTION_CODES = Object.freeze({ approve: 'a', request_changes: 'c', reject: 'r', expand_pack: 'e' });
 const CODE_ACTIONS = Object.freeze(Object.fromEntries(
   Object.entries(ACTION_CODES).map(([action, code]) => [code, action]),
 ));
@@ -77,6 +77,12 @@ export function buildDigitalAssetPackReviewComponents(context) {
       },
       {
         type: BUTTON,
+        style: BUTTON_SECONDARY,
+        label: 'Expand Pack',
+        custom_id: buildReviewReference(BUTTON_PREFIX, 'expand_pack', context),
+      },
+      {
+        type: BUTTON,
         style: BUTTON_DANGER,
         label: 'Reject Pack',
         custom_id: buildReviewReference(BUTTON_PREFIX, 'reject', context),
@@ -103,7 +109,7 @@ export function parseDigitalAssetReviewCustomId(customId) {
 export function getDigitalAssetReviewModalRequest(interaction) {
   if (interaction?.type !== MESSAGE_COMPONENT) return null;
   const request = parseReviewReference(interaction?.data?.custom_id, BUTTON_PREFIX);
-  return request && ['request_changes', 'reject'].includes(request.decision) ? request : null;
+  return request && ['request_changes', 'reject', 'expand_pack'].includes(request.decision) ? request : null;
 }
 
 function numberedAssetLines(assets) {
@@ -159,14 +165,35 @@ function reasonInput(requestingChanges) {
   };
 }
 
+function assetPlansInput() {
+  return {
+    type: LABEL,
+    label: 'What assets should be added?',
+    description: 'One asset per line, format: Name - Description. Up to 10. Each new asset inherits the pack\'s existing style.',
+    component: {
+      type: TEXT_INPUT,
+      custom_id: 'asset_plans',
+      style: TEXT_INPUT_PARAGRAPH,
+      placeholder: 'War Scythe - Heavy two-handed battle scythe\nReaper\'s Call - Ornate dark scythe with skull motif',
+      min_length: 5,
+      max_length: 2000,
+      required: true,
+    },
+  };
+}
+
 export function buildDigitalAssetReviewModal(request, assets = [], options = {}) {
-  if (!request || !['request_changes', 'reject'].includes(request.decision)) return null;
+  if (!request || !['request_changes', 'reject', 'expand_pack'].includes(request.decision)) return null;
   const requestingChanges = request.decision === 'request_changes';
+  const expanding = request.decision === 'expand_pack';
+  const title = expanding ? 'Expand Asset Pack'
+    : requestingChanges ? 'Request Pack Changes'
+    : 'Reject Asset Pack';
   return {
     custom_id: options.referenceBuilder
       ? options.referenceBuilder(options.modalPrefix || MODAL_PREFIX, request.decision, request)
       : buildReviewReference(options.modalPrefix || MODAL_PREFIX, request.decision, request),
-    title: requestingChanges ? 'Request Pack Changes' : 'Reject Asset Pack',
+    title,
     components: [
       ...(requestingChanges ? [
         {
@@ -175,7 +202,7 @@ export function buildDigitalAssetReviewModal(request, assets = [], options = {})
         },
         assetSelect(assets),
       ] : []),
-      reasonInput(requestingChanges),
+      ...(expanding ? [assetPlansInput()] : [reasonInput(requestingChanges)]),
     ],
   };
 }
@@ -191,6 +218,7 @@ function walkComponents(components, callback) {
 function extractModalValues(components = []) {
   let reason = '';
   let affectedAssetIds = [];
+  let assetPlansInput = '';
   walkComponents(components, (component) => {
     if (component?.custom_id === 'reason') {
       reason = String(component.value || '').replace(/\s+/gu, ' ').trim();
@@ -199,8 +227,11 @@ function extractModalValues(components = []) {
       affectedAssetIds = [...new Set((component.values || [])
         .map((value) => String(value || '').trim()).filter(Boolean))];
     }
+    if (component?.custom_id === 'asset_plans') {
+      assetPlansInput = String(component.value || '').trim();
+    }
   });
-  return { reason, affectedAssetIds };
+  return { reason, affectedAssetIds, assetPlansInput };
 }
 
 export function parseDigitalAssetReviewDecision(interaction) {
@@ -212,8 +243,12 @@ export function parseDigitalAssetReviewDecision(interaction) {
   const modal = interaction?.type === MODAL_SUBMIT
     ? parseReviewReference(interaction?.data?.custom_id, MODAL_PREFIX)
     : null;
-  if (!modal || !['request_changes', 'reject'].includes(modal.decision)) return null;
-  const { reason, affectedAssetIds } = extractModalValues(interaction?.data?.components);
+  if (!modal || !['request_changes', 'reject', 'expand_pack'].includes(modal.decision)) return null;
+  const { reason, affectedAssetIds, assetPlansInput } = extractModalValues(interaction?.data?.components);
+  if (modal.decision === 'expand_pack') {
+    if (!assetPlansInput) throw new Error('At least one asset plan line is required to expand the pack.');
+    return { ...modal, reason: '', affectedAssetIds: [], assetPlansInput };
+  }
   if (!reason) throw new Error('A reason is required for this package decision.');
   if (modal.decision === 'request_changes' && affectedAssetIds.length === 0) {
     throw new Error('Select at least one asset that needs changes.');

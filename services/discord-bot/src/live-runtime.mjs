@@ -416,6 +416,31 @@ export function scheduleAssetRevisionWorker({ outputRoot, slug }, options = {}) 
   }
 }
 
+export function schedulePackExpansionWorker({ outputRoot, slug }, options = {}) {
+  if (!outputRoot || !slug) return false;
+  try {
+    const spawnImpl = options.spawnImpl || spawn;
+    const child = spawnImpl(
+      process.execPath,
+      [
+        `${projectRoot}/services/digital-asset-engine/pack-expansion-worker.mjs`,
+        '--output-root', outputRoot,
+        '--slug', slug,
+      ],
+      {
+        cwd: projectRoot,
+        detached: true,
+        stdio: 'ignore',
+      },
+    );
+    child.unref();
+    return true;
+  } catch (error) {
+    process.stderr.write(`Could not start pack expansion worker: ${error.message}\n`);
+    return false;
+  }
+}
+
 export function scheduleManualImageGenerationWorker(archiveRoot, options = {}) {
   if (!archiveRoot) return false;
   try {
@@ -1907,6 +1932,8 @@ export async function runLiveDiscordBot(config) {
                   ? `Package revision ${decision.row.review_revision} approved. The separate publication gate is being prepared; the current public release is unchanged.`
                 : decision.nextAction === 'asset_revision'
                   ? `Revision requested for ${decision.row.affected_asset_ids.length} asset(s). The rejected files are being deleted and regenerated; you'll see the refreshed previews back in this thread with new review buttons.`
+                : decision.nextAction === 'pack_expansion'
+                  ? `Pack expansion queued. The new asset specs are being generated and the pack will be re-posted here for a fresh review once the cover and previews rebuild.`
                 : `Recorded ${decision.row.decision.toUpperCase()} for package revision ${decision.row.review_revision}.`,
             });
             if (error) return;
@@ -1975,6 +2002,17 @@ export async function runLiveDiscordBot(config) {
                 // bumps review_revision, clears last_decision, and
                 // re-posts the asset messages with fresh review buttons.
                 scheduleAssetRevisionWorker({
+                  outputRoot: config.env.DIGITAL_ASSET_ARCHIVE_ROOT,
+                  slug: recorded.productSlug,
+                });
+              } else if (recorded.nextAction === 'pack_expansion') {
+                // Operator submitted expand_pack with new asset plans.
+                // The worker appends them to the originating opportunity,
+                // regenerates only the new assets (existing ones are
+                // reused via loadReusableAsset), repackages the pack,
+                // bumps review_revision, and re-posts the overview with
+                // fresh review buttons.
+                schedulePackExpansionWorker({
                   outputRoot: config.env.DIGITAL_ASSET_ARCHIVE_ROOT,
                   slug: recorded.productSlug,
                 });

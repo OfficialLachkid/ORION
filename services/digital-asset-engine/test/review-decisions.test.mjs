@@ -161,16 +161,17 @@ async function createArchiveFixture(options = {}) {
   return archiveRoot;
 }
 
-test('package review exposes one approval gate plus draft and manifest links', () => {
+test('package review exposes one approval gate plus Expand Pack, draft, and manifest links', () => {
   const rows = buildDigitalAssetPackReviewComponents(context);
   assert.deepEqual(rows[0].components.map((component) => component.label), [
     'Approve Pack',
     'Request Changes',
+    'Expand Pack',
     'Reject Pack',
     'Open itch.io Draft',
     'Open Manifest',
   ]);
-  assert.ok(rows[0].components.slice(0, 3).every((button) => button.custom_id.length <= 100));
+  assert.ok(rows[0].components.slice(0, 4).every((button) => button.custom_id.length <= 100));
 });
 
 test('request changes uses a selectable numbered asset list and shared feedback', () => {
