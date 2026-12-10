@@ -253,20 +253,33 @@ async (page) => {
   for (let index = 0; index < count; index += 1) {
     if (await more.nth(index).isVisible().catch(() => false)) await more.nth(index).click().catch(() => {});
   }
-  const fill = async (name, value) => {
-    const field = page.getByRole('textbox', { name, exact: true }).first();
-    if (!(await field.count().catch(() => 0))) return false;
-    await field.fill(value);
-    await field.press('Tab').catch(() => {});
-    return true;
+  // Fill by input name attribute so hidden fields (behind collapsed "More
+  // options..." sub-sections, or whose accordion state got toggled by a
+  // prior image upload) still get the approved value. itch's theme editor
+  // reacts to input/change events regardless of visibility.
+  const fill = async (fieldName, value) => {
+    return page.evaluate(({ fieldName: fName, fieldValue }) => {
+      const field = document.querySelector('input[name="' + fName + '"]');
+      if (!field) return false;
+      field.focus();
+      field.value = fieldValue;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+      field.blur();
+      return field.value === fieldValue;
+    }, { fieldName, fieldValue: value }).catch(() => false);
   };
   const colors = input.design.colors;
   const colorChecks = [];
-  for (const [name, value] of [
-    ['BG', colors.background], ['BG 2', colors.panel], ['Text', colors.text],
-    ['Link', colors.link], ['Headers', colors.header], ['Buttons', colors.button],
+  for (const [fieldName, value] of [
+    ['layout[bg_color]', colors.background],
+    ['layout[bg2_color]', colors.panel],
+    ['layout[text_color]', colors.text],
+    ['layout[link_color]', colors.link],
+    ['layout[header_text_color]', colors.header],
+    ['layout[button_color]', colors.button],
   ]) {
-    colorChecks.push(await fill(name, value));
+    colorChecks.push(await fill(fieldName, value));
   }
   const selects = {
     body: page.locator('select[name="layout[font_family]"]').first(),
