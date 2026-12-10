@@ -5,8 +5,10 @@ import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { CanonicalProductStore } from './canonical-store.mjs';
 import {
+  buildItchLoginRequiredMessage,
   defaultCliRunner,
   expandHomeDirectory,
+  isLoginRequiredBrowserResult,
   parseCliJson,
   renderItchDescriptionHtml,
 } from './itch-draft-stager.mjs';
@@ -114,6 +116,9 @@ export async function updatePublishedItchDescription(options) {
     });
     const details = parseCliJson(result.stdout) || {};
     if (!result.ok || details.status !== 'verified') {
+      if (isLoginRequiredBrowserResult(details)) {
+        throw new Error(buildItchLoginRequiredMessage({ profileDir: profile, sessionName }));
+      }
       throw new Error(`Published itch.io description was not verified: ${JSON.stringify(details).slice(0, 800) || result.stderr}`);
     }
     const receipt = {

@@ -5,6 +5,7 @@ import os from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { CanonicalProductStore } from './canonical-store.mjs';
 import { resolveDistributionMarketplaceState } from './distribution-review.mjs';
+import { buildItchLoginRequiredMessage, isLoginRequiredBrowserResult } from './itch-draft-stager.mjs';
 import { resolvePackagedRelease } from './packaged-release.mjs';
 
 function parseCliJson(value) {
@@ -158,6 +159,9 @@ export async function inspectItchSellerReadiness(options) {
     const details = parseCliJson(checked.stdout) || {};
     if (details.isError) throw new Error(`itch.io seller readiness failed: ${details.error}`);
     if (!['ready', 'blocked'].includes(details.status)) {
+      if (isLoginRequiredBrowserResult(details)) {
+        throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+      }
       throw new Error(`itch.io seller readiness returned ${details.status || 'an empty result'}.`);
     }
     const state = {

@@ -344,6 +344,25 @@ test('theme editor preparation restores a desktop viewport before checking respo
   assert.match(code, /dispatchEvent\(new Event\('change', \{ bubbles: true \}\)\)/u);
 });
 
+test('theme color fills target input names directly so hidden Headers/Buttons controls still get applied', () => {
+  // The "Headers" and "Buttons" color fields live inside collapsed "More
+  // options..." sub-sections. Image uploads can toggle those sections back
+  // to collapsed, which previously left controls_missing=['Headers','Buttons']
+  // because getByRole('textbox') rejects invisible elements. Filling by
+  // input name via JS evaluate works whether the field is visible or not.
+  const code = buildThemePrepareCode({ design, url: 'https://creator.itch.io/example' });
+  assert.match(code, /layout\[bg_color\]/u);
+  assert.match(code, /layout\[bg2_color\]/u);
+  assert.match(code, /layout\[text_color\]/u);
+  assert.match(code, /layout\[link_color\]/u);
+  assert.match(code, /layout\[header_text_color\]/u);
+  assert.match(code, /layout\[button_color\]/u);
+  // The new path uses page.evaluate on the name selector, not the role-based
+  // visible-textbox lookup that failed on hidden fields.
+  assert.doesNotMatch(code, /getByRole\('textbox', \{ name/u);
+  assert.match(code, /document\.querySelector\('input\[name="' \+ fName/u);
+});
+
 test('theme editor restoration preserves pending image uploads by avoiding navigation', () => {
   const code = buildThemePrepareCode({
     design,

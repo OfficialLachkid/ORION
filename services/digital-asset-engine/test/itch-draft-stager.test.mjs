@@ -6,9 +6,14 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import {
   buildDraftEligibilityRunCode,
+  buildItchBrowserLockMessage,
   buildItchDraftRunCode,
+  buildItchLoginRequiredMessage,
   buildItchProjectDiscoveryRunCode,
   buildVerifyRunCode,
+  isItchBrowserLockError,
+  isLoginRequiredBrowserResult,
+  openItchBrowserWithLockRecovery,
   renderItchDescriptionHtml,
   renderItchDescriptionText,
   stageItchDraft,
@@ -24,6 +29,8 @@ function browserStatus(code) {
     ? 'discovery'
     : code.includes("status: 'ready'")
     ? 'ready'
+    : code.includes("status: 'checked'")
+      ? 'post_create_cover_check'
     : code.includes("published ? 'already_public'")
       ? 'draft'
     : code.includes('Object.values(checks)')
@@ -116,6 +123,68 @@ async function addReleaseCandidate(fixture) {
   ]);
   return { candidateRoot, manifest, listing };
 }
+
+test('login_required browser result is recognised by the helper', () => {
+  // The automation profile lives in its own Chrome directory; a login status
+  // from any browser-code step means the operator signed in somewhere else.
+  assert.equal(isLoginRequiredBrowserResult({ status: 'login_required' }), true);
+  assert.equal(isLoginRequiredBrowserResult({ status: 'existing_project' }), false);
+  assert.equal(isLoginRequiredBrowserResult(null), false);
+});
+
+test('login-required message names the automation profile and the exact command to log into it', () => {
+  // Users assume logging into itch.io on their regular browser is enough.
+  // The message must explain that it is NOT, and give them a one-line fix.
+  const message = buildItchLoginRequiredMessage({
+    profileDir: '/Users/dev/.orion/playwright-profile-itch',
+    sessionName: 'orion-itch-neon-plasma-armory',
+  });
+  assert.match(message, /separate Chrome profile/u);
+  assert.match(message, /playwright-cli -s orion-itch-neon-plasma-armory open/u);
+  assert.match(message, /--profile \/Users\/dev\/\.orion\/playwright-profile-itch/u);
+  assert.match(message, /--headed/u);
+  assert.match(message, /ITCH_PLAYWRIGHT_PROFILE/u);
+});
+
+test('login-required thrown by project discovery surfaces the actionable message, not the raw JSON', async () => {
+  // Before this fix, a login_required result dumped the raw status JSON
+  // into Discord and the operator had no steps to follow.
+  const fixture = await createFixture();
+  const cliRunner = (_executable, args) => {
+    const isBrowserCode = args.includes('run-code');
+    if (!isBrowserCode) return { ok: true, stdout: '', stderr: '' };
+    const code = suppliedBrowserCode(args);
+    const status = browserStatus(code);
+    if (status === 'discovery') {
+      return {
+        ok: true,
+        stdout: JSON.stringify({ result: JSON.stringify({
+          status: 'login_required',
+          url: 'https://itch.io/login?return_to=https%3A%2F%2Fitch.io%2Fdashboard',
+        }) }),
+        stderr: '',
+      };
+    }
+    return {
+      ok: true,
+      stdout: JSON.stringify({ result: JSON.stringify({ status, url: 'https://itch.io/game/edit/12345' }) }),
+      stderr: '',
+    };
+  };
+  await assert.rejects(stageItchDraft({
+    outputRoot: fixture.outputRoot,
+    slug: fixture.product.slug,
+    store: fixture.store,
+    profileDir: fixture.outputRoot,
+    sessionName: 'orion-itch-stage-test',
+    cliRunner,
+  }), (error) => {
+    assert.match(error.message, /not signed in inside the automation browser/u);
+    assert.match(error.message, /playwright-cli -s orion-itch-stage-test open/u);
+    assert.doesNotMatch(error.message, /project discovery failed/u);
+    return true;
+  });
+});
 
 test('Playwright draft preparation includes listing fields and exact price controls', () => {
   const code = buildItchDraftRunCode({
@@ -336,6 +405,8 @@ test('creates a missing itch.io project before Butler upload and verifies the dr
         : { status: 'existing_project', publicUrl, editUrl }
       : status === 'media_ready'
         ? { status, coverId: 'cover-1', screenshotCount: 2, url: 'https://itch.io/game/new' }
+        : status === 'post_create_cover_check'
+          ? { status: 'checked', coverId: 'cover-1', url: editUrl }
         : status === 'submitted'
           ? { status, publicUrl: `${publicUrl}?secret=review`, editUrl: '', url: 'https://itch.io/game/new' }
           : { status, url: status === 'verified' ? editUrl : 'https://itch.io/game/new' };
@@ -360,6 +431,134 @@ test('creates a missing itch.io project before Butler upload and verifies the dr
   const butlerIndex = calls.findIndex((call) => call.args[0] === 'push');
   assert.ok(discoveryIndex >= 0);
   assert.ok(butlerIndex > discoveryIndex);
+});
+
+test('browser-lock recovery: detect error text, run close, and retry open once', () => {
+  // A stale Playwright daemon (left over after a manual debug session or a
+  // previous crashed worker) holds the profile user-data-dir lock and blocks
+  // the next open with "Browser is already in use for ...".
+  assert.equal(isItchBrowserLockError('Error: Browser is already in use for /tmp/profile'), true);
+  assert.equal(isItchBrowserLockError('Error: login_required'), false);
+
+  const calls = [];
+  const cliRunner = (_executable, args) => {
+    calls.push(args);
+    if (args.includes('close')) return { ok: true, stdout: '{"status":"closed"}', stderr: '' };
+    // First open attempt: locked. Second attempt (after close): succeeds.
+    const openAttempts = calls.filter((a) => a.includes('open')).length;
+    return openAttempts === 1
+      ? { ok: false, stdout: '', stderr: 'Browser is already in use for /x/profile', error: '' }
+      : { ok: true, stdout: '{"session":"orion-itch-test","pid":42}', stderr: '' };
+  };
+  const result = openItchBrowserWithLockRecovery({
+    cliRunner,
+    executable: 'playwright-cli',
+    openArgs: ['-s', 'orion-itch-test', 'open', 'https://itch.io/dashboard'],
+    sessionName: 'orion-itch-test',
+    profileDir: '/x/profile',
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(
+    calls.map((args) => args.find((arg) => ['open', 'close'].includes(arg))),
+    ['open', 'close', 'open'],
+    'recovery must try open, then close the stale session, then re-open once',
+  );
+});
+
+test('browser-lock recovery: on persistent lock, throw an actionable message naming the close command', () => {
+  // When even the recovery close + retry fails, operators need to know
+  // exactly what to run to unstick things — not a raw stack trace.
+  const cliRunner = (_executable, args) => {
+    if (args.includes('close')) return { ok: true, stdout: '{"status":"closed"}', stderr: '' };
+    return { ok: false, stdout: '', stderr: 'Browser is already in use for /x/profile', error: '' };
+  };
+  assert.throws(() => openItchBrowserWithLockRecovery({
+    cliRunner,
+    executable: 'playwright-cli',
+    openArgs: ['-s', 'orion-itch-theme-fantasy-scythe-pack', 'open', 'https://itch.io/dashboard'],
+    sessionName: 'orion-itch-theme-fantasy-scythe-pack',
+    profileDir: '/x/profile',
+  }), (error) => {
+    assert.equal(error.code, 'ITCH_BROWSER_PROFILE_LOCKED');
+    assert.match(error.message, /playwright-cli -s orion-itch-theme-fantasy-scythe-pack close/u);
+    assert.match(error.message, /pkill -f "\/x\/profile"/u);
+    return true;
+  });
+});
+
+test('browser-lock message content lists the two unstick paths', () => {
+  const message = buildItchBrowserLockMessage({
+    profileDir: '/Users/dev/.orion/playwright-profile-itch',
+    sessionName: 'orion-itch-neon-plasma-armory',
+  });
+  assert.match(message, /automation profile is held by a stale browser session/u);
+  assert.match(message, /playwright-cli -s orion-itch-neon-plasma-armory close/u);
+  assert.match(message, /pkill -f "\/Users\/dev\/\.orion\/playwright-profile-itch"/u);
+});
+
+test('draft eligibility navigates to the edit URL before reading visibility radios', () => {
+  // Project discovery leaves the browser on itch.io/dashboard. Before this
+  // navigate step, the eligibility check read the (non-existent) visibility
+  // inputs on the dashboard and returned status='unknown', bricking retries.
+  const code = buildDraftEligibilityRunCode({ editUrl: 'https://itch.io/game/edit/5568852' });
+  assert.match(code, /page\.goto\(editUrl/u);
+  assert.match(code, /"https:\/\/itch\.io\/game\/edit\/5568852"/u);
+  assert.match(code, /status: published \? 'already_public'/u);
+  // Without an editUrl (create-flow intro), do not force a navigation.
+  const noNav = buildDraftEligibilityRunCode();
+  assert.doesNotMatch(noNav, /"https:\/\//u);
+});
+
+test('create flow re-uploads cover on the edit page when the first save dropped it', async () => {
+  // Itch's /games create endpoint ignores game[cover_image_id] from the
+  // /game/new form — screenshots persist but cover does not. The staging
+  // code's post-create hook must detect the empty cover on the real
+  // /game/edit/ page, re-upload it, and save again before Butler + verify.
+  const fixture = await createFixture();
+  const calls = [];
+  let discoveryCalls = 0;
+  let coverChecks = 0;
+  const publicUrl = 'https://vbjservices.itch.io/neon-plasma-armory';
+  const editUrl = 'https://itch.io/game/edit/12345';
+  const cliRunner = (executable, args) => {
+    const code = args.includes('run-code') ? suppliedBrowserCode(args) : '';
+    calls.push({ executable, args, code });
+    if (!code) return { ok: true, stdout: '', stderr: '' };
+    const status = browserStatus(code);
+    let details;
+    if (status === 'discovery') {
+      details = discoveryCalls++ === 0
+        ? { status: 'new_project_form', publicUrl, editUrl: 'https://itch.io/game/new' }
+        : { status: 'existing_project', publicUrl, editUrl };
+    } else if (status === 'media_ready') {
+      details = { status, coverId: 'cover-staged-1', screenshotCount: 2, url: 'https://itch.io/game/new' };
+    } else if (status === 'post_create_cover_check') {
+      // Simulate itch dropping the cover on the /games create POST.
+      const persisted = coverChecks++ > 0;
+      details = { status: 'checked', coverId: persisted ? 'cover-persisted' : '', url: editUrl };
+    } else if (status === 'submitted') {
+      details = { status, publicUrl: `${publicUrl}?secret=review`, editUrl: '', url: 'https://itch.io/game/new' };
+    } else {
+      details = { status, url: status === 'verified' ? editUrl : 'https://itch.io/game/new' };
+    }
+    return { ok: true, stdout: JSON.stringify({ result: JSON.stringify(details) }), stderr: '' };
+  };
+  const staged = await stageItchDraft({
+    outputRoot: fixture.outputRoot,
+    slug: fixture.product.slug,
+    store: fixture.store,
+    profileDir: fixture.outputRoot,
+    cliRunner,
+  });
+  assert.equal(staged.public_url, `${publicUrl}?secret=review`);
+  assert.equal(coverChecks, 1, 'post-create cover check must run exactly once');
+  // media_ready fires once before the initial save and again after the
+  // cover re-upload — proving the recovery path actually re-uploaded.
+  const mediaReadyCount = calls.filter((call) => browserStatus(call.code) === 'media_ready').length;
+  assert.equal(mediaReadyCount, 2, 'cover re-upload must trigger a second media readiness check');
+  // Second save on the edit page, same pattern as the initial /game/new save.
+  const saveCount = calls.filter((call) => call.code.includes('"save":true')).length;
+  assert.equal(saveCount, 2, 'cover re-upload must trigger a second save');
 });
 
 test('fails closed when browser verification does not confirm draft state', async () => {

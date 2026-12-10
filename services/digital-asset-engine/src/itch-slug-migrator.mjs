@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { CanonicalProductStore } from './canonical-store.mjs';
 import { discordRequest } from './discord-review.mjs';
 import { buildDistributionReviewEmbeds } from './distribution-review.mjs';
+import { buildItchLoginRequiredMessage, isLoginRequiredBrowserResult } from './itch-draft-stager.mjs';
 import { resolvePackagedRelease } from './packaged-release.mjs';
 
 async function readJson(path) {
@@ -194,6 +195,9 @@ export async function migrateItchProjectSlug(options) {
     if (!result.ok) throw new Error(`itch.io slug migration failed: ${result.stderr || result.stdout || result.error}`);
     details = parseCliJson(result.stdout) || {};
     if (!['migrated', 'already_migrated'].includes(details.status)) {
+      if (isLoginRequiredBrowserResult(details)) {
+        throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+      }
       throw new Error(`itch.io slug migration was not verified: ${JSON.stringify(details)}`);
     }
   } finally {

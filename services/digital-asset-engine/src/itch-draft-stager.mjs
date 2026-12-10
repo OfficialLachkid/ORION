@@ -37,6 +37,67 @@ export function expandHomeDirectory(path) {
   return resolve(value);
 }
 
+const DEFAULT_ITCH_PROFILE_HINT = '~/.orion/playwright-profile-itch';
+
+export function buildItchLoginRequiredMessage({ profileDir, sessionName } = {}) {
+  const profile = profileDir || DEFAULT_ITCH_PROFILE_HINT;
+  const session = sessionName || 'orion-itch-<product-slug>';
+  return [
+    'itch.io session is not signed in inside the automation browser.',
+    'The retry drives a separate Chrome profile — logging in on your normal browser does not share cookies with it.',
+    'Fix: log in once inside the automation profile, then press Retry.',
+    `Command: playwright-cli -s ${session} open "https://itch.io/login?return_to=https%3A%2F%2Fitch.io%2Fdashboard" --browser chrome --persistent --profile ${profile} --headed`,
+    '(override the profile path with env var ITCH_PLAYWRIGHT_PROFILE)',
+  ].join(' ');
+}
+
+export function isLoginRequiredBrowserResult(details) {
+  return Boolean(details && details.status === 'login_required');
+}
+
+export function isItchBrowserLockError(output) {
+  return /Browser is already in use for/iu.test(String(output || ''));
+}
+
+export function buildItchBrowserLockMessage({ profileDir, sessionName } = {}) {
+  const profile = profileDir || DEFAULT_ITCH_PROFILE_HINT;
+  const session = sessionName || 'orion-itch-<product-slug>';
+  return [
+    'itch.io automation profile is held by a stale browser session.',
+    'A previous Playwright daemon still has the profile locked.',
+    'Fix: close the stale session, then press Retry.',
+    `Command: playwright-cli -s ${session} close`,
+    `Or kill the daemon directly: pkill -f "${profile}"`,
+  ].join(' ');
+}
+
+export function openItchBrowserWithLockRecovery({
+  cliRunner,
+  executable,
+  openArgs,
+  sessionName,
+  profileDir,
+  cwd,
+  env,
+  timeoutMs = 90_000,
+} = {}) {
+  const run = () => cliRunner(executable, openArgs, { cwd, env, timeoutMs });
+  const first = run();
+  if (first.ok) return first;
+  const combined = `${first.stderr || ''}\n${first.stdout || ''}\n${first.error || ''}`;
+  if (!isItchBrowserLockError(combined)) return first;
+  cliRunner(executable, ['-s', sessionName, 'close', '--json'], { cwd, env, timeoutMs: 15_000 });
+  const retry = run();
+  if (retry.ok) return retry;
+  const retryCombined = `${retry.stderr || ''}\n${retry.stdout || ''}\n${retry.error || ''}`;
+  if (isItchBrowserLockError(retryCombined)) {
+    const error = new Error(buildItchBrowserLockMessage({ profileDir, sessionName }));
+    error.code = 'ITCH_BROWSER_PROFILE_LOCKED';
+    throw error;
+  }
+  return retry;
+}
+
 function runnerResult(executable, args, result) {
   return {
     executable,
@@ -419,9 +480,15 @@ async (page) => {
 }`.trim();
 }
 
-export function buildDraftEligibilityRunCode() {
+export function buildDraftEligibilityRunCode({ editUrl = '' } = {}) {
   return `
 async (page) => {
+  const editUrl = ${JSON.stringify(String(editUrl || ''))};
+  const normalise = (url) => String(url || '').replace(/#.*$/u, '').replace(/\\/$/u, '');
+  if (editUrl && normalise(page.url()) !== normalise(editUrl)) {
+    await page.goto(editUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForTimeout(500);
+  }
   const draft = await page.locator('input[name="game[published]"][value="draft"]')
     .isChecked().catch(() => false);
   const published = await page.locator('input[name="game[published]"][value="published"]')
@@ -629,7 +696,9 @@ export async function stageItchDraft(options) {
   const openArgs = ['-s', sessionName, 'open', openUrl, '--browser', 'chrome', '--persistent', '--profile', profileDir, '--json'];
   if (options.headed !== false && env.ITCH_PLAYWRIGHT_HEADED !== 'false') openArgs.splice(-1, 0, '--headed');
 
-  const opened = cliRunner(executable, openArgs, { cwd: options.cwd, env, timeoutMs: 90_000 });
+  const opened = openItchBrowserWithLockRecovery({
+    cliRunner, executable, openArgs, sessionName, profileDir, cwd: options.cwd, env,
+  });
   if (!opened.ok) throw new Error(`Could not open the itch.io editor: ${opened.stderr || opened.stdout || opened.error}`);
   // A previously interrupted edit can leave a native confirmation dialog attached to
   // the persistent browser. Dismissing it is non-mutating and restores automation.
@@ -687,6 +756,9 @@ async (page) => {
         slug: product.slug,
       }), 3);
       if (!['existing_project', 'new_project_form'].includes(discovery.details.status)) {
+        if (isLoginRequiredBrowserResult(discovery.details)) {
+          throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+        }
         throw new Error(`itch.io project discovery failed (${discovery.details.status || 'unknown'}): ${diagnostic(discovery)}`);
       }
       publicUrl = normalizeItchUrl(discovery.details.publicUrl).toString();
@@ -695,7 +767,7 @@ async (page) => {
     }
 
     if (!createProject) {
-      const eligibility = runBrowserCode('draft eligibility', buildDraftEligibilityRunCode(), 3);
+      const eligibility = runBrowserCode('draft eligibility', buildDraftEligibilityRunCode({ editUrl }), 3);
       if (eligibility.details.status === 'already_public') {
         const error = new Error(
           'The itch.io project is already public. Draft staging stopped before changing listing fields, media, or buyer files.',
@@ -719,6 +791,9 @@ async (page) => {
       }), 3);
       const expectedStatus = save ? 'submitted' : 'prepared';
       if (prepared.details.status !== expectedStatus) {
+        if (isLoginRequiredBrowserResult(prepared.details)) {
+          throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+        }
         throw new Error(`itch.io draft preparation failed (${prepared.details.status || 'unknown'}): ${diagnostic(prepared)}`);
       }
       return prepared;
@@ -772,6 +847,7 @@ async (page) => {
       || (String(submitted.details.url || '').includes('itch.io/game/edit/') ? submitted.details.url : '')
       || editUrl,
     );
+    const wasCreateFlow = createProject;
     if (createProject && !editUrl.includes('itch.io/game/edit/')) {
       const rediscovered = runBrowserCode('created project rediscovery', buildItchProjectDiscoveryRunCode({
         slug: product.slug,
@@ -783,6 +859,41 @@ async (page) => {
         createProject = false;
       } else {
         throw new Error(`itch.io did not expose the created project editor after save: ${diagnostic(rediscovered)}`);
+      }
+    }
+
+    // The /games create endpoint ignores game[cover_image_id] from the /game/new
+    // form — the cover uploaded there never attaches to the new project. Re-upload
+    // it on the real /game/edit/ page before Butler + verify, so the cover is
+    // present when the verifier reads it back. Screenshots persist on create.
+    if (wasCreateFlow && editUrl.includes('itch.io/game/edit/')) {
+      const navigate = runBrowserCode('post-create cover check', `
+async (page) => {
+  const editUrl = ${JSON.stringify(editUrl)};
+  if (page.url().replace(/#.*$/u, '').replace(/\\/$/u, '') !== editUrl.replace(/#.*$/u, '').replace(/\\/$/u, '')) {
+    await page.goto(editUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  }
+  await page.waitForTimeout(1000);
+  const coverId = await page.locator('input[name="game[cover_image_id]"]').first().inputValue().catch(() => '');
+  return { status: 'checked', coverId, url: page.url() };
+}`.trim(), 3);
+      if (!navigate.details.coverId) {
+        uploadMedia('cover', [coverPath]);
+        const recheck = runBrowserCode('post-create cover readiness', buildMediaStateRunCode(), 3);
+        if (!recheck.details.coverId) {
+          throw new Error(`itch.io cover did not attach after re-upload on the created project editor: ${diagnostic(recheck)}`);
+        }
+        const resubmitted = runBrowserCode('post-create cover save', buildItchDraftRunCode({
+          listing,
+          publicUrl,
+          editUrl,
+          slug: product.slug,
+          create: false,
+          save: true,
+        }), 3);
+        if (resubmitted.details.status !== 'submitted') {
+          throw new Error(`itch.io cover re-save failed (${resubmitted.details.status || 'unknown'}): ${diagnostic(resubmitted)}`);
+        }
       }
     }
 
