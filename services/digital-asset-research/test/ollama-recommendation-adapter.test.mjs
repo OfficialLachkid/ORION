@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildResearchRecommendationJsonSchema,
+  computeEvidencePricingBenchmark,
   generateResearchRecommendation,
+  inferEvidencePackSize,
+  parseEvidencePriceAmount,
 } from '../src/ollama-recommendation-adapter.mjs';
 
 const observationId = '11111111-1111-4111-8111-111111111111';
@@ -302,4 +305,85 @@ test('loosened concept match accepts plural and prefix variants of listing title
     fetchImpl: async () => new Response(JSON.stringify({ message: { content: JSON.stringify(singular) } }), { status: 200 }),
   });
   assert.equal(result.title, 'Pixel Character Portraits');
+});
+
+test('parseEvidencePriceAmount handles common itch.io price formats and skips free / PWYW', () => {
+  // itch.io renders prices as "$4.99", "€4.99", "4,99 €", and "FREE" or
+  // "Name your own price" for the non-priced paths. Non-priced listings
+  // cannot anchor a competitor-price benchmark.
+  assert.equal(parseEvidencePriceAmount('$4.99'), 4.99);
+  assert.equal(parseEvidencePriceAmount('€4.99'), 4.99);
+  assert.equal(parseEvidencePriceAmount('4,99 €'), 4.99);
+  assert.equal(parseEvidencePriceAmount('FREE'), null);
+  assert.equal(parseEvidencePriceAmount('Name your own price'), null);
+  assert.equal(parseEvidencePriceAmount('pay what you want'), null);
+  assert.equal(parseEvidencePriceAmount(''), null);
+  assert.equal(parseEvidencePriceAmount(null), null);
+});
+
+test('inferEvidencePackSize picks the largest plausible count and skips years / dimensions', () => {
+  // Competitors state asset counts in their titles or summaries. A pack
+  // size is required to turn a sticker price into a per-asset benchmark.
+  assert.equal(inferEvidencePackSize('Pixel Combat Pack - 32 Sprites'), 32);
+  assert.equal(inferEvidencePackSize('100-Piece Dungeon Kit'), 100);
+  assert.equal(inferEvidencePackSize('Scythe Pack', '3 scythes included'), 3);
+  // Year-looking numbers (1900-2100) are skipped.
+  assert.equal(inferEvidencePackSize('Scythe Pack 2024', '45 assets'), 45);
+  // Dimension tokens like "32x32" are skipped.
+  assert.equal(inferEvidencePackSize('32x32 Icons (20-piece)'), 20);
+  assert.equal(inferEvidencePackSize('No numbers here', ''), null);
+});
+
+test('computeEvidencePricingBenchmark needs at least two benchmarkable samples', () => {
+  const one = [{ price_text: '$4.99', title: '20 assets' }];
+  const two = [
+    { price_text: '$4.99', title: '20 assets' },
+    { price_text: '$9.99', title: '100 assets' },
+  ];
+  assert.equal(computeEvidencePricingBenchmark(one).benchmarkable, false);
+  const benchmark = computeEvidencePricingBenchmark(two);
+  assert.equal(benchmark.benchmarkable, true);
+  assert.equal(benchmark.sampleCount, 2);
+  // Median of [4.99/20, 9.99/100] = median of [0.2495, 0.0999] = 0.1747
+  assert.ok(Math.abs(benchmark.medianPerAsset - 0.17470) < 0.0001);
+});
+
+test('adapter rejects a proposal whose EUR/asset is far outside the competitor-median band', async () => {
+  // Three cited competitors at EUR 4.99 for 20/30/40 assets — median
+  // EUR/asset ~ 0.17. "EUR 4.99 for 3 scythes" (EUR 1.66/asset) is 9x the
+  // median and must be rejected before the operator ever sees the card.
+  const pricedEvidence = [
+    { observation_id: '11111111-1111-4111-8111-111111111111', view_id: 'top-sellers-pixel-art', current_rank: 1,
+      title: '20 Scythes', listing_url: 'https://maker-a.itch.io/p', observed_at: observedAt, creator: 'Maker A',
+      price_text: '$4.99' },
+    { observation_id: '22222222-2222-4222-8222-222222222222', view_id: 'top-sellers-pixel-art', current_rank: 2,
+      title: '30 Scythes', listing_url: 'https://maker-b.itch.io/p', observed_at: observedAt, creator: 'Maker B',
+      price_text: '$4.99' },
+    { observation_id: '33333333-3333-4333-8333-333333333333', view_id: 'top-sellers-pixel-art', current_rank: 3,
+      title: '40 Scythes', listing_url: 'https://maker-c.itch.io/p', observed_at: observedAt, creator: 'Maker C',
+      price_text: '$4.99' },
+  ];
+  const overpriced = recommendation();
+  overpriced.title = 'Fantasy Scythe Pack';
+  overpriced.opportunity.title = 'Fantasy Scythe Pack';
+  overpriced.opportunity.product_type = 'scythe pack';
+  overpriced.opportunity.theme = 'original fantasy scythes';
+  overpriced.evidence_ids = pricedEvidence.map((item) => item.observation_id);
+  overpriced.opportunity.evidence = pricedEvidence.map((item) => ({
+    label: `rank ${item.current_rank}: ${item.title}`, source: item.listing_url, observed_at: item.observed_at,
+  }));
+  overpriced.opportunity.generation.assets = [
+    { asset_key: 'scythe-1', name: 'Scythe 1', kind: 'sprite', description: 'One scythe.', prompt_notes: [] },
+    { asset_key: 'scythe-2', name: 'Scythe 2', kind: 'sprite', description: 'Two scythe.', prompt_notes: [] },
+    { asset_key: 'scythe-3', name: 'Scythe 3', kind: 'sprite', description: 'Three scythe.', prompt_notes: [] },
+  ];
+  overpriced.opportunity.commercial.base_price = { amount: 4.99, currency: 'EUR' };
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: pricedEvidence },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(overpriced) },
+    }), { status: 200 }),
+  }), /outside the \[.*\] EUR\/asset band/u);
 });

@@ -168,6 +168,84 @@ function assertLocalEndpoint(value) {
   return url;
 }
 
+// Parse itch.io's visible price text ("$4.99", "€4.99", "4,99 €", "FREE",
+// "Name your own price") into a numeric amount, or null if the listing
+// is not comparable as a priced benchmark.
+export function parseEvidencePriceAmount(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  if (/\b(?:free|name your own price|pay what you want|pwyw)\b/iu.test(text)) return null;
+  const numbers = text.replace(/[^0-9.,]/gu, ' ').split(/\s+/u).filter(Boolean);
+  if (!numbers.length) return null;
+  const first = numbers[0].replace(/,/gu, '.');
+  const amount = Number(first);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+// Infer a competitor pack's asset count from its listing title/summary.
+// Looks for the largest plausible count (2-500) that is not a year or a
+// dimension-looking token. Returns null when no credible number is present.
+export function inferEvidencePackSize(label, summary = '') {
+  const text = `${String(label || '')} ${String(summary || '')}`;
+  const candidates = [];
+  for (const match of text.matchAll(/\b(\d{1,4})\b/giu)) {
+    const value = Number(match[1]);
+    if (!Number.isInteger(value) || value < 2 || value > 500) continue;
+    // Skip values that look like a year (19xx/20xx).
+    if (value >= 1900 && value <= 2100) continue;
+    // Skip values that are part of a dimension token like "32x32" or "512x512".
+    const after = text.slice(match.index + match[0].length, match.index + match[0].length + 3);
+    const before = text.slice(Math.max(0, match.index - 3), match.index);
+    if (/^\s*[x×]\s*\d/iu.test(after) || /\d\s*[x×]\s*$/iu.test(before)) continue;
+    candidates.push(value);
+  }
+  if (!candidates.length) return null;
+  return Math.max(...candidates);
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+export function computeEvidencePricingBenchmark(citedRows) {
+  const samples = [];
+  for (const row of citedRows || []) {
+    const amount = parseEvidencePriceAmount(row?.price_text);
+    if (amount === null) continue;
+    const packSize = inferEvidencePackSize(row?.title, row?.summary);
+    if (packSize === null) continue;
+    samples.push({ perAsset: amount / packSize, amount, packSize, title: row?.title || '' });
+  }
+  if (samples.length < 2) return { benchmarkable: false, sampleCount: samples.length, samples };
+  const medianPerAsset = median(samples.map((sample) => sample.perAsset));
+  return { benchmarkable: true, sampleCount: samples.length, medianPerAsset, samples };
+}
+
+const PRICING_BENCHMARK_LOWER = 0.5;
+const PRICING_BENCHMARK_UPPER = 1.5;
+
+function assertProposedPriceAgainstBenchmark(recommendation, citedRows) {
+  const benchmark = computeEvidencePricingBenchmark(citedRows);
+  if (!benchmark.benchmarkable) return;
+  const assetCount = recommendation.opportunity.generation.assets.length;
+  const proposed = recommendation.opportunity.commercial.base_price.amount;
+  if (!assetCount || !Number.isFinite(proposed) || proposed <= 0) return;
+  const proposedPerAsset = proposed / assetCount;
+  const lower = benchmark.medianPerAsset * PRICING_BENCHMARK_LOWER;
+  const upper = benchmark.medianPerAsset * PRICING_BENCHMARK_UPPER;
+  if (proposedPerAsset < lower || proposedPerAsset > upper) {
+    const fmt = (value) => Number(value).toFixed(2);
+    throw new Error(
+      `Proposed price EUR ${fmt(proposed)} across ${assetCount} asset${assetCount === 1 ? '' : 's'} `
+      + `is EUR ${fmt(proposedPerAsset)}/asset, outside the [${fmt(lower)}, ${fmt(upper)}] EUR/asset `
+      + `band set by ${benchmark.sampleCount} benchmarkable cited listings (median EUR ${fmt(benchmark.medianPerAsset)}/asset).`,
+    );
+  }
+}
+
 function extractJson(value) {
   const text = String(value || '').trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
   return JSON.parse(text);
@@ -270,6 +348,11 @@ function validateRecommendation(content, options) {
   ].join(' '))) {
     throw new Error('The recommendation claimed a marketplace metric unavailable to this source adapter.');
   }
+  // When enough cited listings expose a parseable price and an inferable
+  // pack size, reject a proposed EUR/asset that falls outside the band set
+  // by their median. Prevents "EUR 4.99 for 3 scythes" when comparable
+  // competitors are "EUR 4.99 for 20 scythes".
+  assertProposedPriceAgainstBenchmark(recommendation, citedRows);
   return recommendation;
 }
 
