@@ -15,11 +15,13 @@ const DECISION_COLORS = Object.freeze({
   approve: 0x57f287,
   request_changes: 0xfee75c,
   reject: 0xed4245,
+  expand_pack: 0x5865f2,
 });
 const DECISION_LABELS = Object.freeze({
   approve: 'PACK APPROVED',
   request_changes: 'PACK CHANGES REQUESTED',
   reject: 'PACK REJECTED',
+  expand_pack: 'PACK EXPANSION REQUESTED',
 });
 
 async function readJson(path) {
@@ -455,6 +457,9 @@ export async function recordDigitalAssetReviewDecision(options) {
     reason: row.reason,
     decided_at: row.decided_at,
     discord_interaction_id: row.discord_interaction_id,
+    ...(reference.decision === 'expand_pack' && reference.assetPlansInput
+      ? { asset_plans_input: reference.assetPlansInput }
+      : {}),
   };
   if (context.marketplaceReview.mode === 'local_generation' && row.decision === 'approve') {
     context.reviewState.creative_approval = {
@@ -508,6 +513,8 @@ export async function recordDigitalAssetReviewDecision(options) {
       && Array.isArray(row.affected_asset_ids)
       && row.affected_asset_ids.length > 0)
       ? 'asset_revision'
+    : row.decision === 'expand_pack'
+      ? 'pack_expansion'
       : null;
   return {
     row,

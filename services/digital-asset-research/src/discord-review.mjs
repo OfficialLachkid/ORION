@@ -59,6 +59,32 @@ export function renderCitedListings(evidence, { maximum = 6, charLimit = 1000 } 
   return lines.join('\n');
 }
 
+export function renderProposedAssetList(assets, { maximum = 6 } = {}) {
+  const list = Array.isArray(assets) ? assets : [];
+  if (!list.length) return '';
+  const shown = list.slice(0, maximum).map((asset, index) => {
+    const name = clean(asset?.name || asset?.asset_key || `Asset ${index + 1}`, 80);
+    const kind = clean(asset?.kind || '', 40);
+    return kind ? `- ${name} _(${kind})_` : `- ${name}`;
+  });
+  const hidden = list.length - shown.length;
+  if (hidden > 0) shown.push(`- _+${hidden} more_`);
+  return shown.join('\n');
+}
+
+function formatPackSummary(opportunity) {
+  const assets = opportunity?.generation?.assets || [];
+  const price = opportunity?.commercial?.base_price;
+  const width = opportunity?.generation?.width;
+  const height = opportunity?.generation?.height;
+  const parts = [`**${assets.length}** asset${assets.length === 1 ? '' : 's'}`];
+  if (Number.isFinite(width) && Number.isFinite(height)) parts.push(`**${width}×${height}** px`);
+  if (price && Number.isFinite(price.amount)) {
+    parts.push(`${price.currency || 'EUR'} **${Number(price.amount).toFixed(2)}**`);
+  }
+  return parts.join(' · ');
+}
+
 function customId(action, recommendationId, evidenceHash) {
   return [PREFIX, action, recommendationId, evidenceHash.slice(0, 16)].join('|');
 }
@@ -139,6 +165,11 @@ export function buildResearchEmbed(report, recommendation = null) {
       { name: 'Action', value: `**${recommendation.action === 'new_product' ? 'Create a new product' : `Extend ${recommendation.existing_product_slug}`}**`, inline: true },
       { name: 'Confidence', value: `**${recommendation.confidence}%**`, inline: true },
       { name: 'Evidence', value: `**${recommendation.evidence_ids.length}** cited observations across **${report.snapshot_count}** snapshots`, inline: true },
+      { name: 'Pack', value: formatPackSummary(recommendation.opportunity), inline: false },
+      ...(() => {
+        const assetList = renderProposedAssetList(recommendation.opportunity?.generation?.assets);
+        return assetList ? [{ name: 'Assets', value: assetList, inline: false }] : [];
+      })(),
       { name: 'Why', value: recommendation.rationale.map((item) => `- ${clean(item, 350)}`).join('\n'), inline: false },
       ...(() => {
         const listings = renderCitedListings(recommendation.opportunity?.evidence);

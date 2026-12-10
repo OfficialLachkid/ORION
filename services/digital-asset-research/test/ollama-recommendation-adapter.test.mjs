@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildResearchRecommendationJsonSchema,
+  computeEvidencePricingBenchmark,
+  detectEvidencePriceCurrency,
   generateResearchRecommendation,
+  inferEvidencePackSize,
+  normaliseEvidencePriceToEur,
+  parseEvidencePrice,
+  parseEvidencePriceAmount,
 } from '../src/ollama-recommendation-adapter.mjs';
 
 const observationId = '11111111-1111-4111-8111-111111111111';
@@ -76,13 +82,20 @@ function recommendation() {
         lighting: 'readable high-contrast glow',
         background: 'transparent',
         chroma_key: '#ff00ff',
-        assets: [{
-          asset_key: 'energy-impact',
-          name: 'Energy Impact',
-          kind: 'effect',
-          description: 'An original animated energy impact.',
-          prompt_notes: [],
-        }],
+        assets: [
+          { asset_key: 'energy-impact', name: 'Energy Impact', kind: 'effect',
+            description: 'An original animated energy impact burst.', prompt_notes: [] },
+          { asset_key: 'plasma-slash', name: 'Plasma Slash', kind: 'effect',
+            description: 'A horizontal plasma slash arc effect.', prompt_notes: [] },
+          { asset_key: 'ion-ring', name: 'Ion Ring', kind: 'effect',
+            description: 'An expanding ion ring shockwave.', prompt_notes: [] },
+          { asset_key: 'thunder-strike', name: 'Thunder Strike', kind: 'effect',
+            description: 'A vertical thunder strike bolt effect.', prompt_notes: [] },
+          { asset_key: 'void-tear', name: 'Void Tear', kind: 'effect',
+            description: 'A tear-shaped void rip opening effect.', prompt_notes: [] },
+          { asset_key: 'nova-burst', name: 'Nova Burst', kind: 'effect',
+            description: 'A radial nova burst with falloff rays.', prompt_notes: [] },
+        ],
       },
       commercial: {
         base_price: { amount: 3.99, currency: 'EUR' },
@@ -302,4 +315,223 @@ test('loosened concept match accepts plural and prefix variants of listing title
     fetchImpl: async () => new Response(JSON.stringify({ message: { content: JSON.stringify(singular) } }), { status: 200 }),
   });
   assert.equal(result.title, 'Pixel Character Portraits');
+});
+
+test('parseEvidencePriceAmount handles common itch.io price formats and skips free / PWYW', () => {
+  // itch.io renders prices as "$4.99", "€4.99", "4,99 €", and "FREE" or
+  // "Name your own price" for the non-priced paths. Non-priced listings
+  // cannot anchor a competitor-price benchmark.
+  assert.equal(parseEvidencePriceAmount('$4.99'), 4.99);
+  assert.equal(parseEvidencePriceAmount('€4.99'), 4.99);
+  assert.equal(parseEvidencePriceAmount('4,99 €'), 4.99);
+  assert.equal(parseEvidencePriceAmount('FREE'), null);
+  assert.equal(parseEvidencePriceAmount('Name your own price'), null);
+  assert.equal(parseEvidencePriceAmount('pay what you want'), null);
+  assert.equal(parseEvidencePriceAmount(''), null);
+  assert.equal(parseEvidencePriceAmount(null), null);
+});
+
+test('detectEvidencePriceCurrency distinguishes USD, EUR, GBP, JPY, CAD, AUD and returns null when absent', () => {
+  // itch.io's visible price_text depends on the viewer locale, so the
+  // nightly scraper can see any of these in the wild. Without currency
+  // detection a "$4.99" sample and a "EUR 4.99" sample would get
+  // compared as if they were the same unit.
+  assert.equal(detectEvidencePriceCurrency('$4.99'), 'USD');
+  assert.equal(detectEvidencePriceCurrency('USD 4.99'), 'USD');
+  assert.equal(detectEvidencePriceCurrency('€4.99'), 'EUR');
+  assert.equal(detectEvidencePriceCurrency('EUR 4.99'), 'EUR');
+  assert.equal(detectEvidencePriceCurrency('4,99 €'), 'EUR');
+  assert.equal(detectEvidencePriceCurrency('£3.50'), 'GBP');
+  assert.equal(detectEvidencePriceCurrency('¥500'), 'JPY');
+  // C$ / A$ disambiguate CAD and AUD from plain USD.
+  assert.equal(detectEvidencePriceCurrency('C$6.00'), 'CAD');
+  assert.equal(detectEvidencePriceCurrency('A$7.50'), 'AUD');
+  // Plain number with no symbol cannot anchor a benchmark.
+  assert.equal(detectEvidencePriceCurrency('4.99'), null);
+  assert.equal(detectEvidencePriceCurrency(''), null);
+});
+
+test('parseEvidencePrice returns both amount and detected currency', () => {
+  assert.deepEqual(parseEvidencePrice('$4.99'), { amount: 4.99, currency: 'USD' });
+  assert.deepEqual(parseEvidencePrice('€4.99'), { amount: 4.99, currency: 'EUR' });
+  assert.deepEqual(parseEvidencePrice('£3.50'), { amount: 3.50, currency: 'GBP' });
+  // Unparseable or symbol-less rows are null, not zero.
+  assert.equal(parseEvidencePrice('4.99'), null);
+  assert.equal(parseEvidencePrice('FREE'), null);
+});
+
+test('normaliseEvidencePriceToEur converts USD/GBP/JPY to EUR via the static FX table', () => {
+  // Exact numbers depend on the hardcoded FX constants. Tune the
+  // assertions along with FX_TO_EUR if those rates are updated.
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(10, 'EUR') - 10) < 1e-6);
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(10, 'USD') - 9) < 1e-6);
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(10, 'GBP') - 11.5) < 1e-6);
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(1000, 'JPY') - 6.5) < 1e-6);
+  assert.equal(normaliseEvidencePriceToEur(10, 'XXX'), null);
+  assert.equal(normaliseEvidencePriceToEur(0, 'USD'), null);
+});
+
+test('inferEvidencePackSize picks the largest plausible count and skips years / dimensions', () => {
+  // Competitors state asset counts in their titles or summaries. A pack
+  // size is required to turn a sticker price into a per-asset benchmark.
+  assert.equal(inferEvidencePackSize('Pixel Combat Pack - 32 Sprites'), 32);
+  assert.equal(inferEvidencePackSize('100-Piece Dungeon Kit'), 100);
+  assert.equal(inferEvidencePackSize('Scythe Pack', '3 scythes included'), 3);
+  // Year-looking numbers (1900-2100) are skipped.
+  assert.equal(inferEvidencePackSize('Scythe Pack 2024', '45 assets'), 45);
+  // Dimension tokens like "32x32" are skipped.
+  assert.equal(inferEvidencePackSize('32x32 Icons (20-piece)'), 20);
+  assert.equal(inferEvidencePackSize('No numbers here', ''), null);
+});
+
+test('computeEvidencePricingBenchmark needs at least two benchmarkable samples and normalises to EUR', () => {
+  const one = [{ price_text: '$4.99', title: '20 assets' }];
+  const two = [
+    { price_text: '$4.99', title: '20 assets' },
+    { price_text: '$9.99', title: '100 assets' },
+  ];
+  assert.equal(computeEvidencePricingBenchmark(one).benchmarkable, false);
+  const benchmark = computeEvidencePricingBenchmark(two);
+  assert.equal(benchmark.benchmarkable, true);
+  assert.equal(benchmark.sampleCount, 2);
+  assert.deepEqual(benchmark.currencies, ['USD']);
+  // Samples are USD, normalised to EUR at 0.90: median of
+  // [(4.99*0.90)/20, (9.99*0.90)/100] = median of [0.22455, 0.08991]
+  // = 0.157230.
+  assert.ok(Math.abs(benchmark.medianPerAsset - 0.157230) < 0.0001);
+});
+
+test('computeEvidencePricingBenchmark can mix USD and EUR samples by normalising each to EUR', () => {
+  // Before FX normalisation, "$4.99" and "EUR 4.99" would have been
+  // averaged as if identical. With FX, USD 4.99 -> EUR 4.491.
+  const mixed = [
+    { price_text: '$4.99', title: '20 assets' },
+    { price_text: 'EUR 9.99', title: '100 assets' },
+  ];
+  const benchmark = computeEvidencePricingBenchmark(mixed);
+  assert.equal(benchmark.benchmarkable, true);
+  assert.deepEqual([...benchmark.currencies].sort(), ['EUR', 'USD']);
+  // Median of [(4.99*0.90)/20, 9.99/100] = median of [0.22455, 0.0999]
+  // = 0.162225.
+  assert.ok(Math.abs(benchmark.medianPerAsset - 0.162225) < 0.0001);
+});
+
+test('adapter rejects a proposal whose EUR/asset is far outside the competitor-median band', async () => {
+  // Three cited competitors at EUR 4.99 for 20/30/40 assets — median
+  // EUR/asset ~ 0.17. "EUR 4.99 for 3 scythes" (EUR 1.66/asset) is 9x the
+  // median and must be rejected before the operator ever sees the card.
+  const pricedEvidence = [
+    { observation_id: '11111111-1111-4111-8111-111111111111', view_id: 'top-sellers-pixel-art', current_rank: 1,
+      title: '20 Scythes', listing_url: 'https://maker-a.itch.io/p', observed_at: observedAt, creator: 'Maker A',
+      price_text: '$4.99' },
+    { observation_id: '22222222-2222-4222-8222-222222222222', view_id: 'top-sellers-pixel-art', current_rank: 2,
+      title: '30 Scythes', listing_url: 'https://maker-b.itch.io/p', observed_at: observedAt, creator: 'Maker B',
+      price_text: '$4.99' },
+    { observation_id: '33333333-3333-4333-8333-333333333333', view_id: 'top-sellers-pixel-art', current_rank: 3,
+      title: '40 Scythes', listing_url: 'https://maker-c.itch.io/p', observed_at: observedAt, creator: 'Maker C',
+      price_text: '$4.99' },
+  ];
+  const overpriced = recommendation();
+  overpriced.title = 'Fantasy Scythe Pack';
+  overpriced.opportunity.title = 'Fantasy Scythe Pack';
+  overpriced.opportunity.product_type = 'scythe pack';
+  overpriced.opportunity.theme = 'original fantasy scythes';
+  overpriced.evidence_ids = pricedEvidence.map((item) => item.observation_id);
+  overpriced.opportunity.evidence = pricedEvidence.map((item) => ({
+    label: `rank ${item.current_rank}: ${item.title}`, source: item.listing_url, observed_at: item.observed_at,
+  }));
+  // Six named scythes (not placeholders): meets the min-6 floor so this
+  // test genuinely exercises the pricing-band rejection and not the
+  // minimum-asset rejection that lands later in validation.
+  overpriced.opportunity.generation.assets = [
+    { asset_key: 'war-scythe', name: 'War Scythe', kind: 'sprite', description: 'Heavy two-handed war scythe with reinforced haft.', prompt_notes: [] },
+    { asset_key: 'reaper-scythe', name: "Reaper's Scythe", kind: 'sprite', description: 'Ornate reaper scythe with skull motif on the base.', prompt_notes: [] },
+    { asset_key: 'blood-harvest', name: 'Blood Harvest', kind: 'sprite', description: 'Serrated crimson blade for horror-themed packs.', prompt_notes: [] },
+    { asset_key: 'spirit-scythe', name: 'Spirit Scythe', kind: 'sprite', description: 'Ethereal translucent blade with faint glow.', prompt_notes: [] },
+    { asset_key: 'ritual-scythe', name: 'Ritual Scythe', kind: 'sprite', description: 'Ceremonial scythe engraved with ritual runes.', prompt_notes: [] },
+    { asset_key: 'harvester-scythe', name: "Harvester's Scythe", kind: 'sprite', description: 'Practical farmer scythe with worn wooden grip.', prompt_notes: [] },
+  ];
+  overpriced.opportunity.commercial.base_price = { amount: 4.99, currency: 'EUR' };
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: pricedEvidence },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(overpriced) },
+    }), { status: 200 }),
+  }), /outside the \[.*\] EUR\/asset band/u);
+});
+
+test('JSON schema requires at least 32x32 asset dimensions to keep output readable', () => {
+  const schema = buildResearchRecommendationJsonSchema({ evidence: evidence() }, []);
+  const gen = schema.properties.opportunity.properties.generation.properties;
+  assert.equal(gen.width.minimum, 32, 'width must be at least 32px');
+  assert.equal(gen.height.minimum, 32, 'height must be at least 32px');
+});
+
+test('adapter rejects placeholder asset names like "Item Icon 1" before they ever reach generation', async () => {
+  // At 32x32 the image model still needs a recognizable shape to
+  // render. Generic names ("Item 1") landed as pixel noise on the
+  // operator approval card; this check forces concrete object names
+  // before the operator is asked to approve.
+  const placeholder = recommendation();
+  placeholder.opportunity.generation.assets = placeholder.opportunity.generation.assets.map(
+    (asset, index) => (index < 2
+      ? { ...asset, name: index === 0 ? 'Item 1' : 'Item Icon 2' }
+      : asset),
+  );
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(placeholder) },
+    }), { status: 200 }),
+  }), /name the actual object, not a placeholder/u);
+});
+
+test('adapter rejects assets whose description is empty or a one-word placeholder', async () => {
+  const vague = recommendation();
+  vague.opportunity.generation.assets = vague.opportunity.generation.assets.map(
+    (asset, index) => (index === 0 ? { ...asset, description: 'icon' } : asset),
+  );
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(vague) },
+    }), { status: 200 }),
+  }), /concrete description of what the image shows/u);
+});
+
+test('adapter rejects a new-product proposal with fewer than 6 assets', async () => {
+  // A 2-3 asset "pack" is weaker than any serious competitor and tanks
+  // perceived value on the storefront. This gate runs for new_product
+  // only; extensions are exempt because they ride on a parent pack.
+  const tiny = recommendation();
+  tiny.opportunity.generation.assets = tiny.opportunity.generation.assets.slice(0, 3);
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(tiny) },
+    }), { status: 200 }),
+  }), /must contain at least 6 assets; this proposal lists 3/u);
+});
+
+test('system prompt tells the model to produce at least 6 assets for new packs', async () => {
+  let systemMessage = '';
+  await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      systemMessage = body.messages[0].content;
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(recommendation()) } }), { status: 200 });
+    },
+  });
+  assert.match(systemMessage, /at least 6 distinct assets/u);
 });

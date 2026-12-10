@@ -51,8 +51,8 @@ const opportunitySchema = strictObject({
   generation: strictObject({
     medium: { type: 'string', const: 'pixel art' },
     perspective: nonEmptyString,
-    width: { type: 'integer', minimum: 8, maximum: 4096 },
-    height: { type: 'integer', minimum: 8, maximum: 4096 },
+    width: { type: 'integer', minimum: 32, maximum: 4096 },
+    height: { type: 'integer', minimum: 32, maximum: 4096 },
     source_width: { type: 'integer', minimum: 64, maximum: 4096 },
     source_height: { type: 'integer', minimum: 64, maximum: 4096 },
     max_palette_colors: { type: 'integer', minimum: 2, maximum: 256 },
@@ -168,6 +168,147 @@ function assertLocalEndpoint(value) {
   return url;
 }
 
+// itch.io renders prices in whatever currency the viewer's locale has
+// resolved, so research observations can mix USD, EUR, GBP, JPY, CAD,
+// and AUD rows. Benchmarking against raw numeric values would treat
+// "$4.99" and "EUR 4.99" as equivalent, which they are not. Detect the
+// currency explicitly so computeEvidencePricingBenchmark can normalise
+// each sample to EUR before taking the median. "$" and "A$"/"C$" are
+// distinguished by the prefix so plain "$" defaults to USD instead of
+// collapsing into "unknown".
+// CAD/AUD must be tested before USD so "C$6" and "A$7" are not swallowed
+// by the plain "$" alternative in the USD pattern. Pure currency symbols
+// may be followed immediately by a digit ($4.99, €4.99) so no right
+// word-boundary; the code alternatives use \b to prevent "EURO" being
+// matched as EUR.
+const CURRENCY_PATTERNS = Object.freeze([
+  { currency: 'CAD', pattern: /(?:^|[^A-Z])(?:CAD\b|CA\$|C\$)/iu },
+  { currency: 'AUD', pattern: /(?:^|[^A-Z])(?:AUD\b|AU\$|A\$)/iu },
+  { currency: 'EUR', pattern: /\bEUR\b|€|\beuros?\b/iu },
+  { currency: 'GBP', pattern: /\bGBP\b|£|\bpounds?\b/iu },
+  { currency: 'JPY', pattern: /\bJPY\b|¥|\byen\b/iu },
+  { currency: 'USD', pattern: /\bUSD\b|\$|\bdollars?\b/iu },
+]);
+
+// Static reference rates: approximate EUR per 1 unit of each currency.
+// Precision does not matter for benchmarking inside a [0.5x, 1.5x] band
+// but currencies would still collapse without some normalisation. Tune
+// if the mix of observed marketplaces changes meaningfully.
+const FX_TO_EUR = Object.freeze({ EUR: 1, USD: 0.90, GBP: 1.15, JPY: 0.0065, CAD: 0.65, AUD: 0.60 });
+
+export function detectEvidencePriceCurrency(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  for (const { currency, pattern } of CURRENCY_PATTERNS) {
+    if (pattern.test(text)) return currency;
+  }
+  return null;
+}
+
+export function parseEvidencePrice(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  if (/\b(?:free|name your own price|pay what you want|pwyw)\b/iu.test(text)) return null;
+  const numbers = text.replace(/[^0-9.,]/gu, ' ').split(/\s+/u).filter(Boolean);
+  if (!numbers.length) return null;
+  const first = numbers[0].replace(/,/gu, '.');
+  const amount = Number(first);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const currency = detectEvidencePriceCurrency(text);
+  if (!currency) return null;
+  return { amount, currency };
+}
+
+export function parseEvidencePriceAmount(value) {
+  const parsed = parseEvidencePrice(value);
+  return parsed ? parsed.amount : null;
+}
+
+export function normaliseEvidencePriceToEur(amount, currency) {
+  const rate = FX_TO_EUR[currency];
+  if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(rate) || rate <= 0) return null;
+  return amount * rate;
+}
+
+// Infer a competitor pack's asset count from its listing title/summary.
+// Looks for the largest plausible count (2-500) that is not a year or a
+// dimension-looking token. Returns null when no credible number is present.
+export function inferEvidencePackSize(label, summary = '') {
+  const text = `${String(label || '')} ${String(summary || '')}`;
+  const candidates = [];
+  for (const match of text.matchAll(/\b(\d{1,4})\b/giu)) {
+    const value = Number(match[1]);
+    if (!Number.isInteger(value) || value < 2 || value > 500) continue;
+    // Skip values that look like a year (19xx/20xx).
+    if (value >= 1900 && value <= 2100) continue;
+    // Skip values that are part of a dimension token like "32x32" or "512x512".
+    const after = text.slice(match.index + match[0].length, match.index + match[0].length + 3);
+    const before = text.slice(Math.max(0, match.index - 3), match.index);
+    if (/^\s*[x×]\s*\d/iu.test(after) || /\d\s*[x×]\s*$/iu.test(before)) continue;
+    candidates.push(value);
+  }
+  if (!candidates.length) return null;
+  return Math.max(...candidates);
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+export function computeEvidencePricingBenchmark(citedRows) {
+  const samples = [];
+  for (const row of citedRows || []) {
+    const parsed = parseEvidencePrice(row?.price_text);
+    if (!parsed) continue;
+    const eurAmount = normaliseEvidencePriceToEur(parsed.amount, parsed.currency);
+    if (eurAmount === null) continue;
+    const packSize = inferEvidencePackSize(row?.title, row?.summary);
+    if (packSize === null) continue;
+    samples.push({
+      perAsset: eurAmount / packSize,
+      amountEur: eurAmount,
+      amount: parsed.amount,
+      currency: parsed.currency,
+      packSize,
+      title: row?.title || '',
+    });
+  }
+  if (samples.length < 2) return { benchmarkable: false, sampleCount: samples.length, samples };
+  const medianPerAsset = median(samples.map((sample) => sample.perAsset));
+  const currencies = [...new Set(samples.map((sample) => sample.currency))];
+  return { benchmarkable: true, sampleCount: samples.length, medianPerAsset, currencies, samples };
+}
+
+const PRICING_BENCHMARK_LOWER = 0.5;
+const PRICING_BENCHMARK_UPPER = 1.5;
+const MINIMUM_NEW_PACK_ASSETS = 6;
+
+function assertProposedPriceAgainstBenchmark(recommendation, citedRows) {
+  const benchmark = computeEvidencePricingBenchmark(citedRows);
+  if (!benchmark.benchmarkable) return;
+  const assetCount = recommendation.opportunity.generation.assets.length;
+  const proposed = recommendation.opportunity.commercial.base_price.amount;
+  if (!assetCount || !Number.isFinite(proposed) || proposed <= 0) return;
+  const proposedPerAsset = proposed / assetCount;
+  const lower = benchmark.medianPerAsset * PRICING_BENCHMARK_LOWER;
+  const upper = benchmark.medianPerAsset * PRICING_BENCHMARK_UPPER;
+  if (proposedPerAsset < lower || proposedPerAsset > upper) {
+    const fmt = (value) => Number(value).toFixed(2);
+    const currencyNote = Array.isArray(benchmark.currencies) && benchmark.currencies.length
+      ? ` (mixed from ${benchmark.currencies.join('/')}, normalised to EUR via static FX)`
+      : '';
+    throw new Error(
+      `Proposed price EUR ${fmt(proposed)} across ${assetCount} asset${assetCount === 1 ? '' : 's'} `
+      + `is EUR ${fmt(proposedPerAsset)}/asset, outside the [${fmt(lower)}, ${fmt(upper)}] EUR/asset `
+      + `band set by ${benchmark.sampleCount} benchmarkable cited listings `
+      + `(median EUR ${fmt(benchmark.medianPerAsset)}/asset${currencyNote}).`,
+    );
+  }
+}
+
 function extractJson(value) {
   const text = String(value || '').trim().replace(/^```(?:json)?\s*/iu, '').replace(/\s*```$/u, '');
   return JSON.parse(text);
@@ -270,6 +411,47 @@ function validateRecommendation(content, options) {
   ].join(' '))) {
     throw new Error('The recommendation claimed a marketplace metric unavailable to this source adapter.');
   }
+  // New-pack opportunities need enough assets to feel like a pack
+  // worth buying. A 2-3 asset "pack" is weaker than any serious
+  // competitor and tanks perceived value on the storefront. Extensions
+  // of existing products are intentionally exempt because they already
+  // ride on top of a parent pack.
+  if (recommendation.action === 'new_product') {
+    const assetCount = recommendation.opportunity.generation.assets.length;
+    if (assetCount < MINIMUM_NEW_PACK_ASSETS) {
+      throw new Error(
+        `A new asset pack must contain at least ${MINIMUM_NEW_PACK_ASSETS} assets; this proposal lists ${assetCount}. `
+        + `Buyers compare against established packs on the marketplace and pass over 2-3 asset bundles.`,
+      );
+    }
+  }
+  // Placeholder asset names like "Item 1", "Item Icon 2", "Asset 3",
+  // "Sprite 1" give the image model nothing to anchor a recognizable
+  // shape on, so the output reads as noise at 32x32. Force the
+  // recommendation to name the actual object (e.g. "Red Health
+  // Potion", "War Scythe") before approval.
+  const placeholderNamePattern = /^(?:item|item icon|asset|sprite|icon|tile|sheet|element|graphic)\s*\d+$/iu;
+  const placeholderAssets = (recommendation.opportunity.generation.assets || [])
+    .filter((asset) => placeholderNamePattern.test(String(asset.name || '').trim()));
+  if (placeholderAssets.length) {
+    const sample = placeholderAssets.slice(0, 3).map((asset) => `"${asset.name}"`).join(', ');
+    throw new Error(`Asset names must name the actual object, not a placeholder (${sample}). Rename them to the concrete item they depict.`);
+  }
+  const genericDescriptionPattern = /^(?:asset|sprite|icon|item|graphic|placeholder)\s*(?:\d+)?\.?$/iu;
+  const vagueDescriptionAssets = (recommendation.opportunity.generation.assets || [])
+    .filter((asset) => {
+      const text = String(asset.description || '').trim();
+      return !text || text.length < 10 || genericDescriptionPattern.test(text);
+    });
+  if (vagueDescriptionAssets.length) {
+    const sample = vagueDescriptionAssets.slice(0, 3).map((asset) => `"${asset.name}"`).join(', ');
+    throw new Error(`Every asset needs a concrete description of what the image shows (${sample}). Placeholder or near-empty descriptions give the model nothing to draw.`);
+  }
+  // When enough cited listings expose a parseable price and an inferable
+  // pack size, reject a proposed EUR/asset that falls outside the band set
+  // by their median. Prevents "EUR 4.99 for 3 scythes" when comparable
+  // competitors are "EUR 4.99 for 20 scythes".
+  assertProposedPriceAgainstBenchmark(recommendation, citedRows);
   return recommendation;
 }
 
@@ -317,6 +499,7 @@ export async function generateResearchRecommendation(options) {
     'Do not claim sales, downloads, revenue, purchases, or conversion rates.',
     'Do not cite brands, copyrighted franchises, or facts absent from the evidence.',
     'Because this is one source and two snapshots, demand cannot be high and confidence must be an integer from 20 to 60.',
+    `For a new product, the pack must contain at least ${MINIMUM_NEW_PACK_ASSETS} distinct assets; smaller bundles are not competitive on the marketplace.`,
     'The opportunity field must conform to ORION ProductOpportunity schema_version 1.0 and status validated.',
     'Set generation medium to pixel art, background to transparent, and chroma_key to #ff00ff.',
     'Set currency to EUR, marketplace_candidates to ["itch.io"], cross_marketplace_evidence to weak, and ip_risk to low.',
