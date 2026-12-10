@@ -26,6 +26,8 @@ function browserStatus(code) {
     ? 'discovery'
     : code.includes("status: 'ready'")
     ? 'ready'
+    : code.includes("status: 'checked'")
+      ? 'post_create_cover_check'
     : code.includes("published ? 'already_public'")
       ? 'draft'
     : code.includes('Object.values(checks)')
@@ -400,6 +402,8 @@ test('creates a missing itch.io project before Butler upload and verifies the dr
         : { status: 'existing_project', publicUrl, editUrl }
       : status === 'media_ready'
         ? { status, coverId: 'cover-1', screenshotCount: 2, url: 'https://itch.io/game/new' }
+        : status === 'post_create_cover_check'
+          ? { status: 'checked', coverId: 'cover-1', url: editUrl }
         : status === 'submitted'
           ? { status, publicUrl: `${publicUrl}?secret=review`, editUrl: '', url: 'https://itch.io/game/new' }
           : { status, url: status === 'verified' ? editUrl : 'https://itch.io/game/new' };
@@ -424,6 +428,58 @@ test('creates a missing itch.io project before Butler upload and verifies the dr
   const butlerIndex = calls.findIndex((call) => call.args[0] === 'push');
   assert.ok(discoveryIndex >= 0);
   assert.ok(butlerIndex > discoveryIndex);
+});
+
+test('create flow re-uploads cover on the edit page when the first save dropped it', async () => {
+  // Itch's /games create endpoint ignores game[cover_image_id] from the
+  // /game/new form — screenshots persist but cover does not. The staging
+  // code's post-create hook must detect the empty cover on the real
+  // /game/edit/ page, re-upload it, and save again before Butler + verify.
+  const fixture = await createFixture();
+  const calls = [];
+  let discoveryCalls = 0;
+  let coverChecks = 0;
+  const publicUrl = 'https://vbjservices.itch.io/neon-plasma-armory';
+  const editUrl = 'https://itch.io/game/edit/12345';
+  const cliRunner = (executable, args) => {
+    const code = args.includes('run-code') ? suppliedBrowserCode(args) : '';
+    calls.push({ executable, args, code });
+    if (!code) return { ok: true, stdout: '', stderr: '' };
+    const status = browserStatus(code);
+    let details;
+    if (status === 'discovery') {
+      details = discoveryCalls++ === 0
+        ? { status: 'new_project_form', publicUrl, editUrl: 'https://itch.io/game/new' }
+        : { status: 'existing_project', publicUrl, editUrl };
+    } else if (status === 'media_ready') {
+      details = { status, coverId: 'cover-staged-1', screenshotCount: 2, url: 'https://itch.io/game/new' };
+    } else if (status === 'post_create_cover_check') {
+      // Simulate itch dropping the cover on the /games create POST.
+      const persisted = coverChecks++ > 0;
+      details = { status: 'checked', coverId: persisted ? 'cover-persisted' : '', url: editUrl };
+    } else if (status === 'submitted') {
+      details = { status, publicUrl: `${publicUrl}?secret=review`, editUrl: '', url: 'https://itch.io/game/new' };
+    } else {
+      details = { status, url: status === 'verified' ? editUrl : 'https://itch.io/game/new' };
+    }
+    return { ok: true, stdout: JSON.stringify({ result: JSON.stringify(details) }), stderr: '' };
+  };
+  const staged = await stageItchDraft({
+    outputRoot: fixture.outputRoot,
+    slug: fixture.product.slug,
+    store: fixture.store,
+    profileDir: fixture.outputRoot,
+    cliRunner,
+  });
+  assert.equal(staged.public_url, `${publicUrl}?secret=review`);
+  assert.equal(coverChecks, 1, 'post-create cover check must run exactly once');
+  // media_ready fires once before the initial save and again after the
+  // cover re-upload — proving the recovery path actually re-uploaded.
+  const mediaReadyCount = calls.filter((call) => browserStatus(call.code) === 'media_ready').length;
+  assert.equal(mediaReadyCount, 2, 'cover re-upload must trigger a second media readiness check');
+  // Second save on the edit page, same pattern as the initial /game/new save.
+  const saveCount = calls.filter((call) => call.code.includes('"save":true')).length;
+  assert.equal(saveCount, 2, 'cover re-upload must trigger a second save');
 });
 
 test('fails closed when browser verification does not confirm draft state', async () => {

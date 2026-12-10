@@ -796,6 +796,7 @@ async (page) => {
       || (String(submitted.details.url || '').includes('itch.io/game/edit/') ? submitted.details.url : '')
       || editUrl,
     );
+    const wasCreateFlow = createProject;
     if (createProject && !editUrl.includes('itch.io/game/edit/')) {
       const rediscovered = runBrowserCode('created project rediscovery', buildItchProjectDiscoveryRunCode({
         slug: product.slug,
@@ -807,6 +808,41 @@ async (page) => {
         createProject = false;
       } else {
         throw new Error(`itch.io did not expose the created project editor after save: ${diagnostic(rediscovered)}`);
+      }
+    }
+
+    // The /games create endpoint ignores game[cover_image_id] from the /game/new
+    // form — the cover uploaded there never attaches to the new project. Re-upload
+    // it on the real /game/edit/ page before Butler + verify, so the cover is
+    // present when the verifier reads it back. Screenshots persist on create.
+    if (wasCreateFlow && editUrl.includes('itch.io/game/edit/')) {
+      const navigate = runBrowserCode('post-create cover check', `
+async (page) => {
+  const editUrl = ${JSON.stringify(editUrl)};
+  if (page.url().replace(/#.*$/u, '').replace(/\\/$/u, '') !== editUrl.replace(/#.*$/u, '').replace(/\\/$/u, '')) {
+    await page.goto(editUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  }
+  await page.waitForTimeout(1000);
+  const coverId = await page.locator('input[name="game[cover_image_id]"]').first().inputValue().catch(() => '');
+  return { status: 'checked', coverId, url: page.url() };
+}`.trim(), 3);
+      if (!navigate.details.coverId) {
+        uploadMedia('cover', [coverPath]);
+        const recheck = runBrowserCode('post-create cover readiness', buildMediaStateRunCode(), 3);
+        if (!recheck.details.coverId) {
+          throw new Error(`itch.io cover did not attach after re-upload on the created project editor: ${diagnostic(recheck)}`);
+        }
+        const resubmitted = runBrowserCode('post-create cover save', buildItchDraftRunCode({
+          listing,
+          publicUrl,
+          editUrl,
+          slug: product.slug,
+          create: false,
+          save: true,
+        }), 3);
+        if (resubmitted.details.status !== 'submitted') {
+          throw new Error(`itch.io cover re-save failed (${resubmitted.details.status || 'unknown'}): ${diagnostic(resubmitted)}`);
+        }
       }
     }
 
