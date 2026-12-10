@@ -93,9 +93,34 @@ export function buildDigitalAssetPackReviewComponents(context) {
 }
 
 export function buildResolvedDigitalAssetReviewComponents(context) {
+  // Once a pack is publicly verified, iteration is still valuable:
+  // operators may add assets with Expand Pack or ask for revisions on
+  // the next version. Restore those two buttons alongside the link
+  // buttons so published packs are not dead-ends; the Approve button
+  // stays hidden because the current manifest is already approved.
+  const postPublish = Boolean(context.publicationVerified);
+  const slug = context.productSlug;
+  const hashPrefix = String(context.manifestHash || context.manifestHashPrefix || '').slice(0, 16);
+  const iterationButtons = postPublish && slug && /^[a-f0-9]{16}$/u.test(hashPrefix)
+    ? [
+      {
+        type: BUTTON,
+        style: BUTTON_SECONDARY,
+        label: 'Request Changes',
+        custom_id: buildReviewReference(BUTTON_PREFIX, 'request_changes', { productSlug: slug, manifestHashPrefix: hashPrefix }),
+      },
+      {
+        type: BUTTON,
+        style: BUTTON_SECONDARY,
+        label: 'Expand Pack',
+        custom_id: buildReviewReference(BUTTON_PREFIX, 'expand_pack', { productSlug: slug, manifestHashPrefix: hashPrefix }),
+      },
+    ]
+    : [];
   return [{
     type: ACTION_ROW,
     components: [
+      ...iterationButtons,
       ...(context.itchUrl ? [linkButton(context.itchLabel || 'Open itch.io Draft', context.itchUrl)] : []),
       linkButton('Open Manifest', context.manifestUrl),
     ],

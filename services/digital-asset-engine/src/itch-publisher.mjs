@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { CanonicalProductStore } from './canonical-store.mjs';
 import { discordRequest } from './discord-review.mjs';
 import { buildDistributionReviewEmbeds } from './distribution-review.mjs';
+import { buildResolvedDigitalAssetReviewComponents } from './review-components.mjs';
 import {
   buildDeleteScreenshotRunCode,
   buildItchDraftRunCode,
@@ -507,6 +508,33 @@ export async function publishApprovedItchRelease(options) {
         },
         fetchImpl: options.fetchImpl,
       });
+    }
+
+    // Restore iteration buttons on the original pack review card now
+    // that the pack is publicly verified. Operators can click Request
+    // Changes or Expand Pack to start a next version instead of staring
+    // at a dead card with only link buttons.
+    const discordReviewState = await readJson(resolve(productRoot, 'review', 'discord.json')).catch(() => null);
+    if (token && discordReviewState?.channel_id && discordReviewState?.overview_message_id) {
+      const manifestUrl = `https://discord.com/channels/${options.runtimeConfig?.guildId || ''}/${discordReviewState.channel_id}/${discordReviewState.overview_message_id}`;
+      const resolvedComponents = buildResolvedDigitalAssetReviewComponents({
+        productSlug: product.slug,
+        manifestHash: manifestHash,
+        publicationVerified: true,
+        itchUrl: cleanPublicUrl,
+        itchLabel: 'Open Public itch.io Page',
+        manifestUrl,
+      });
+      try {
+        await discordRequest(
+          token,
+          `/channels/${discordReviewState.channel_id}/messages/${discordReviewState.overview_message_id}`,
+          { method: 'PATCH', body: { components: resolvedComponents }, fetchImpl: options.fetchImpl },
+        );
+      } catch (error) {
+        // Non-fatal: the publication itself succeeded and was recorded.
+        // The pack review card simply keeps its prior link-only state.
+      }
     }
     return { ...state, reused: false, statePath: releaseStatePath };
   } finally {
