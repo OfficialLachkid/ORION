@@ -10,6 +10,7 @@ import {
   postResearchReview,
   recordResearchReviewDecision,
   renderCitedListings,
+  renderProposedAssetList,
 } from '../src/discord-review.mjs';
 
 // Regression: 2026-11-04 → 2026-11-13 the nightly research pipeline
@@ -127,6 +128,52 @@ test('renderCitedListings deduplicates by URL and truncates with a +N footer', (
   assert.equal(lines.length, 4);
   assert.match(lines[0], /\[Pack 1\]/u);
   assert.match(lines[3], /_\+7 more cited listings_/u);
+});
+
+test('renderProposedAssetList shows first names with kind and truncates with +N footer', () => {
+  // Operators approve or reject a research recommendation from the embed
+  // alone; before this field they saw only confidence + evidence counts
+  // and had no idea whether the proposal was "3 scythes" or "20 icons".
+  const assets = Array.from({ length: 9 }, (_v, index) => ({
+    name: `Fantasy Scythe ${index + 1}`, kind: 'sprite',
+  }));
+  const value = renderProposedAssetList(assets, { maximum: 4 });
+  const lines = value.split('\n');
+  assert.equal(lines.length, 5);
+  assert.match(lines[0], /Fantasy Scythe 1 _\(sprite\)_/u);
+  assert.match(lines[4], /_\+5 more_/u);
+  assert.equal(renderProposedAssetList([]), '');
+});
+
+test('buildResearchEmbed surfaces pack size, dimensions, price, and the first asset names', () => {
+  // Pricing-vs-asset-count mismatches and placeholder asset names
+  // (`Item Icon 1`) must be visible before an operator clicks Approve.
+  const recommendation = {
+    schema_version: '1.0', recommendation_id: 'opp-002', action: 'new_product',
+    title: 'Fantasy Scythe Pack', summary: 'summary', rationale: ['one', 'two'],
+    confidence: 55, evidence_ids: ['a', 'b'],
+    opportunity: {
+      generation: {
+        width: 512, height: 256,
+        assets: [
+          { name: 'Fantasy Scythe - Ultra', kind: 'sprite' },
+          { name: 'Fantasy Scythe - Elite', kind: 'sprite' },
+          { name: 'Fantasy Scythe - Standard', kind: 'sprite' },
+        ],
+      },
+      commercial: { base_price: { amount: 1.99, currency: 'EUR' } },
+      evidence: [{ label: 'rank 1: Fantasy Scythe Pack', source: 'https://x.itch.io/scythe', observed_at: 'x' }],
+    },
+  };
+  const embed = buildResearchEmbed({ snapshot_count: 4, minimum_snapshots: 2 }, recommendation);
+  const pack = embed.fields.find((field) => field.name === 'Pack');
+  const list = embed.fields.find((field) => field.name === 'Assets');
+  assert.ok(pack, 'Pack summary should appear on the approval embed.');
+  assert.match(pack.value, /\*\*3\*\* assets/u);
+  assert.match(pack.value, /\*\*512×256\*\* px/u);
+  assert.match(pack.value, /EUR \*\*1\.99\*\*/u);
+  assert.ok(list, 'Assets listing should appear on the approval embed.');
+  assert.match(list.value, /Fantasy Scythe - Ultra _\(sprite\)_/u);
 });
 
 test('buildResearchEmbed includes a Cited listings field with clickable pack names', () => {
