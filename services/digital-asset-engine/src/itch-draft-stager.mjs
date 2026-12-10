@@ -437,9 +437,15 @@ async (page) => {
 }`.trim();
 }
 
-export function buildDraftEligibilityRunCode() {
+export function buildDraftEligibilityRunCode({ editUrl = '' } = {}) {
   return `
 async (page) => {
+  const editUrl = ${JSON.stringify(String(editUrl || ''))};
+  const normalise = (url) => String(url || '').replace(/#.*$/u, '').replace(/\\/$/u, '');
+  if (editUrl && normalise(page.url()) !== normalise(editUrl)) {
+    await page.goto(editUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForTimeout(500);
+  }
   const draft = await page.locator('input[name="game[published]"][value="draft"]')
     .isChecked().catch(() => false);
   const published = await page.locator('input[name="game[published]"][value="published"]')
@@ -716,7 +722,7 @@ async (page) => {
     }
 
     if (!createProject) {
-      const eligibility = runBrowserCode('draft eligibility', buildDraftEligibilityRunCode(), 3);
+      const eligibility = runBrowserCode('draft eligibility', buildDraftEligibilityRunCode({ editUrl }), 3);
       if (eligibility.details.status === 'already_public') {
         const error = new Error(
           'The itch.io project is already public. Draft staging stopped before changing listing fields, media, or buyer files.',

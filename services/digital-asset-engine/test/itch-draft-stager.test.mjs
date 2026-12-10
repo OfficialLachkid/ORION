@@ -430,6 +430,19 @@ test('creates a missing itch.io project before Butler upload and verifies the dr
   assert.ok(butlerIndex > discoveryIndex);
 });
 
+test('draft eligibility navigates to the edit URL before reading visibility radios', () => {
+  // Project discovery leaves the browser on itch.io/dashboard. Before this
+  // navigate step, the eligibility check read the (non-existent) visibility
+  // inputs on the dashboard and returned status='unknown', bricking retries.
+  const code = buildDraftEligibilityRunCode({ editUrl: 'https://itch.io/game/edit/5568852' });
+  assert.match(code, /page\.goto\(editUrl/u);
+  assert.match(code, /"https:\/\/itch\.io\/game\/edit\/5568852"/u);
+  assert.match(code, /status: published \? 'already_public'/u);
+  // Without an editUrl (create-flow intro), do not force a navigation.
+  const noNav = buildDraftEligibilityRunCode();
+  assert.doesNotMatch(noNav, /"https:\/\//u);
+});
+
 test('create flow re-uploads cover on the edit page when the first save dropped it', async () => {
   // Itch's /games create endpoint ignores game[cover_image_id] from the
   // /game/new form — screenshots persist but cover does not. The staging
