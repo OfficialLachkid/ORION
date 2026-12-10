@@ -92,3 +92,36 @@ test('usage guard fails closed without a current analytics snapshot', async (t) 
       && error.code === 'r2_usage_metrics_unavailable',
   );
 });
+
+test('Supabase fallback permits 50 MB per day and rejects the first byte over budget', async (t) => {
+  const usageDir = await mkdtemp(join(tmpdir(), 'orion-r2-usage-'));
+  t.after(() => rm(usageDir, { recursive: true, force: true }));
+  const guard = new R2PublicationUsageGuard({
+    usageDir,
+    now: () => new Date('2026-12-01T12:00:00.000Z'),
+  });
+  await guard.recordOperation({
+    operation: 'supabase_fallback',
+    classType: 'fallback',
+    objectPath: 'buffer/existing-fallback.mp4',
+    bytes: 40_000_000,
+  });
+
+  const allowed = await guard.assertFallbackAllowed({
+    sizeBytes: 10_000_000,
+    dailyLimitBytes: 50_000_000,
+  });
+
+  assert.deepEqual(allowed, {
+    projectedBytes: 50_000_000,
+    dailyLimitBytes: 50_000_000,
+  });
+  await assert.rejects(
+    () => guard.assertFallbackAllowed({
+      sizeBytes: 10_000_001,
+      dailyLimitBytes: 50_000_000,
+    }),
+    (error) => error instanceof R2UsageCircuitOpenError
+      && error.code === 'supabase_fallback_budget_exhausted',
+  );
+});
