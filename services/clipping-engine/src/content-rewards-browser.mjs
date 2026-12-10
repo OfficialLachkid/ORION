@@ -377,12 +377,26 @@ export function buildContentRewardsInspectionJoinRunCode({ allowedOrigins, campa
     const normalizeUrl = (value) => String(value || '').replace(/\\\/$/u, '');
     const observe = async () => page.evaluate(() => {
       const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+      const isActionableControl = (element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.width > 0
+          && rect.height > 0
+          && style.display !== 'none'
+          && style.visibility !== 'hidden'
+          && element.getAttribute('aria-hidden') !== 'true'
+          && element.getAttribute('aria-disabled') !== 'true'
+          && !element.disabled;
+      };
       const body = normalize(document.body?.innerText || '');
       const joinButtons = Array.from(document.querySelectorAll('button, a, [role="button"]'))
-        .filter((element) => /^join campaign$/i.test(normalize(element.textContent)));
+        .filter((element) => /^join campaign$/i.test(normalize(element.textContent)))
+        .filter(isActionableControl);
       const applyButtons = Array.from(document.querySelectorAll('button, a, [role="button"]'))
-        .filter((element) => /^(?:apply|apply now|submit application)$/i.test(normalize(element.textContent)));
+        .filter((element) => /^(?:apply|apply now|submit application)$/i.test(normalize(element.textContent)))
+        .filter(isActionableControl);
       const dialog = document.querySelector('[role="dialog"], dialog[open]');
+      const confirmationVisible = Boolean(dialog && /join campaign/i.test(normalize(dialog.textContent)));
       return {
         body: body.slice(0, 12000),
         join_button_count: joinButtons.length,
@@ -390,7 +404,14 @@ export function buildContentRewardsInspectionJoinRunCode({ allowedOrigins, campa
         application_evidence: /\b(?:application required|apply to join|request access)\b/i.test(body),
         private_evidence: /\b(?:private campaign|invite[ -]only|invitation[ -]only)\b/i.test(body),
         hidden_evidence: /visible once you join|join to view|join campaign to view/i.test(body),
-        confirmation_visible: Boolean(dialog && /join campaign/i.test(normalize(dialog.textContent))),
+        confirmation_visible: confirmationVisible,
+        confirmation_text: confirmationVisible ? normalize(dialog.textContent).slice(0, 2000) : '',
+        confirmation_button_labels: confirmationVisible
+          ? Array.from(dialog.querySelectorAll('button, [role="button"]'))
+            .map((element) => normalize(element.textContent).slice(0, 200))
+            .filter(Boolean)
+            .slice(0, 10)
+          : [],
       };
     });
     await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {});
@@ -418,7 +439,7 @@ export function buildContentRewardsInspectionJoinRunCode({ allowedOrigins, campa
     }
     const buttons = page.getByRole('button', { name: /^Join Campaign$/i });
     const buttonCount = await buttons.count().catch(() => 0);
-    if (buttonCount < 1 || buttonCount > 2) {
+    if (buttonCount < 1 || buttonCount > 2 || buttonCount !== before.join_button_count) {
       return { status: 'ambiguous_precondition', url: page.url(), join_attempted: false, before };
     }
     await buttons.first().click({ timeout: 10000 });

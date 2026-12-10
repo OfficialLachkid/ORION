@@ -239,6 +239,10 @@ test('inspection join code makes at most one mutation and fails closed on an unv
   assert.match(code, /ambiguous_after_attempt/u);
   assert.match(code, /application_required/u);
   assert.match(code, /private_campaign/u);
+  assert.match(code, /getBoundingClientRect/u);
+  assert.match(code, /aria-disabled/u);
+  assert.match(code, /buttonCount !== before\.join_button_count/u);
+  assert.match(code, /confirmation_button_labels/u);
 });
 
 test('only open campaigns can enter the autonomous join queue', async () => {
