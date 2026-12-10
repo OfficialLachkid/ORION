@@ -239,6 +239,35 @@ test('request changes uses a selectable numbered asset list and shared feedback'
   assert.equal(decision.reason, 'Reduce the rear silhouette.');
 });
 
+test('every label description in every review modal stays within Discord\'s 100-char limit', () => {
+  // Discord rejects the whole modal with 50035 BASE_TYPE_BAD_LENGTH if
+  // any LABEL.description exceeds 100 characters. The operator sees
+  // "Could not open package review" and the flow dead-ends. Verified
+  // once end-to-end by exercising every modal path (request_changes,
+  // reject, expand_pack) so the next long description cannot slip in.
+  const assetFixture = [
+    { asset_id: 'a1', name: 'Rail Rifle', description: 'Long description that is well within the Discord cap.' },
+    { asset_id: 'a2', name: 'Arc Launcher', description: 'Another descriptive but short description.' },
+  ];
+  const contexts = [
+    { decision: 'request_changes', productSlug: 'fantasy-scythe-pack', manifestHashPrefix: 'a'.repeat(16) },
+    { decision: 'reject', productSlug: 'fantasy-scythe-pack', manifestHashPrefix: 'a'.repeat(16) },
+    { decision: 'expand_pack', productSlug: 'fantasy-scythe-pack', manifestHashPrefix: 'a'.repeat(16) },
+  ];
+  for (const context of contexts) {
+    const modal = buildDigitalAssetReviewModal(context, assetFixture);
+    assert.ok(modal, `modal must exist for ${context.decision}`);
+    for (const component of modal.components) {
+      if (component?.type === 18 && typeof component.description === 'string') {
+        assert.ok(
+          component.description.length <= 100,
+          `label description for ${context.decision} must be <=100 chars; got ${component.description.length}: ${component.description}`,
+        );
+      }
+    }
+  }
+});
+
 test('prepares modal only after canonical package and operator validation', async () => {
   const archiveRoot = await createArchiveFixture();
   const modal = await prepareDigitalAssetReviewModal({

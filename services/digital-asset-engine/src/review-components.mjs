@@ -4,6 +4,23 @@ const STRING_SELECT = 3;
 const TEXT_INPUT = 4;
 const TEXT_DISPLAY = 10;
 const LABEL = 18;
+// Discord LABEL.description is capped at 100 characters. Violating it
+// rejects the whole modal with 50035 BASE_TYPE_BAD_LENGTH and the
+// operator just sees "Could not open package review". Build every
+// label through this helper so the next addition cannot slip past the
+// limit silently.
+const DISCORD_LABEL_DESCRIPTION_MAX = 100;
+function label({ labelText, description, component }) {
+  const result = { type: LABEL, label: labelText };
+  if (description) {
+    const trimmed = String(description).replace(/\s+/gu, ' ').trim();
+    result.description = trimmed.length > DISCORD_LABEL_DESCRIPTION_MAX
+      ? `${trimmed.slice(0, DISCORD_LABEL_DESCRIPTION_MAX - 1)}…`
+      : trimmed;
+  }
+  result.component = component;
+  return result;
+}
 const BUTTON_SECONDARY = 2;
 const BUTTON_SUCCESS = 3;
 const BUTTON_DANGER = 4;
@@ -149,9 +166,8 @@ function assetSelect(assets) {
     throw new Error('Discord package feedback supports between 1 and 25 assets.');
   }
   const width = Math.max(2, String(assets.length).length);
-  return {
-    type: LABEL,
-    label: 'Which assets need changes?',
+  return label({
+    labelText: 'Which assets need changes?',
     description: 'Select one or more numbered assets. Unselected assets are accepted for this revision.',
     component: {
       type: STRING_SELECT,
@@ -166,13 +182,12 @@ function assetSelect(assets) {
         description: String(asset.description || 'View the matching numbered preview in the thread.').slice(0, 100),
       })),
     },
-  };
+  });
 }
 
 function reasonInput(requestingChanges) {
-  return {
-    type: LABEL,
-    label: requestingChanges ? 'What should be changed?' : 'Why is this pack rejected?',
+  return label({
+    labelText: requestingChanges ? 'What should be changed?' : 'Why is this pack rejected?',
     description: requestingChanges
       ? 'One shared instruction may cover every selected asset.'
       : 'Explain why this release should not proceed.',
@@ -187,14 +202,13 @@ function reasonInput(requestingChanges) {
       max_length: 1000,
       required: true,
     },
-  };
+  });
 }
 
 function assetPlansInput() {
-  return {
-    type: LABEL,
-    label: 'What assets should be added?',
-    description: 'One asset per line, format: Name - Description. Up to 10. Each new asset inherits the pack\'s existing style.',
+  return label({
+    labelText: 'What assets should be added?',
+    description: 'One per line: Name - Description. Up to 10. Inherits existing style.',
     component: {
       type: TEXT_INPUT,
       custom_id: 'asset_plans',
@@ -204,7 +218,7 @@ function assetPlansInput() {
       max_length: 2000,
       required: true,
     },
-  };
+  });
 }
 
 export function buildDigitalAssetReviewModal(request, assets = [], options = {}) {

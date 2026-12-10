@@ -110,6 +110,8 @@ import {
   recoverMarketplaceSetupJobs,
 } from '../../digital-asset-engine/src/marketplace-setup.mjs';
 import { recoverItchPublicationJobs } from '../../digital-asset-engine/src/itch-publication-job.mjs';
+import { backfillDigitalAssetPackCards } from '../../digital-asset-engine/src/pack-card-backfill.mjs';
+import { discordRequest as digitalAssetDiscordRequest } from '../../digital-asset-engine/src/discord-review.mjs';
 import {
   buildItchThemeFeedbackModal,
   buildItchThemeReviewEmbeds,
@@ -1518,6 +1520,22 @@ export async function runLiveDiscordBot(config) {
               description: 'Discord bot up and running on Mac Mini.',
             }));
           }
+          // Backfill digital-asset pack review cards so packs posted
+          // before this deploy pick up new button layouts (Expand Pack,
+          // post-publish iteration buttons) without operator action.
+          // Fire-and-forget so the gateway main loop isn't blocked; the
+          // backfill is internally rate-limited.
+          Promise.resolve().then(() => backfillDigitalAssetPackCards({
+            runtimeConfig: config,
+            discordRequest: digitalAssetDiscordRequest,
+          })).then((result) => {
+            process.stdout.write(
+              `Pack card backfill: ${result.patched}/${result.attempted} patched, `
+              + `${result.skipped} skipped, ${result.errors} errors (${result.reason}).\n`,
+            );
+          }).catch((error) => {
+            process.stderr.write(`Pack card backfill failed: ${error.message}\n`);
+          });
           return;
         }
 
