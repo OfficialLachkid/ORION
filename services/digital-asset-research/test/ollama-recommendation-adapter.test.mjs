@@ -79,13 +79,20 @@ function recommendation() {
         lighting: 'readable high-contrast glow',
         background: 'transparent',
         chroma_key: '#ff00ff',
-        assets: [{
-          asset_key: 'energy-impact',
-          name: 'Energy Impact',
-          kind: 'effect',
-          description: 'An original animated energy impact.',
-          prompt_notes: [],
-        }],
+        assets: [
+          { asset_key: 'energy-impact', name: 'Energy Impact', kind: 'effect',
+            description: 'An original animated energy impact burst.', prompt_notes: [] },
+          { asset_key: 'plasma-slash', name: 'Plasma Slash', kind: 'effect',
+            description: 'A horizontal plasma slash arc effect.', prompt_notes: [] },
+          { asset_key: 'ion-ring', name: 'Ion Ring', kind: 'effect',
+            description: 'An expanding ion ring shockwave.', prompt_notes: [] },
+          { asset_key: 'thunder-strike', name: 'Thunder Strike', kind: 'effect',
+            description: 'A vertical thunder strike bolt effect.', prompt_notes: [] },
+          { asset_key: 'void-tear', name: 'Void Tear', kind: 'effect',
+            description: 'A tear-shaped void rip opening effect.', prompt_notes: [] },
+          { asset_key: 'nova-burst', name: 'Nova Burst', kind: 'effect',
+            description: 'A radial nova burst with falloff rays.', prompt_notes: [] },
+        ],
       },
       commercial: {
         base_price: { amount: 3.99, currency: 'EUR' },
@@ -372,10 +379,16 @@ test('adapter rejects a proposal whose EUR/asset is far outside the competitor-m
   overpriced.opportunity.evidence = pricedEvidence.map((item) => ({
     label: `rank ${item.current_rank}: ${item.title}`, source: item.listing_url, observed_at: item.observed_at,
   }));
+  // Six named scythes (not placeholders): meets the min-6 floor so this
+  // test genuinely exercises the pricing-band rejection and not the
+  // minimum-asset rejection that lands later in validation.
   overpriced.opportunity.generation.assets = [
-    { asset_key: 'scythe-1', name: 'Scythe 1', kind: 'sprite', description: 'One scythe.', prompt_notes: [] },
-    { asset_key: 'scythe-2', name: 'Scythe 2', kind: 'sprite', description: 'Two scythe.', prompt_notes: [] },
-    { asset_key: 'scythe-3', name: 'Scythe 3', kind: 'sprite', description: 'Three scythe.', prompt_notes: [] },
+    { asset_key: 'war-scythe', name: 'War Scythe', kind: 'sprite', description: 'Heavy two-handed war scythe with reinforced haft.', prompt_notes: [] },
+    { asset_key: 'reaper-scythe', name: "Reaper's Scythe", kind: 'sprite', description: 'Ornate reaper scythe with skull motif on the base.', prompt_notes: [] },
+    { asset_key: 'blood-harvest', name: 'Blood Harvest', kind: 'sprite', description: 'Serrated crimson blade for horror-themed packs.', prompt_notes: [] },
+    { asset_key: 'spirit-scythe', name: 'Spirit Scythe', kind: 'sprite', description: 'Ethereal translucent blade with faint glow.', prompt_notes: [] },
+    { asset_key: 'ritual-scythe', name: 'Ritual Scythe', kind: 'sprite', description: 'Ceremonial scythe engraved with ritual runes.', prompt_notes: [] },
+    { asset_key: 'harvester-scythe', name: "Harvester's Scythe", kind: 'sprite', description: 'Practical farmer scythe with worn wooden grip.', prompt_notes: [] },
   ];
   overpriced.opportunity.commercial.base_price = { amount: 4.99, currency: 'EUR' };
   await assert.rejects(generateResearchRecommendation({
@@ -396,16 +409,16 @@ test('JSON schema requires at least 32x32 asset dimensions to keep output readab
 });
 
 test('adapter rejects placeholder asset names like "Item Icon 1" before they ever reach generation', async () => {
-  // At 16x16/32x32 the image model has no recognizable shape to render
-  // when asset names are generic ("Item 1"). The operator approval card
-  // showed placeholder names landing as weird noise sprites; this
-  // rejection forces concrete object names before the operator is asked
-  // to approve.
+  // At 32x32 the image model still needs a recognizable shape to
+  // render. Generic names ("Item 1") landed as pixel noise on the
+  // operator approval card; this check forces concrete object names
+  // before the operator is asked to approve.
   const placeholder = recommendation();
-  placeholder.opportunity.generation.assets = [
-    { asset_key: 'item-1', name: 'Item 1', kind: 'icon', description: 'A themed item icon.', prompt_notes: [] },
-    { asset_key: 'item-2', name: 'Item Icon 2', kind: 'icon', description: 'A themed item icon.', prompt_notes: [] },
-  ];
+  placeholder.opportunity.generation.assets = placeholder.opportunity.generation.assets.map(
+    (asset, index) => (index < 2
+      ? { ...asset, name: index === 0 ? 'Item 1' : 'Item Icon 2' }
+      : asset),
+  );
   await assert.rejects(generateResearchRecommendation({
     report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
     model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
@@ -418,9 +431,9 @@ test('adapter rejects placeholder asset names like "Item Icon 1" before they eve
 
 test('adapter rejects assets whose description is empty or a one-word placeholder', async () => {
   const vague = recommendation();
-  vague.opportunity.generation.assets = [
-    { asset_key: 'red-potion', name: 'Red Potion', kind: 'icon', description: 'icon', prompt_notes: [] },
-  ];
+  vague.opportunity.generation.assets = vague.opportunity.generation.assets.map(
+    (asset, index) => (index === 0 ? { ...asset, description: 'icon' } : asset),
+  );
   await assert.rejects(generateResearchRecommendation({
     report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
     model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
@@ -429,4 +442,35 @@ test('adapter rejects assets whose description is empty or a one-word placeholde
       message: { content: JSON.stringify(vague) },
     }), { status: 200 }),
   }), /concrete description of what the image shows/u);
+});
+
+test('adapter rejects a new-product proposal with fewer than 6 assets', async () => {
+  // A 2-3 asset "pack" is weaker than any serious competitor and tanks
+  // perceived value on the storefront. This gate runs for new_product
+  // only; extensions are exempt because they ride on a parent pack.
+  const tiny = recommendation();
+  tiny.opportunity.generation.assets = tiny.opportunity.generation.assets.slice(0, 3);
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(tiny) },
+    }), { status: 200 }),
+  }), /must contain at least 6 assets; this proposal lists 3/u);
+});
+
+test('system prompt tells the model to produce at least 6 assets for new packs', async () => {
+  let systemMessage = '';
+  await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      systemMessage = body.messages[0].content;
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(recommendation()) } }), { status: 200 });
+    },
+  });
+  assert.match(systemMessage, /at least 6 distinct assets/u);
 });

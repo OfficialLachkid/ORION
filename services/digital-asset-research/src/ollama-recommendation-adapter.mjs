@@ -226,6 +226,7 @@ export function computeEvidencePricingBenchmark(citedRows) {
 
 const PRICING_BENCHMARK_LOWER = 0.5;
 const PRICING_BENCHMARK_UPPER = 1.5;
+const MINIMUM_NEW_PACK_ASSETS = 6;
 
 function assertProposedPriceAgainstBenchmark(recommendation, citedRows) {
   const benchmark = computeEvidencePricingBenchmark(citedRows);
@@ -348,6 +349,20 @@ function validateRecommendation(content, options) {
   ].join(' '))) {
     throw new Error('The recommendation claimed a marketplace metric unavailable to this source adapter.');
   }
+  // New-pack opportunities need enough assets to feel like a pack
+  // worth buying. A 2-3 asset "pack" is weaker than any serious
+  // competitor and tanks perceived value on the storefront. Extensions
+  // of existing products are intentionally exempt because they already
+  // ride on top of a parent pack.
+  if (recommendation.action === 'new_product') {
+    const assetCount = recommendation.opportunity.generation.assets.length;
+    if (assetCount < MINIMUM_NEW_PACK_ASSETS) {
+      throw new Error(
+        `A new asset pack must contain at least ${MINIMUM_NEW_PACK_ASSETS} assets; this proposal lists ${assetCount}. `
+        + `Buyers compare against established packs on the marketplace and pass over 2-3 asset bundles.`,
+      );
+    }
+  }
   // Placeholder asset names like "Item 1", "Item Icon 2", "Asset 3",
   // "Sprite 1" give the image model nothing to anchor a recognizable
   // shape on, so the output reads as noise at 32x32. Force the
@@ -422,6 +437,7 @@ export async function generateResearchRecommendation(options) {
     'Do not claim sales, downloads, revenue, purchases, or conversion rates.',
     'Do not cite brands, copyrighted franchises, or facts absent from the evidence.',
     'Because this is one source and two snapshots, demand cannot be high and confidence must be an integer from 20 to 60.',
+    `For a new product, the pack must contain at least ${MINIMUM_NEW_PACK_ASSETS} distinct assets; smaller bundles are not competitive on the marketplace.`,
     'The opportunity field must conform to ORION ProductOpportunity schema_version 1.0 and status validated.',
     'Set generation medium to pixel art, background to transparent, and chroma_key to #ff00ff.',
     'Set currency to EUR, marketplace_candidates to ["itch.io"], cross_marketplace_evidence to weak, and ip_risk to low.',
