@@ -117,7 +117,7 @@ export function buildMarketplaceSetupEmbeds(state) {
     : state.status === 'awaiting_theme_approval'
       ? 'The draft and buyer download are verified. Review the locally proposed storefront theme; publication remains blocked until that theme is approved, applied, and verified.'
     : state.status === 'failed'
-      ? `The setup stopped safely and nothing was published. ${String(state.error || '').split('\n')[0].slice(0, 900)}`
+      ? `The setup stopped safely and nothing was published. ${String(state.error || '').replace(/\s+/gu, ' ').trim().slice(0, 1800)}`
       : state.status === 'running'
         ? state.phase === 'apply_theme'
           ? 'ORION is applying the approved storefront theme, verifying desktop and mobile, and preparing the separate publication gate.'

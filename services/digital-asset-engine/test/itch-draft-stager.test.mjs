@@ -7,8 +7,10 @@ import { resolve } from 'node:path';
 import {
   buildDraftEligibilityRunCode,
   buildItchDraftRunCode,
+  buildItchLoginRequiredMessage,
   buildItchProjectDiscoveryRunCode,
   buildVerifyRunCode,
+  isLoginRequiredBrowserResult,
   renderItchDescriptionHtml,
   renderItchDescriptionText,
   stageItchDraft,
@@ -116,6 +118,68 @@ async function addReleaseCandidate(fixture) {
   ]);
   return { candidateRoot, manifest, listing };
 }
+
+test('login_required browser result is recognised by the helper', () => {
+  // The automation profile lives in its own Chrome directory; a login status
+  // from any browser-code step means the operator signed in somewhere else.
+  assert.equal(isLoginRequiredBrowserResult({ status: 'login_required' }), true);
+  assert.equal(isLoginRequiredBrowserResult({ status: 'existing_project' }), false);
+  assert.equal(isLoginRequiredBrowserResult(null), false);
+});
+
+test('login-required message names the automation profile and the exact command to log into it', () => {
+  // Users assume logging into itch.io on their regular browser is enough.
+  // The message must explain that it is NOT, and give them a one-line fix.
+  const message = buildItchLoginRequiredMessage({
+    profileDir: '/Users/dev/.orion/playwright-profile-itch',
+    sessionName: 'orion-itch-neon-plasma-armory',
+  });
+  assert.match(message, /separate Chrome profile/u);
+  assert.match(message, /playwright-cli -s orion-itch-neon-plasma-armory open/u);
+  assert.match(message, /--profile \/Users\/dev\/\.orion\/playwright-profile-itch/u);
+  assert.match(message, /--headed/u);
+  assert.match(message, /ITCH_PLAYWRIGHT_PROFILE/u);
+});
+
+test('login-required thrown by project discovery surfaces the actionable message, not the raw JSON', async () => {
+  // Before this fix, a login_required result dumped the raw status JSON
+  // into Discord and the operator had no steps to follow.
+  const fixture = await createFixture();
+  const cliRunner = (_executable, args) => {
+    const isBrowserCode = args.includes('run-code');
+    if (!isBrowserCode) return { ok: true, stdout: '', stderr: '' };
+    const code = suppliedBrowserCode(args);
+    const status = browserStatus(code);
+    if (status === 'discovery') {
+      return {
+        ok: true,
+        stdout: JSON.stringify({ result: JSON.stringify({
+          status: 'login_required',
+          url: 'https://itch.io/login?return_to=https%3A%2F%2Fitch.io%2Fdashboard',
+        }) }),
+        stderr: '',
+      };
+    }
+    return {
+      ok: true,
+      stdout: JSON.stringify({ result: JSON.stringify({ status, url: 'https://itch.io/game/edit/12345' }) }),
+      stderr: '',
+    };
+  };
+  await assert.rejects(stageItchDraft({
+    outputRoot: fixture.outputRoot,
+    slug: fixture.product.slug,
+    store: fixture.store,
+    profileDir: fixture.outputRoot,
+    sessionName: 'orion-itch-stage-test',
+    cliRunner,
+  }), (error) => {
+    assert.match(error.message, /not signed in inside the automation browser/u);
+    assert.match(error.message, /playwright-cli -s orion-itch-stage-test open/u);
+    assert.doesNotMatch(error.message, /project discovery failed/u);
+    return true;
+  });
+});
 
 test('Playwright draft preparation includes listing fields and exact price controls', () => {
   const code = buildItchDraftRunCode({

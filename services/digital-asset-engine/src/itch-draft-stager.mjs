@@ -37,6 +37,24 @@ export function expandHomeDirectory(path) {
   return resolve(value);
 }
 
+const DEFAULT_ITCH_PROFILE_HINT = '~/.orion/playwright-profile-itch';
+
+export function buildItchLoginRequiredMessage({ profileDir, sessionName } = {}) {
+  const profile = profileDir || DEFAULT_ITCH_PROFILE_HINT;
+  const session = sessionName || 'orion-itch-<product-slug>';
+  return [
+    'itch.io session is not signed in inside the automation browser.',
+    'The retry drives a separate Chrome profile — logging in on your normal browser does not share cookies with it.',
+    'Fix: log in once inside the automation profile, then press Retry.',
+    `Command: playwright-cli -s ${session} open "https://itch.io/login?return_to=https%3A%2F%2Fitch.io%2Fdashboard" --browser chrome --persistent --profile ${profile} --headed`,
+    '(override the profile path with env var ITCH_PLAYWRIGHT_PROFILE)',
+  ].join(' ');
+}
+
+export function isLoginRequiredBrowserResult(details) {
+  return Boolean(details && details.status === 'login_required');
+}
+
 function runnerResult(executable, args, result) {
   return {
     executable,
@@ -687,6 +705,9 @@ async (page) => {
         slug: product.slug,
       }), 3);
       if (!['existing_project', 'new_project_form'].includes(discovery.details.status)) {
+        if (isLoginRequiredBrowserResult(discovery.details)) {
+          throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+        }
         throw new Error(`itch.io project discovery failed (${discovery.details.status || 'unknown'}): ${diagnostic(discovery)}`);
       }
       publicUrl = normalizeItchUrl(discovery.details.publicUrl).toString();
@@ -719,6 +740,9 @@ async (page) => {
       }), 3);
       const expectedStatus = save ? 'submitted' : 'prepared';
       if (prepared.details.status !== expectedStatus) {
+        if (isLoginRequiredBrowserResult(prepared.details)) {
+          throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+        }
         throw new Error(`itch.io draft preparation failed (${prepared.details.status || 'unknown'}): ${diagnostic(prepared)}`);
       }
       return prepared;

@@ -9,10 +9,12 @@ import { buildDistributionReviewEmbeds } from './distribution-review.mjs';
 import {
   buildDeleteScreenshotRunCode,
   buildItchDraftRunCode,
+  buildItchLoginRequiredMessage,
   buildMediaStateRunCode,
   buildMediaTriggerRunCode,
   buildScreenshotCountRunCode,
   buildVerifyRunCode,
+  isLoginRequiredBrowserResult,
 } from './itch-draft-stager.mjs';
 import { resolvePackagedRelease } from './packaged-release.mjs';
 
@@ -320,6 +322,9 @@ export async function publishApprovedItchRelease(options) {
         expectedTitle: product.title,
       }));
       if (preflight.status !== 'ready') {
+        if (isLoginRequiredBrowserResult(preflight)) {
+          throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+        }
         throw new Error(`itch.io update preflight failed: ${JSON.stringify(preflight.checks || {})}`);
       }
 
@@ -390,6 +395,9 @@ export async function publishApprovedItchRelease(options) {
         save: true,
       }));
       if (submitted.status !== 'submitted') {
+        if (isLoginRequiredBrowserResult(submitted)) {
+          throw new Error(buildItchLoginRequiredMessage({ profileDir, sessionName }));
+        }
         throw new Error(`itch.io update listing was not saved (${submitted.status || 'unknown'}).`);
       }
       const editorScreenshotPath = resolve(productRoot, 'review', 'itch-update-editor.png');
