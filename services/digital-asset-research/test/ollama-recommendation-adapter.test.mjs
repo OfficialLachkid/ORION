@@ -387,3 +387,46 @@ test('adapter rejects a proposal whose EUR/asset is far outside the competitor-m
     }), { status: 200 }),
   }), /outside the \[.*\] EUR\/asset band/u);
 });
+
+test('JSON schema requires at least 32x32 asset dimensions to keep output readable', () => {
+  const schema = buildResearchRecommendationJsonSchema({ evidence: evidence() }, []);
+  const gen = schema.properties.opportunity.properties.generation.properties;
+  assert.equal(gen.width.minimum, 32, 'width must be at least 32px');
+  assert.equal(gen.height.minimum, 32, 'height must be at least 32px');
+});
+
+test('adapter rejects placeholder asset names like "Item Icon 1" before they ever reach generation', async () => {
+  // At 16x16/32x32 the image model has no recognizable shape to render
+  // when asset names are generic ("Item 1"). The operator approval card
+  // showed placeholder names landing as weird noise sprites; this
+  // rejection forces concrete object names before the operator is asked
+  // to approve.
+  const placeholder = recommendation();
+  placeholder.opportunity.generation.assets = [
+    { asset_key: 'item-1', name: 'Item 1', kind: 'icon', description: 'A themed item icon.', prompt_notes: [] },
+    { asset_key: 'item-2', name: 'Item Icon 2', kind: 'icon', description: 'A themed item icon.', prompt_notes: [] },
+  ];
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(placeholder) },
+    }), { status: 200 }),
+  }), /name the actual object, not a placeholder/u);
+});
+
+test('adapter rejects assets whose description is empty or a one-word placeholder', async () => {
+  const vague = recommendation();
+  vague.opportunity.generation.assets = [
+    { asset_key: 'red-potion', name: 'Red Potion', kind: 'icon', description: 'icon', prompt_notes: [] },
+  ];
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(vague) },
+    }), { status: 200 }),
+  }), /concrete description of what the image shows/u);
+});

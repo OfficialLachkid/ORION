@@ -51,8 +51,8 @@ const opportunitySchema = strictObject({
   generation: strictObject({
     medium: { type: 'string', const: 'pixel art' },
     perspective: nonEmptyString,
-    width: { type: 'integer', minimum: 8, maximum: 4096 },
-    height: { type: 'integer', minimum: 8, maximum: 4096 },
+    width: { type: 'integer', minimum: 32, maximum: 4096 },
+    height: { type: 'integer', minimum: 32, maximum: 4096 },
     source_width: { type: 'integer', minimum: 64, maximum: 4096 },
     source_height: { type: 'integer', minimum: 64, maximum: 4096 },
     max_palette_colors: { type: 'integer', minimum: 2, maximum: 256 },
@@ -347,6 +347,28 @@ function validateRecommendation(content, options) {
     ...recommendation.rationale,
   ].join(' '))) {
     throw new Error('The recommendation claimed a marketplace metric unavailable to this source adapter.');
+  }
+  // Placeholder asset names like "Item 1", "Item Icon 2", "Asset 3",
+  // "Sprite 1" give the image model nothing to anchor a recognizable
+  // shape on, so the output reads as noise at 32x32. Force the
+  // recommendation to name the actual object (e.g. "Red Health
+  // Potion", "War Scythe") before approval.
+  const placeholderNamePattern = /^(?:item|item icon|asset|sprite|icon|tile|sheet|element|graphic)\s*\d+$/iu;
+  const placeholderAssets = (recommendation.opportunity.generation.assets || [])
+    .filter((asset) => placeholderNamePattern.test(String(asset.name || '').trim()));
+  if (placeholderAssets.length) {
+    const sample = placeholderAssets.slice(0, 3).map((asset) => `"${asset.name}"`).join(', ');
+    throw new Error(`Asset names must name the actual object, not a placeholder (${sample}). Rename them to the concrete item they depict.`);
+  }
+  const genericDescriptionPattern = /^(?:asset|sprite|icon|item|graphic|placeholder)\s*(?:\d+)?\.?$/iu;
+  const vagueDescriptionAssets = (recommendation.opportunity.generation.assets || [])
+    .filter((asset) => {
+      const text = String(asset.description || '').trim();
+      return !text || text.length < 10 || genericDescriptionPattern.test(text);
+    });
+  if (vagueDescriptionAssets.length) {
+    const sample = vagueDescriptionAssets.slice(0, 3).map((asset) => `"${asset.name}"`).join(', ');
+    throw new Error(`Every asset needs a concrete description of what the image shows (${sample}). Placeholder or near-empty descriptions give the model nothing to draw.`);
   }
   // When enough cited listings expose a parseable price and an inferable
   // pack size, reject a proposed EUR/asset that falls outside the band set
