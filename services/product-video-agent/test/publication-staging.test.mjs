@@ -1,11 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   PublicationStagingRouter,
   createPublicationStagingClient,
 } from '../src/publication-staging.mjs';
 import { SupabasePublicationStaging } from '../src/supabase-publication-staging.mjs';
 import { R2PublicationUncertainError } from '../src/r2-publication-staging.mjs';
+import {
+  R2PublicationUsageGuard,
+  R2UsageCircuitOpenError,
+} from '../src/r2-publication-usage.mjs';
 
 test('publication staging preserves Supabase behavior while R2 is disabled', () => {
   const staging = createPublicationStagingClient({
@@ -108,4 +115,52 @@ test('publication staging never falls back after an ambiguous R2 write', async (
 
   await assert.rejects(() => router.stageFile({ filePath: '/tmp/video.mp4' }), /uncertain/u);
   assert.equal(fallbackCalls, 0);
+});
+
+test('circuit-open R2 upload falls back to Supabase within the daily byte budget', async (t) => {
+  const fileSizeBytes = 12_000_000;
+  const dailyLimitBytes = 50_000_000;
+  const usageDir = await mkdtemp(join(tmpdir(), 'orion-r2-usage-'));
+  t.after(() => rm(usageDir, { recursive: true, force: true }));
+  const usageGuard = new R2PublicationUsageGuard({
+    usageDir,
+    now: () => new Date('2026-12-01T12:00:00.000Z'),
+  });
+  await usageGuard.recordOperation({
+    operation: 'supabase_fallback',
+    classType: 'fallback',
+    objectPath: 'buffer/earlier-fallback.mp4',
+    bytes: 38_000_000,
+  });
+  let fallbackCalls = 0;
+  const router = new PublicationStagingRouter({
+    primary: {
+      stageFile: async () => {
+        throw new R2UsageCircuitOpenError('R2 circuit is open.');
+      },
+    },
+    fallback: {
+      stageFile: async () => {
+        fallbackCalls += 1;
+        return {
+          provider: 'supabase',
+          objectPath: 'buffer/fallback-video.mp4',
+          publicUrl: 'https://project.supabase.co/storage/v1/object/public/buffer/fallback-video.mp4',
+        };
+      },
+    },
+    usageGuard,
+    fallbackEnabled: true,
+    fallbackDailyMaxBytes: dailyLimitBytes,
+    statImpl: async () => ({ size: fileSizeBytes }),
+  });
+
+  const staged = await router.stageFile({ filePath: '/tmp/video.mp4' });
+  const usage = await usageGuard.readLocalUsage();
+
+  assert.equal(fallbackCalls, 1);
+  assert.equal(usage.fallbackBytesToday, dailyLimitBytes);
+  assert.equal(staged.provider, 'supabase_fallback');
+  assert.equal(staged.r2FailureCode, 'r2_usage_circuit_open');
+  assert.equal(staged.objectPath, 'buffer/fallback-video.mp4');
 });

@@ -261,7 +261,7 @@ export function createBufferApiClient(runtimeEnv = {}, options = {}) {
   });
 }
 
-export function createSupabaseStagingClient(runtimeEnv = {}, options = {}) {
+export function createBufferPublicationStagingClient(runtimeEnv = {}, options = {}) {
   return createPublicationStagingClient(runtimeEnv, {
     ...options,
     supabaseBucketName: runtimeEnv.BUFFER_STAGING_BUCKET,
@@ -354,7 +354,7 @@ export async function publishBufferVideo({
   onStaged = null,
   onInitialized = null,
 }) {
-  const staging = stagingClient || createSupabaseStagingClient(runtimeEnv, {
+  const staging = stagingClient || createBufferPublicationStagingClient(runtimeEnv, {
     accountKey: publication.account_key,
   });
   const prepared = await prepareBufferPublication({
@@ -480,7 +480,7 @@ export async function fetchBufferPublicationStatus({
   stagingClient = null,
   bufferClient = createBufferApiClient(runtimeEnv),
 }) {
-  const staging = stagingClient || createSupabaseStagingClient(runtimeEnv, {
+  const staging = stagingClient || createBufferPublicationStagingClient(runtimeEnv, {
     accountKey: publication.account_key,
   });
   const buffer = resolveBufferConfig(target);

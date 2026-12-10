@@ -22,7 +22,7 @@ import {
 import {
   BufferPublicationUncertainError,
   BufferPublicationValidationError,
-  createSupabaseStagingClient,
+  createBufferPublicationStagingClient,
   fetchBufferPublicationStatus,
   publishBufferVideo,
 } from '../../../../src/buffer-publication-executor.mjs';
@@ -280,7 +280,7 @@ export async function resolveTikTokLifecycleAction(options = {}, dependencies = 
 export async function provisionBufferStaging(options = {}, dependencies = {}) {
   const runtimeConfig = dependencies.runtimeConfig || loadRuntimeConfig();
   const stagingClient = dependencies.stagingClient
-    || createSupabaseStagingClient(runtimeConfig.env || {});
+    || createBufferPublicationStagingClient(runtimeConfig.env || {});
   return stagingClient.provisionBucket();
 }
 
@@ -297,7 +297,7 @@ export async function cleanupBufferStaging(options = {}, dependencies = {}) {
   const runtimeConfig = dependencies.runtimeConfig || loadRuntimeConfig();
   const store = dependencies.publicationStore || createPublicationStore(runtimeConfig);
   const stagingClient = dependencies.stagingClient
-    || createSupabaseStagingClient(runtimeConfig.env || {});
+    || createBufferPublicationStagingClient(runtimeConfig.env || {});
   const publications = await store.fetchPublicationsByPlatform({
     platform: TIKTOK_VIDEO_PLATFORM,
     order: 'created_at.asc',
