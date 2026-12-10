@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import {
   buildResearchRecommendationJsonSchema,
   computeEvidencePricingBenchmark,
+  detectEvidencePriceCurrency,
   generateResearchRecommendation,
   inferEvidencePackSize,
+  normaliseEvidencePriceToEur,
+  parseEvidencePrice,
   parseEvidencePriceAmount,
 } from '../src/ollama-recommendation-adapter.mjs';
 
@@ -328,6 +331,46 @@ test('parseEvidencePriceAmount handles common itch.io price formats and skips fr
   assert.equal(parseEvidencePriceAmount(null), null);
 });
 
+test('detectEvidencePriceCurrency distinguishes USD, EUR, GBP, JPY, CAD, AUD and returns null when absent', () => {
+  // itch.io's visible price_text depends on the viewer locale, so the
+  // nightly scraper can see any of these in the wild. Without currency
+  // detection a "$4.99" sample and a "EUR 4.99" sample would get
+  // compared as if they were the same unit.
+  assert.equal(detectEvidencePriceCurrency('$4.99'), 'USD');
+  assert.equal(detectEvidencePriceCurrency('USD 4.99'), 'USD');
+  assert.equal(detectEvidencePriceCurrency('€4.99'), 'EUR');
+  assert.equal(detectEvidencePriceCurrency('EUR 4.99'), 'EUR');
+  assert.equal(detectEvidencePriceCurrency('4,99 €'), 'EUR');
+  assert.equal(detectEvidencePriceCurrency('£3.50'), 'GBP');
+  assert.equal(detectEvidencePriceCurrency('¥500'), 'JPY');
+  // C$ / A$ disambiguate CAD and AUD from plain USD.
+  assert.equal(detectEvidencePriceCurrency('C$6.00'), 'CAD');
+  assert.equal(detectEvidencePriceCurrency('A$7.50'), 'AUD');
+  // Plain number with no symbol cannot anchor a benchmark.
+  assert.equal(detectEvidencePriceCurrency('4.99'), null);
+  assert.equal(detectEvidencePriceCurrency(''), null);
+});
+
+test('parseEvidencePrice returns both amount and detected currency', () => {
+  assert.deepEqual(parseEvidencePrice('$4.99'), { amount: 4.99, currency: 'USD' });
+  assert.deepEqual(parseEvidencePrice('€4.99'), { amount: 4.99, currency: 'EUR' });
+  assert.deepEqual(parseEvidencePrice('£3.50'), { amount: 3.50, currency: 'GBP' });
+  // Unparseable or symbol-less rows are null, not zero.
+  assert.equal(parseEvidencePrice('4.99'), null);
+  assert.equal(parseEvidencePrice('FREE'), null);
+});
+
+test('normaliseEvidencePriceToEur converts USD/GBP/JPY to EUR via the static FX table', () => {
+  // Exact numbers depend on the hardcoded FX constants. Tune the
+  // assertions along with FX_TO_EUR if those rates are updated.
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(10, 'EUR') - 10) < 1e-6);
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(10, 'USD') - 9) < 1e-6);
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(10, 'GBP') - 11.5) < 1e-6);
+  assert.ok(Math.abs(normaliseEvidencePriceToEur(1000, 'JPY') - 6.5) < 1e-6);
+  assert.equal(normaliseEvidencePriceToEur(10, 'XXX'), null);
+  assert.equal(normaliseEvidencePriceToEur(0, 'USD'), null);
+});
+
 test('inferEvidencePackSize picks the largest plausible count and skips years / dimensions', () => {
   // Competitors state asset counts in their titles or summaries. A pack
   // size is required to turn a sticker price into a per-asset benchmark.
@@ -341,7 +384,7 @@ test('inferEvidencePackSize picks the largest plausible count and skips years / 
   assert.equal(inferEvidencePackSize('No numbers here', ''), null);
 });
 
-test('computeEvidencePricingBenchmark needs at least two benchmarkable samples', () => {
+test('computeEvidencePricingBenchmark needs at least two benchmarkable samples and normalises to EUR', () => {
   const one = [{ price_text: '$4.99', title: '20 assets' }];
   const two = [
     { price_text: '$4.99', title: '20 assets' },
@@ -351,8 +394,26 @@ test('computeEvidencePricingBenchmark needs at least two benchmarkable samples',
   const benchmark = computeEvidencePricingBenchmark(two);
   assert.equal(benchmark.benchmarkable, true);
   assert.equal(benchmark.sampleCount, 2);
-  // Median of [4.99/20, 9.99/100] = median of [0.2495, 0.0999] = 0.1747
-  assert.ok(Math.abs(benchmark.medianPerAsset - 0.17470) < 0.0001);
+  assert.deepEqual(benchmark.currencies, ['USD']);
+  // Samples are USD, normalised to EUR at 0.90: median of
+  // [(4.99*0.90)/20, (9.99*0.90)/100] = median of [0.22455, 0.08991]
+  // = 0.157230.
+  assert.ok(Math.abs(benchmark.medianPerAsset - 0.157230) < 0.0001);
+});
+
+test('computeEvidencePricingBenchmark can mix USD and EUR samples by normalising each to EUR', () => {
+  // Before FX normalisation, "$4.99" and "EUR 4.99" would have been
+  // averaged as if identical. With FX, USD 4.99 -> EUR 4.491.
+  const mixed = [
+    { price_text: '$4.99', title: '20 assets' },
+    { price_text: 'EUR 9.99', title: '100 assets' },
+  ];
+  const benchmark = computeEvidencePricingBenchmark(mixed);
+  assert.equal(benchmark.benchmarkable, true);
+  assert.deepEqual([...benchmark.currencies].sort(), ['EUR', 'USD']);
+  // Median of [(4.99*0.90)/20, 9.99/100] = median of [0.22455, 0.0999]
+  // = 0.162225.
+  assert.ok(Math.abs(benchmark.medianPerAsset - 0.162225) < 0.0001);
 });
 
 test('adapter rejects a proposal whose EUR/asset is far outside the competitor-median band', async () => {

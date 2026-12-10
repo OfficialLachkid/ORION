@@ -168,10 +168,44 @@ function assertLocalEndpoint(value) {
   return url;
 }
 
-// Parse itch.io's visible price text ("$4.99", "€4.99", "4,99 €", "FREE",
-// "Name your own price") into a numeric amount, or null if the listing
-// is not comparable as a priced benchmark.
-export function parseEvidencePriceAmount(value) {
+// itch.io renders prices in whatever currency the viewer's locale has
+// resolved, so research observations can mix USD, EUR, GBP, JPY, CAD,
+// and AUD rows. Benchmarking against raw numeric values would treat
+// "$4.99" and "EUR 4.99" as equivalent, which they are not. Detect the
+// currency explicitly so computeEvidencePricingBenchmark can normalise
+// each sample to EUR before taking the median. "$" and "A$"/"C$" are
+// distinguished by the prefix so plain "$" defaults to USD instead of
+// collapsing into "unknown".
+// CAD/AUD must be tested before USD so "C$6" and "A$7" are not swallowed
+// by the plain "$" alternative in the USD pattern. Pure currency symbols
+// may be followed immediately by a digit ($4.99, €4.99) so no right
+// word-boundary; the code alternatives use \b to prevent "EURO" being
+// matched as EUR.
+const CURRENCY_PATTERNS = Object.freeze([
+  { currency: 'CAD', pattern: /(?:^|[^A-Z])(?:CAD\b|CA\$|C\$)/iu },
+  { currency: 'AUD', pattern: /(?:^|[^A-Z])(?:AUD\b|AU\$|A\$)/iu },
+  { currency: 'EUR', pattern: /\bEUR\b|€|\beuros?\b/iu },
+  { currency: 'GBP', pattern: /\bGBP\b|£|\bpounds?\b/iu },
+  { currency: 'JPY', pattern: /\bJPY\b|¥|\byen\b/iu },
+  { currency: 'USD', pattern: /\bUSD\b|\$|\bdollars?\b/iu },
+]);
+
+// Static reference rates: approximate EUR per 1 unit of each currency.
+// Precision does not matter for benchmarking inside a [0.5x, 1.5x] band
+// but currencies would still collapse without some normalisation. Tune
+// if the mix of observed marketplaces changes meaningfully.
+const FX_TO_EUR = Object.freeze({ EUR: 1, USD: 0.90, GBP: 1.15, JPY: 0.0065, CAD: 0.65, AUD: 0.60 });
+
+export function detectEvidencePriceCurrency(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  for (const { currency, pattern } of CURRENCY_PATTERNS) {
+    if (pattern.test(text)) return currency;
+  }
+  return null;
+}
+
+export function parseEvidencePrice(value) {
   const text = String(value || '').trim();
   if (!text) return null;
   if (/\b(?:free|name your own price|pay what you want|pwyw)\b/iu.test(text)) return null;
@@ -179,7 +213,21 @@ export function parseEvidencePriceAmount(value) {
   if (!numbers.length) return null;
   const first = numbers[0].replace(/,/gu, '.');
   const amount = Number(first);
-  return Number.isFinite(amount) && amount > 0 ? amount : null;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const currency = detectEvidencePriceCurrency(text);
+  if (!currency) return null;
+  return { amount, currency };
+}
+
+export function parseEvidencePriceAmount(value) {
+  const parsed = parseEvidencePrice(value);
+  return parsed ? parsed.amount : null;
+}
+
+export function normaliseEvidencePriceToEur(amount, currency) {
+  const rate = FX_TO_EUR[currency];
+  if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(rate) || rate <= 0) return null;
+  return amount * rate;
 }
 
 // Infer a competitor pack's asset count from its listing title/summary.
@@ -213,15 +261,25 @@ function median(values) {
 export function computeEvidencePricingBenchmark(citedRows) {
   const samples = [];
   for (const row of citedRows || []) {
-    const amount = parseEvidencePriceAmount(row?.price_text);
-    if (amount === null) continue;
+    const parsed = parseEvidencePrice(row?.price_text);
+    if (!parsed) continue;
+    const eurAmount = normaliseEvidencePriceToEur(parsed.amount, parsed.currency);
+    if (eurAmount === null) continue;
     const packSize = inferEvidencePackSize(row?.title, row?.summary);
     if (packSize === null) continue;
-    samples.push({ perAsset: amount / packSize, amount, packSize, title: row?.title || '' });
+    samples.push({
+      perAsset: eurAmount / packSize,
+      amountEur: eurAmount,
+      amount: parsed.amount,
+      currency: parsed.currency,
+      packSize,
+      title: row?.title || '',
+    });
   }
   if (samples.length < 2) return { benchmarkable: false, sampleCount: samples.length, samples };
   const medianPerAsset = median(samples.map((sample) => sample.perAsset));
-  return { benchmarkable: true, sampleCount: samples.length, medianPerAsset, samples };
+  const currencies = [...new Set(samples.map((sample) => sample.currency))];
+  return { benchmarkable: true, sampleCount: samples.length, medianPerAsset, currencies, samples };
 }
 
 const PRICING_BENCHMARK_LOWER = 0.5;
@@ -239,10 +297,14 @@ function assertProposedPriceAgainstBenchmark(recommendation, citedRows) {
   const upper = benchmark.medianPerAsset * PRICING_BENCHMARK_UPPER;
   if (proposedPerAsset < lower || proposedPerAsset > upper) {
     const fmt = (value) => Number(value).toFixed(2);
+    const currencyNote = Array.isArray(benchmark.currencies) && benchmark.currencies.length
+      ? ` (mixed from ${benchmark.currencies.join('/')}, normalised to EUR via static FX)`
+      : '';
     throw new Error(
       `Proposed price EUR ${fmt(proposed)} across ${assetCount} asset${assetCount === 1 ? '' : 's'} `
       + `is EUR ${fmt(proposedPerAsset)}/asset, outside the [${fmt(lower)}, ${fmt(upper)}] EUR/asset `
-      + `band set by ${benchmark.sampleCount} benchmarkable cited listings (median EUR ${fmt(benchmark.medianPerAsset)}/asset).`,
+      + `band set by ${benchmark.sampleCount} benchmarkable cited listings `
+      + `(median EUR ${fmt(benchmark.medianPerAsset)}/asset${currencyNote}).`,
     );
   }
 }
