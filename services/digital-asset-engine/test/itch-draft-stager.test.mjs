@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import {
   buildDraftEligibilityRunCode,
+  buildItchBrowserLockMessage,
   buildItchDraftRunCode,
   buildItchLoginRequiredMessage,
   buildItchProjectDiscoveryRunCode,
   buildVerifyRunCode,
+  isItchBrowserLockError,
   isLoginRequiredBrowserResult,
+  openItchBrowserWithLockRecovery,
   renderItchDescriptionHtml,
   renderItchDescriptionText,
   stageItchDraft,
@@ -428,6 +431,69 @@ test('creates a missing itch.io project before Butler upload and verifies the dr
   const butlerIndex = calls.findIndex((call) => call.args[0] === 'push');
   assert.ok(discoveryIndex >= 0);
   assert.ok(butlerIndex > discoveryIndex);
+});
+
+test('browser-lock recovery: detect error text, run close, and retry open once', () => {
+  // A stale Playwright daemon (left over after a manual debug session or a
+  // previous crashed worker) holds the profile user-data-dir lock and blocks
+  // the next open with "Browser is already in use for ...".
+  assert.equal(isItchBrowserLockError('Error: Browser is already in use for /tmp/profile'), true);
+  assert.equal(isItchBrowserLockError('Error: login_required'), false);
+
+  const calls = [];
+  const cliRunner = (_executable, args) => {
+    calls.push(args);
+    if (args.includes('close')) return { ok: true, stdout: '{"status":"closed"}', stderr: '' };
+    // First open attempt: locked. Second attempt (after close): succeeds.
+    const openAttempts = calls.filter((a) => a.includes('open')).length;
+    return openAttempts === 1
+      ? { ok: false, stdout: '', stderr: 'Browser is already in use for /x/profile', error: '' }
+      : { ok: true, stdout: '{"session":"orion-itch-test","pid":42}', stderr: '' };
+  };
+  const result = openItchBrowserWithLockRecovery({
+    cliRunner,
+    executable: 'playwright-cli',
+    openArgs: ['-s', 'orion-itch-test', 'open', 'https://itch.io/dashboard'],
+    sessionName: 'orion-itch-test',
+    profileDir: '/x/profile',
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(
+    calls.map((args) => args.find((arg) => ['open', 'close'].includes(arg))),
+    ['open', 'close', 'open'],
+    'recovery must try open, then close the stale session, then re-open once',
+  );
+});
+
+test('browser-lock recovery: on persistent lock, throw an actionable message naming the close command', () => {
+  // When even the recovery close + retry fails, operators need to know
+  // exactly what to run to unstick things — not a raw stack trace.
+  const cliRunner = (_executable, args) => {
+    if (args.includes('close')) return { ok: true, stdout: '{"status":"closed"}', stderr: '' };
+    return { ok: false, stdout: '', stderr: 'Browser is already in use for /x/profile', error: '' };
+  };
+  assert.throws(() => openItchBrowserWithLockRecovery({
+    cliRunner,
+    executable: 'playwright-cli',
+    openArgs: ['-s', 'orion-itch-theme-fantasy-scythe-pack', 'open', 'https://itch.io/dashboard'],
+    sessionName: 'orion-itch-theme-fantasy-scythe-pack',
+    profileDir: '/x/profile',
+  }), (error) => {
+    assert.equal(error.code, 'ITCH_BROWSER_PROFILE_LOCKED');
+    assert.match(error.message, /playwright-cli -s orion-itch-theme-fantasy-scythe-pack close/u);
+    assert.match(error.message, /pkill -f "\/x\/profile"/u);
+    return true;
+  });
+});
+
+test('browser-lock message content lists the two unstick paths', () => {
+  const message = buildItchBrowserLockMessage({
+    profileDir: '/Users/dev/.orion/playwright-profile-itch',
+    sessionName: 'orion-itch-neon-plasma-armory',
+  });
+  assert.match(message, /automation profile is held by a stale browser session/u);
+  assert.match(message, /playwright-cli -s orion-itch-neon-plasma-armory close/u);
+  assert.match(message, /pkill -f "\/Users\/dev\/\.orion\/playwright-profile-itch"/u);
 });
 
 test('draft eligibility navigates to the edit URL before reading visibility radios', () => {

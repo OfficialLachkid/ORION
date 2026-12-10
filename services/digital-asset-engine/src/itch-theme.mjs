@@ -6,6 +6,7 @@ import os from 'node:os';
 import { basename, dirname, relative, resolve } from 'node:path';
 import sharp from 'sharp';
 import { CanonicalProductStore } from './canonical-store.mjs';
+import { openItchBrowserWithLockRecovery } from './itch-draft-stager.mjs';
 import { OllamaThemeAdapter } from './ollama-theme-adapter.mjs';
 import { resolvePackagedRelease } from './packaged-release.mjs';
 
@@ -466,7 +467,9 @@ export function isThemeMediaOnlyRecovery(checks) {
 function openBrowser({ executable, sessionName, profileDir, url, headed, cliRunner, cwd, env }) {
   const args = ['-s', sessionName, 'open', url, '--browser', 'chrome', '--persistent', '--profile', profileDir, '--json'];
   if (headed !== false && env.ITCH_PLAYWRIGHT_HEADED !== 'false') args.splice(-1, 0, '--headed');
-  const opened = cliRunner(executable, args, { cwd, env, timeoutMs: 90_000 });
+  const opened = openItchBrowserWithLockRecovery({
+    cliRunner, executable, openArgs: args, sessionName, profileDir, cwd, env,
+  });
   if (!opened.ok) throw new Error(`Could not open itch.io theme browser: ${opened.stderr || opened.stdout || opened.error}`);
 }
 

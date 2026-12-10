@@ -55,6 +55,49 @@ export function isLoginRequiredBrowserResult(details) {
   return Boolean(details && details.status === 'login_required');
 }
 
+export function isItchBrowserLockError(output) {
+  return /Browser is already in use for/iu.test(String(output || ''));
+}
+
+export function buildItchBrowserLockMessage({ profileDir, sessionName } = {}) {
+  const profile = profileDir || DEFAULT_ITCH_PROFILE_HINT;
+  const session = sessionName || 'orion-itch-<product-slug>';
+  return [
+    'itch.io automation profile is held by a stale browser session.',
+    'A previous Playwright daemon still has the profile locked.',
+    'Fix: close the stale session, then press Retry.',
+    `Command: playwright-cli -s ${session} close`,
+    `Or kill the daemon directly: pkill -f "${profile}"`,
+  ].join(' ');
+}
+
+export function openItchBrowserWithLockRecovery({
+  cliRunner,
+  executable,
+  openArgs,
+  sessionName,
+  profileDir,
+  cwd,
+  env,
+  timeoutMs = 90_000,
+} = {}) {
+  const run = () => cliRunner(executable, openArgs, { cwd, env, timeoutMs });
+  const first = run();
+  if (first.ok) return first;
+  const combined = `${first.stderr || ''}\n${first.stdout || ''}\n${first.error || ''}`;
+  if (!isItchBrowserLockError(combined)) return first;
+  cliRunner(executable, ['-s', sessionName, 'close', '--json'], { cwd, env, timeoutMs: 15_000 });
+  const retry = run();
+  if (retry.ok) return retry;
+  const retryCombined = `${retry.stderr || ''}\n${retry.stdout || ''}\n${retry.error || ''}`;
+  if (isItchBrowserLockError(retryCombined)) {
+    const error = new Error(buildItchBrowserLockMessage({ profileDir, sessionName }));
+    error.code = 'ITCH_BROWSER_PROFILE_LOCKED';
+    throw error;
+  }
+  return retry;
+}
+
 function runnerResult(executable, args, result) {
   return {
     executable,
@@ -653,7 +696,9 @@ export async function stageItchDraft(options) {
   const openArgs = ['-s', sessionName, 'open', openUrl, '--browser', 'chrome', '--persistent', '--profile', profileDir, '--json'];
   if (options.headed !== false && env.ITCH_PLAYWRIGHT_HEADED !== 'false') openArgs.splice(-1, 0, '--headed');
 
-  const opened = cliRunner(executable, openArgs, { cwd: options.cwd, env, timeoutMs: 90_000 });
+  const opened = openItchBrowserWithLockRecovery({
+    cliRunner, executable, openArgs, sessionName, profileDir, cwd: options.cwd, env,
+  });
   if (!opened.ok) throw new Error(`Could not open the itch.io editor: ${opened.stderr || opened.stdout || opened.error}`);
   // A previously interrupted edit can leave a native confirmation dialog attached to
   // the persistent browser. Dismissing it is non-mutating and restores automation.
