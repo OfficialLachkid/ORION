@@ -5,6 +5,117 @@ function normalizedBody(value) {
     .trim();
 }
 
+function evidenceFragments(snapshot) {
+  return [
+    {
+      body: normalizedBody(snapshot?.body),
+      source_url: String(snapshot?.url || ''),
+    },
+    ...(Array.isArray(snapshot?.evidenceSections) ? snapshot.evidenceSections : []).map((section) => ({
+      body: normalizedBody(section?.body),
+      source_url: String(section?.source_url || ''),
+    })),
+  ].filter((fragment) => fragment.body);
+}
+
+function completeEvidenceBody(snapshot) {
+  return evidenceFragments(snapshot).map((fragment) => fragment.body).join('\n');
+}
+
+function evidenceSentence(snapshot, pattern) {
+  for (const fragment of evidenceFragments(snapshot)) {
+    const sentences = fragment.body.split(/(?<=[.!?])\s+|\n+/u).map((value) => value.trim());
+    const sentence = sentences.find((value) => pattern.test(value));
+    if (sentence) {
+      return {
+        text: sentence.slice(0, 1000),
+        source_url: fragment.source_url,
+      };
+    }
+  }
+  return null;
+}
+
+const SOURCE_USE_PERMISSION_PATTERN = /\b(?:you|creators?|clippers?|participants?)\s+(?:can|may|are\s+(?:allowed|authorized)\s+to)\s+use\b[^.!?\n]{0,240}\b(?:clips?|footage|videos?|media|assets?|resources?)\b|\buse\s+(?:the|our)\s+(?:supplied|provided)?\s*(?:clips?|footage|videos?|media|assets?|resources?)\b/iu;
+const REQUIRED_AUDIO_PATTERN = /\b(?:must|required|requires?|need(?:s|ed)?\s+to)\b[^.!?\n]{0,120}\b(?:use|include|feature|play)\b[^.!?\n]{0,100}\b(?:music|song|audio|soundtrack)\b|\b(?:music|song|audio|soundtrack)\b[^.!?\n]{0,100}\b(?:must|required)\b/iu;
+const POST_PUBLICATION_SUBMISSION_PATTERN = /\b(?:submit|submission)\b[^.!?\n]{0,140}\bwithin\s+\d+\s+(?:minutes?|hours?)\s+(?:of|after)\s+(?:posting|publishing|publication|going\s+live)\b|\bwithin\s+\d+\s+(?:minutes?|hours?)\s+(?:of|after)\s+(?:posting|publishing|publication|going\s+live)\b[^.!?\n]{0,140}\b(?:submit|submission)\b/iu;
+const CAPTION_PATTERN = /\b(?:subtitles?|closed\s+captions?|on[- ]screen\s+captions?|caption(?:ed|ing)\s+(?:speech|dialogue|audio|every\s+video))\b/iu;
+const DRAFT_APPROVAL_PATTERN = /\b(?:draft\s+approval|approve(?:d|s)?\s+(?:the\s+)?draft|pre[- ]?approval|pre[- ]?approved)\b/iu;
+const CTA_PATTERN = /\b(?:call\s+to\s+action|cta|click|visit|follow|subscribe|download|sign\s*up|buy|shop|comment|send\s+(?:a\s+)?dm|link\s+in\s+bio|use\s+(?:the\s+)?code)\b/iu;
+const ATTRIBUTION_PATTERN = /\b(?:attribute|attribution|credit|tag|mention\s+@|creator\s+handle|source\s+credit)\b/iu;
+const DISCLOSURE_PATTERN = /(?:\b(?:disclose|disclosure)\b[^.!?\n]{0,180}\b(?:ai|artificial\s+intelligence|sponsor(?:ed)?|advertisement|paid\s+partnership)\b)|(?:\b(?:say|state|mention|make\s+(?:it\s+)?clear|identify|label)\b[^.!?\n]{0,100}\b(?:she|he|it|they|character|creator|person|content|video)\b[^.!?\n]{0,50}\b(?:is|are|was|were|(?:'|\u2019)s|uses?|contains?|generated|made)\b[^.!?\n]{0,50}\b(?:ai|artificial\s+intelligence|sponsor(?:ed)?|advertisement|paid\s+partnership)\b)|(?:\b(?:ai|artificial\s+intelligence|sponsor(?:ed)?|advertisement|paid\s+partnership)\b[^.!?\n]{0,120}\b(?:before|by\s+the\s+end|in\s+the\s+video)\b)/iu;
+const DURATION_RANGE_PATTERN = /\b(\d{1,4}(?:\.\d+)?)\s*(?:to|-|\u2013|\u2014)\s*(\d{1,4}(?:\.\d+)?)\s*seconds?\b/iu;
+
+export function groundIdentitySource(identity, snapshot) {
+  const permission = evidenceSentence(snapshot, SOURCE_USE_PERMISSION_PATTERN);
+  if (!permission || identity.source_permission_status === 'conflicting') return identity;
+  return {
+    ...identity,
+    source_permission_status: 'claimed',
+    source_permission_evidence_url: permission.source_url,
+    source_permission_evidence_text: permission.text,
+  };
+}
+
+export function groundRightsDistribution(rights, snapshot) {
+  const requiredAudio = evidenceSentence(snapshot, REQUIRED_AUDIO_PATTERN);
+  if (!requiredAudio) {
+    return {
+      ...rights,
+      audio_basis: 'unknown',
+      audio_required: false,
+      audio_permission_status: 'missing',
+      audio_permission_evidence_url: '',
+      audio_permission_evidence_text: '',
+    };
+  }
+  return {
+    ...rights,
+    audio_required: true,
+    audio_permission_status:
+      rights.audio_permission_status === 'confirmed' ? 'confirmed' : 'claimed',
+    audio_permission_evidence_url: requiredAudio.source_url,
+    audio_permission_evidence_text: requiredAudio.text,
+  };
+}
+
+export function groundReview(economics, snapshot) {
+  const body = completeEvidenceBody(snapshot);
+  const postPublication = POST_PUBLICATION_SUBMISSION_PATTERN.test(body);
+  return {
+    ...economics,
+    approval_mode: postPublication ? 'post_publication_manual' : economics.approval_mode,
+    appeal_available: /\bappeals?\b/iu.test(body) ? economics.appeal_available : 'unknown',
+  };
+}
+
+function groundedSemanticList(values, body, pattern) {
+  if (!pattern.test(body)) return [];
+  const normalizedEvidence = normalizedBody(body).toLowerCase();
+  return values.filter((value) => {
+    const normalizedValue = normalizedBody(value).toLowerCase();
+    return normalizedValue.length >= 12
+      && pattern.test(normalizedValue)
+      && normalizedEvidence.includes(normalizedValue);
+  });
+}
+
+export function groundConstraints(constraints, snapshot) {
+  const body = completeEvidenceBody(snapshot);
+  const duration = DURATION_RANGE_PATTERN.exec(body);
+  const disclosure = evidenceSentence(snapshot, DISCLOSURE_PATTERN);
+  return {
+    ...constraints,
+    duration_minimum_seconds: duration ? Number(duration[1]) : constraints.duration_minimum_seconds,
+    duration_maximum_seconds: duration ? Number(duration[2]) : constraints.duration_maximum_seconds,
+    captions: CAPTION_PATTERN.test(body) ? constraints.captions : 'unknown',
+    cta: groundedSemanticList(constraints.cta, body, CTA_PATTERN),
+    attribution: groundedSemanticList(constraints.attribution, body, ATTRIBUTION_PATTERN),
+    disclosure: disclosure ? [disclosure.text] : [],
+    draft_approval: DRAFT_APPROVAL_PATTERN.test(body) ? constraints.draft_approval : 'unknown',
+  };
+}
+
 function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }

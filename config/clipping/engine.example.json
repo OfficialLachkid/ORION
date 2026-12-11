@@ -18,6 +18,8 @@
       "endpoint": "http://127.0.0.1:11434",
       "model": "llama3.1:8b",
       "keep_alive": "30s",
+      "request_timeout_seconds": 180,
+      "max_output_tokens": 768,
       "require_smoke_test": true
     }
   },
@@ -85,6 +87,16 @@
         "max_pages_per_run": 2,
         "max_scroll_passes_per_run": 40,
         "max_runtime_seconds_per_run": 120
+      },
+      "linked_evidence_settings": {
+        "allowed_url_prefixes": [
+          "https://app.notion.com/p/",
+          "https://www.notion.so/"
+        ],
+        "max_pages_per_inspection": 12,
+        "max_depth": 2,
+        "max_chars_per_page": 20000,
+        "max_total_chars": 80000
       }
     },
     {

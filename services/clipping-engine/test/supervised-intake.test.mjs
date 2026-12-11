@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
+import { CampaignExtractionSectionError } from '../src/campaign-qualifier.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import { runSupervisedCampaignIntake } from '../src/supervised-intake.mjs';
 
@@ -99,7 +100,7 @@ function campaign(review = {}) {
       urls: [CAMPAIGN_URL],
       manifest_path: null,
       manifest_sha256: null,
-      missing_fields: ['duration_seconds', 'captions'],
+      missing_fields: ['constraints.duration_seconds', 'constraints.captions'],
     },
   };
 }
@@ -145,12 +146,25 @@ test('supervised intake binds the exact URL and permission revision and emits a 
       assert.equal(approval.revision, permissionRevision);
       assert.equal(expectedRevision, permissionRevision);
       assert.equal(campaignUrl, CAMPAIGN_URL);
-      return { status: 'inspected', url: CAMPAIGN_URL, title: 'GTA 6 x Foltyn', body: 'campaign', links: [] };
+      return {
+        status: 'inspected',
+        url: CAMPAIGN_URL,
+        title: 'Turning Characters Into Cash',
+        body: 'Campaign details.',
+        links: [],
+        evidenceSections: [{
+          title: 'Campaign rules',
+          source_url: 'https://app.notion.com/p/GTA-VI-Lucia-campaign-rules',
+          body: 'Rules.',
+        }],
+      };
     },
     acquireLock: () => () => { released = true; },
     inspectModel: async () => ({ installed: true, loadedModelCount: 0 }),
     extractCampaign: async () => ({
       ...campaign(),
+      title: 'Turning Characters Into Cash',
+      brief: 'Create short videos about Lucia and an AI character service.',
       marketplace_key: 'manual-authorized-import',
       external_campaign_id: 'prompt-injected-id',
       search_profile_key: 'podcast-proof-profile',
@@ -172,6 +186,10 @@ test('supervised intake binds the exact URL and permission revision and emits a 
   assert.equal(result.campaign.search_profile_key, 'gaming-gta-vi-pilot');
   assert.equal(result.campaign.source_url, CAMPAIGN_URL);
   assert.equal(result.campaign.operator_assumptions.cross_posting.status, 'accepted');
+  assert.deepEqual(result.deterministic_assessment.eligibility.topic_match, {
+    include_term: 'GTA VI',
+    source: 'inspection_evidence',
+  });
   assert.equal(result.deterministic_assessment.eligibility.platform_submission_limit, 2);
   assert.equal(result.model_assessment.fit_score, 72);
   assert.match(JSON.stringify(result.discord.payload), /T1 audience required/u);
@@ -181,6 +199,35 @@ test('supervised intake binds the exact URL and permission revision and emits a 
   assert.deepEqual(result.external_writes, []);
   assert.equal(released, true);
   assert.equal('body' in result.inspection, false);
+});
+
+test('supervised intake reports bounded linked-evidence failures before model work', async () => {
+  const { config, request } = await setup();
+  const result = await runSupervisedCampaignIntake({
+    request,
+    config,
+    asOf: NOW,
+    inspectCampaign: async () => ({
+      status: 'linked_evidence_incomplete',
+      url: CAMPAIGN_URL,
+      title: 'Campaign',
+      links: [],
+      evidenceSections: [],
+      linkedEvidence: {
+        status: 'incomplete',
+        truncated: false,
+        errors: [{ url: 'https://app.notion.com/p/Rules', reason: 'browser_run_failed' }],
+      },
+    }),
+  });
+  assert.equal(result.status, 'inspection_blocked');
+  assert.equal(result.inspection.linked_evidence_status, 'incomplete');
+  assert.equal(result.inspection.linked_evidence_truncated, false);
+  assert.deepEqual(result.inspection.linked_evidence_errors, [{
+    url: 'https://app.notion.com/p/Rules',
+    reason: 'browser_run_failed',
+  }]);
+  assert.deepEqual(result.external_writes, []);
 });
 
 test('supervised intake persists the inspected revision and enqueues qualification without posting Discord', async () => {
@@ -339,11 +386,22 @@ test('supervised intake makes model failure visible and releases the shared lock
     inspectCampaign: async () => ({ status: 'inspected', url: CAMPAIGN_URL, body: '', links: [] }),
     acquireLock: () => () => { released = true; },
     inspectModel: async () => ({ installed: true, loadedModelCount: 0 }),
-    extractCampaign: async () => { throw new Error('model unavailable'); },
+    extractCampaign: async () => {
+      throw new CampaignExtractionSectionError({
+        section: 'rights_distribution_timing',
+        attempt: 1,
+        code: 'timeout',
+        detail: 'rights_distribution_timing: request exceeded the bounded deadline',
+      });
+    },
   });
   assert.equal(result.status, 'model_processing_failed');
   assert.equal(result.stage, 'extraction');
   assert.equal(result.retryable, true);
+  assert.equal(result.failure_section, 'rights_distribution_timing');
+  assert.equal(result.failure_attempt, 1);
+  assert.equal(result.failure_code, 'timeout');
+  assert.match(result.failure_detail, /bounded deadline/u);
   assert.equal(released, true);
   assert.equal('error' in result, false);
 });

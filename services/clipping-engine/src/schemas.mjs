@@ -63,6 +63,13 @@ const MarketplaceSchema = z.object({
     max_scroll_passes_per_run: z.number().int().min(1).max(100).optional(),
     max_runtime_seconds_per_run: z.number().int().min(10).max(600).optional(),
   }).strict().optional(),
+  linked_evidence_settings: z.object({
+    allowed_url_prefixes: z.array(z.string().url()).min(1).max(10),
+    max_pages_per_inspection: z.number().int().min(1).max(20),
+    max_depth: z.number().int().min(0).max(3),
+    max_chars_per_page: z.number().int().min(1000).max(30_000),
+    max_total_chars: z.number().int().min(5000).max(200_000),
+  }).strict().optional(),
 }).strict();
 
 const DestinationSchema = z.object({
@@ -163,6 +170,8 @@ export const ClippingEngineConfigSchema = z.object({
       endpoint: z.string().url(),
       model: z.string().min(1),
       keep_alive: z.union([z.string().min(1), z.number().int().nonnegative()]),
+      request_timeout_seconds: z.number().int().min(30).max(600),
+      max_output_tokens: z.number().int().min(128).max(4096),
       require_smoke_test: z.boolean(),
     }).strict(),
   }).strict(),

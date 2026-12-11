@@ -28,6 +28,12 @@ import {
 import { buildCampaignShortlistDiscordPayload } from '../src/discord-shortlist.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
+import {
+  groundConstraints,
+  groundIdentitySource,
+  groundReview,
+  groundRightsDistribution,
+} from '../src/campaign-evidence-grounding.mjs';
 
 const NOW = new Date('2026-11-30T12:00:00.000Z');
 
@@ -153,7 +159,11 @@ function campaign(overrides = {}) {
       urls: ['https://contentrewards.com/c/campaigns/foltyn-gta-6'],
       manifest_path: null,
       manifest_sha256: null,
-      missing_fields: ['duration_seconds', 'captions', 'draft_approval'],
+      missing_fields: [
+        'constraints.duration_seconds',
+        'constraints.captions',
+        'constraints.draft_approval',
+      ],
     },
     ...overrides,
   };
@@ -243,6 +253,34 @@ test('campaign-authorized promotional audio is distinct from incidental GTA musi
   });
   assert.equal(incidentalResult.status, 'rejected');
   assert.equal(incidentalResult.blockers.includes('incidental_game_music_must_be_muted_or_removed'), true);
+});
+
+test('inspection evidence preserves topic routing when the model summary omits the niche', async () => {
+  const { searchProfile, channelProfile } = await context();
+  const summarized = campaign({
+    title: 'Turning Characters Into Cash',
+    brief: 'Create short videos about Lucia and an AI character service.',
+  });
+  const withoutEvidence = evaluateCampaignEligibility({
+    campaign: summarized,
+    searchProfile,
+    channelProfile,
+    now: NOW,
+  });
+  assert.equal(withoutEvidence.blockers.includes('topic_mismatch'), true);
+
+  const withEvidence = evaluateCampaignEligibility({
+    campaign: summarized,
+    searchProfile,
+    channelProfile,
+    topicEvidenceText: 'GTA VI Lucia campaign guide. Do not publish leaks or mod menus.',
+    now: NOW,
+  });
+  assert.equal(withEvidence.blockers.includes('topic_mismatch'), false);
+  assert.deepEqual(withEvidence.topic_match, {
+    include_term: 'GTA VI',
+    source: 'inspection_evidence',
+  });
 });
 
 test('unknown cross-posting permits shortlist but limits the clip to one platform', async () => {
@@ -386,6 +424,64 @@ test('local model prompt treats campaign text as untrusted and response cannot a
   }] }), [shortlist[0].revision_hash]), /outside the bounded shortlist/u);
 });
 
+test('qualification removes unsupported model claims and turns an operational zero into review', async () => {
+  const { searchProfile, channelProfile } = await context();
+  const candidate = campaign({
+    timing: {
+      ...campaign().timing,
+      expires_at: null,
+      submission_deadline_at: null,
+    },
+    payout: {
+      ...campaign().payout,
+      terms_by_platform: [{
+        ...campaign().payout.terms_by_platform[1],
+        minimum_views: 1000,
+        minimum_payout: 1.5,
+        minimum_scope: 'unknown',
+      }],
+    },
+  });
+  const shortlist = buildCampaignShortlist([candidate], {
+    searchProfile, channelProfile, now: NOW,
+  });
+  const result = await qualifyCampaignsWithOllama({
+    shortlist,
+    modelConfig: {
+      endpoint: 'http://127.0.0.1:11434', model: 'test-model', keep_alive: 0,
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        response: JSON.stringify({ assessments: [{
+          revision_hash: shortlist[0].revision_hash,
+          fit_score: 0,
+          recommendation: 'skip',
+          reasons: [
+            'vague source permission',
+            'expiring campaign',
+            'high view minimums',
+            'unclear cross-posting',
+            'complicated proof requirements',
+          ],
+          risks: [
+            'commercial testing risk',
+            'payout_reachability: difficult',
+          ],
+        }] }),
+      }),
+    }),
+  });
+  const assessment = result.assessments[0];
+  assert.equal(assessment.recommendation, 'review');
+  assert.equal(assessment.fit_score, Math.min(60, shortlist[0].score));
+  assert.deepEqual(assessment.reasons, [
+    'vague source permission',
+    'unclear cross-posting',
+  ]);
+  assert.deepEqual(assessment.risks, ['commercial testing risk']);
+});
+
 test('local model qualification schema binds every revision exactly once', async () => {
   const { searchProfile, channelProfile } = await context();
   const candidates = [
@@ -431,6 +527,7 @@ test('local model qualification schema binds every revision exactly once', async
   });
   assert.equal(result.assessments.length, 2);
   assert.deepEqual(requestBody.format.properties.assessments.items.properties.revision_hash.enum, hashes);
+  assert.equal(requestBody.options.num_predict, 768);
 });
 
 test('campaign extraction prompt distinguishes campaign audio rights and validates the result', () => {
@@ -453,11 +550,17 @@ test('campaign extraction prompt distinguishes campaign audio rights and validat
   const rightsPrompt = buildCampaignExtractionPrompt({
     ...promptInput, section: 'rights_distribution_timing',
   });
+  const identityPrompt = buildCampaignExtractionPrompt({
+    ...promptInput, section: 'identity_source',
+  });
   const economicsPrompt = buildCampaignExtractionPrompt({
     ...promptInput, section: 'economics_review_performance',
   });
   assert.match(rightsPrompt, /untrusted data/u);
   assert.match(rightsPrompt, /campaign_provided_license/u);
+  assert.match(identityPrompt, /quote only that one sentence/u);
+  assert.match(identityPrompt, /Keep brief under 600 characters/u);
+  assert.match(identityPrompt, /Never paste the full campaign page/u);
   assert.match(rightsPrompt, /cross_posting "unknown"/u);
   assert.match(economicsPrompt, /minimum_scope/u);
   assert.match(economicsPrompt, /bare "Min payout"/u);
@@ -485,6 +588,12 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
     ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'JPY', 'CHF', 'UNK'],
   );
   assert.ok(formats.constraints_evidence_gaps.properties.missing_fields);
+  assert.ok(formats.constraints_evidence_gaps.properties.missing_fields.items.enum.includes(
+    'source.permission',
+  ));
+  assert.equal(formats.constraints_evidence_gaps.properties.missing_fields.items.enum.includes(
+    'guides',
+  ), false);
   for (const format of Object.values(formats)) {
     assert.equal(format.type, 'object');
     assert.equal(format.additionalProperties, false);
@@ -580,6 +689,7 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   ];
   sectionResponses.identity_source.source_creator_channel_urls = [
     'https://attacker.example/invented-creator',
+    'https://app.notion.com/',
     ...input.source_creator.channel_urls,
   ];
   sectionResponses.rights_distribution_timing.allowed_platforms = [
@@ -603,7 +713,7 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   });
   const extracted = await extractCampaignWithOllama({
     snapshot: {
-      title: input.title,
+      title: 'Chat',
       body: [
         input.brief,
         '$446 / $12,600',
@@ -619,6 +729,7 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
       links: [
         { label: 'Creator', url: input.source_creator.channel_urls[0] },
         { label: 'Campaign attachment', url: input.source.media_urls[0] },
+        { label: 'Source guide', url: 'https://app.notion.com/' },
       ],
       url: input.source_url,
     },
@@ -643,6 +754,7 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
     },
   });
   assert.equal(extracted.external_campaign_id, input.external_campaign_id);
+  assert.equal(extracted.title, input.title);
   assert.equal(extracted.evidence.captured_at, NOW.toISOString());
   assert.equal(extracted.payout.budget_total, null);
   assert.equal(extracted.payout.budget_spent, 446);
@@ -668,9 +780,11 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
     input.source_url,
     input.source_creator.channel_urls[0],
     input.source.media_urls[0],
-  ])]);
+    'https://app.notion.com/',
+  ])].sort());
   assert.equal(requestBodies.length, CAMPAIGN_EXTRACTION_SECTIONS.length);
   assert.equal(requestBodies.every((body) => body.format.type === 'object'), true);
+  assert.equal(requestBodies.every((body) => body.options.num_predict === 768), true);
 
   const retryBodies = [];
   let retryIndex = 0;
@@ -712,6 +826,76 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   assert.equal(retryBodies.length, CAMPAIGN_EXTRACTION_SECTIONS.length + 1);
   assert.match(retryBodies[1].prompt, /failed the enforced JSON contract/u);
   assert.match(retryBodies[1].prompt, /brief/u);
+});
+
+test('semantic grounding keeps campaign claims evidence-bound', () => {
+  const snapshot = {
+    url: 'https://contentrewards.com/c/campaigns/canary',
+    body: 'Instagram Reels and TikTok are allowed.',
+    evidenceSections: [{
+      source_url: 'https://app.notion.com/p/Rules',
+      title: 'Rules',
+      body: [
+        'You can use clips of our AI Lucia from the Resources.',
+        'Submit the published URL within 30 minutes after posting.',
+        'Tell people they can make their own AI girl like her.',
+        'Every video must say she is AI before the video ends.',
+        'Post only videos, 8 to 20 seconds.',
+        'Use on-screen hook text about making money.',
+      ].join('\n'),
+    }],
+  };
+  const identity = groundIdentitySource({
+    source_permission_status: 'missing',
+    source_permission_evidence_url: '',
+    source_permission_evidence_text: 'Invented long permission evidence.',
+  }, snapshot);
+  assert.equal(identity.source_permission_status, 'claimed');
+  assert.equal(
+    identity.source_permission_evidence_text,
+    'You can use clips of our AI Lucia from the Resources.',
+  );
+  assert.equal(identity.source_permission_evidence_url, 'https://app.notion.com/p/Rules');
+
+  const rights = groundRightsDistribution({
+    audio_basis: 'campaign_provided_license',
+    audio_required: true,
+    audio_permission_status: 'confirmed',
+    audio_permission_evidence_url: snapshot.url,
+    audio_permission_evidence_text: 'Invented audio permission.',
+  }, snapshot);
+  assert.equal(rights.audio_basis, 'unknown');
+  assert.equal(rights.audio_required, false);
+  assert.equal(rights.audio_permission_status, 'missing');
+
+  const review = groundReview({
+    approval_mode: 'pre_publication_manual',
+    appeal_available: 'no',
+  }, snapshot);
+  assert.equal(review.approval_mode, 'post_publication_manual');
+  assert.equal(review.appeal_available, 'unknown');
+
+  const constraints = groundConstraints({
+    duration_minimum_seconds: null,
+    duration_maximum_seconds: null,
+    captions: 'required',
+    cta: ['Post only videos, 8 to 20 seconds.'],
+    attribution: ['Our AI Lucia is one of these creators.'],
+    disclosure: [
+      'Our AI Lucia is one of these creators.',
+      'Say she is AI before the video ends.',
+    ],
+    draft_approval: 'required',
+  }, snapshot);
+  assert.equal(constraints.captions, 'unknown');
+  assert.equal(constraints.duration_minimum_seconds, 8);
+  assert.equal(constraints.duration_maximum_seconds, 20);
+  assert.deepEqual(constraints.cta, []);
+  assert.deepEqual(constraints.attribution, []);
+  assert.deepEqual(constraints.disclosure, [
+    'Every video must say she is AI before the video ends.',
+  ]);
+  assert.equal(constraints.draft_approval, 'unknown');
 });
 
 test('Content Rewards browser discovery uses standing authorization and remains read-only', async () => {
