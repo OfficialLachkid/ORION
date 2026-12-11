@@ -65,23 +65,30 @@ export function createProductSpecification(validation, config, options = {}) {
       background: opportunity.generation.background,
       chroma_key: opportunity.generation.chroma_key,
     },
-    assets: opportunity.generation.assets.map((asset, index) => ({
-      asset_id: createStableId('asset', { productId, assetKey: asset.asset_key }),
-      asset_key: asset.asset_key,
-      name: asset.name,
-      kind: asset.kind,
-      description: asset.description,
-      generation_prompt: buildGenerationPrompt(opportunity, asset),
-      alpha_mode: asset.alpha_mode,
-      alpha_palette: asset.alpha_palette,
-      alpha_tolerance: asset.alpha_tolerance,
-      production_recipe: resolveAssetRecipe(asset.kind),
-      seed: (opportunity.generation.seed ?? config.generation.seed) + index,
-      status: 'planned',
-      source_path: null,
-      final_path: null,
-      validation_path: null,
-    })),
+    assets: opportunity.generation.assets.map((asset, index) => {
+      const basePrompt = buildGenerationPrompt(opportunity, asset);
+      return {
+        asset_id: createStableId('asset', { productId, assetKey: asset.asset_key }),
+        asset_key: asset.asset_key,
+        name: asset.name,
+        kind: asset.kind,
+        description: asset.description,
+        generation_prompt: basePrompt,
+        // Pin the base prompt separately so Request Changes iterations
+        // always rewrap from this value instead of compounding on top of
+        // a previously wrapped generation_prompt.
+        generation_prompt_base: basePrompt,
+        alpha_mode: asset.alpha_mode,
+        alpha_palette: asset.alpha_palette,
+        alpha_tolerance: asset.alpha_tolerance,
+        production_recipe: resolveAssetRecipe(asset.kind),
+        seed: (opportunity.generation.seed ?? config.generation.seed) + index,
+        status: 'planned',
+        source_path: null,
+        final_path: null,
+        validation_path: null,
+      };
+    }),
     pricing: {
       base_price: applyInitialReleasePricingPolicy(
         opportunity.commercial.base_price,
