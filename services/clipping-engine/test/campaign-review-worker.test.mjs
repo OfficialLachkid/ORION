@@ -9,7 +9,16 @@ import { loadClippingEngineConfig } from '../src/config.mjs';
 import { TEST_NOW, testCampaign } from './fixtures.mjs';
 
 function campaignRow() {
-  const campaign = normalizeCampaignImport(testCampaign());
+  const fixture = testCampaign();
+  const campaign = normalizeCampaignImport({
+    ...fixture,
+    title: 'Turning Characters Into Cash',
+    brief: 'Create short videos about Lucia and an AI character service.',
+    evidence: {
+      ...fixture.evidence,
+      urls: ['https://app.notion.com/p/GTA-VI-Lucia-campaign-rules'],
+    },
+  });
   const revisionHash = createCampaignRevisionHash(campaign);
   return {
     id: 'campaign-id',
@@ -77,6 +86,7 @@ test('qualification worker posts one exact-revision card and leaves media disabl
   });
   assert.equal(result.status, 'awaiting_campaign_decision');
   assert.equal(result.revision_hash, row.revision_hash);
+  assert.equal(calls.filter(([kind]) => kind === 'complete').length, 0);
   assert.equal(persisted.length, 2);
   assert.equal(persisted[0].clipping_campaign_decision.job_id, 'job-id');
   assert.equal(persisted[1].clipping_campaign_decision.discord_message_id, 'discord-message-id');
