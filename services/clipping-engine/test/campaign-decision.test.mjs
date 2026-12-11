@@ -11,6 +11,7 @@ function task() {
     automation_type: 'clipping_campaign_acceptance',
     clipping_campaign_decision: {
       campaign_id: 'campaign-id',
+      job_id: 'job-id',
       revision_hash: 'a'.repeat(64),
       discord_channel_id: 'channel-id',
       discord_message_id: 'message-id',
@@ -30,10 +31,24 @@ test('campaign decision persists the exact revision and Discord receipt', async 
   });
   assert.equal(isClippingCampaignDecisionTask(task()), true);
   assert.equal(input.campaignId, 'campaign-id');
+  assert.equal(input.jobId, 'job-id');
   assert.equal(input.revisionHash, 'a'.repeat(64));
   assert.equal(input.decision, 'accepted');
   assert.equal(input.discordInteractionId, 'interaction-id');
   assert.equal(result.decision, 'accepted');
+});
+
+test('campaign decision fails closed without its exact qualification job binding', async () => {
+  const missingJob = task();
+  delete missingJob.clipping_campaign_decision.job_id;
+  await assert.rejects(() => persistClippingCampaignDecision({
+    task: missingJob,
+    decision: {
+      decision: 'approve', actorId: 'operator-id',
+      channelId: 'channel-id', messageId: 'message-id', interactionId: 'interaction-id',
+    },
+    store: { recordDecision: async () => { throw new Error('store must not be called'); } },
+  }), /requires job_id/u);
 });
 
 test('campaign decision rejects stale message references before persistence', async () => {

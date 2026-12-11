@@ -45,6 +45,7 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
   const migrationPaths = [
     'supabase/migrations/20261124_create_orion_jobs_and_clipping_campaigns.sql',
     'supabase/migrations/20261130_create_clipping_campaign_decisions.sql',
+    'supabase/migrations/20261211_record_clipping_campaign_decision.sql',
   ];
 
   runPsql(`
@@ -58,6 +59,45 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
   `);
   for (const file of migrationPaths) runPsql('', { file });
   for (const file of migrationPaths) runPsql('', { file });
+
+  const legacyCampaignId = runPsql(`
+    insert into public.clipping_campaigns (
+      marketplace_key, external_campaign_id, search_profile_key, source_url, revision_hash
+    ) values (
+      'content-rewards', 'legacy-accepted-canary', 'gaming-gta-vi-pilot',
+      'https://contentrewards.com/c/campaigns/legacy-accepted-canary', repeat('c', 64)
+    ) returning id;
+  `).split('\n')[0];
+  const legacyJobId = runPsql(`
+    insert into public.orion_jobs (
+      namespace, job_type, subject_id, idempotency_key, input_revision,
+      status, input_ref, receipt, discord_channel_id, discord_message_id
+    ) values (
+      'clipping', 'qualify_campaign', '${legacyCampaignId}', 'idem-legacy', 'revision-legacy',
+      'awaiting_review',
+      jsonb_build_object('campaign_id', '${legacyCampaignId}', 'revision_hash', repeat('c', 64)),
+      jsonb_build_object('worker_schema', 'orion-clipping-qualification-worker.v1'),
+      'channel-legacy', 'message-legacy'
+    ) returning id;
+  `).split('\n')[0];
+  runPsql(`
+    insert into public.clipping_campaign_decisions (
+      campaign_id, revision_hash, decision, operator_id,
+      discord_channel_id, discord_message_id, discord_interaction_id
+    ) values (
+      '${legacyCampaignId}', repeat('c', 64), 'accepted', 'operator-legacy',
+      'channel-legacy', 'message-legacy', 'interaction-legacy'
+    );
+  `);
+  runPsql('', { file: 'supabase/migrations/20261211_record_clipping_campaign_decision.sql' });
+  assert.equal(runPsql(`
+    select concat_ws('|', campaign.status, job.status, job.completed_at is not null,
+      job.receipt->'campaign_decision'->>'decision')
+    from public.clipping_campaigns as campaign
+    join public.orion_jobs as job on job.id = '${legacyJobId}'
+    where campaign.id = '${legacyCampaignId}';
+  `), 'accepted|completed|t|accepted');
+
   runPsql('truncate public.clipping_campaign_decisions, public.clipping_campaigns, public.orion_jobs restart identity cascade');
 
   const jobId = runPsql(`
@@ -101,11 +141,49 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
       'https://contentrewards.com/c/campaigns/foltyn-gta-6', repeat('a', 64)
     ) returning id;
   `).split('\n')[0];
-  runPsql(`
-    insert into public.clipping_campaign_decisions (
-      campaign_id, revision_hash, decision, operator_id
-    ) values ('${campaignId}', repeat('a', 64), 'accepted', 'operator-1');
-  `);
+  const reviewJobId = runPsql(`
+    insert into public.orion_jobs (
+      namespace, job_type, subject_id, idempotency_key, input_revision,
+      status, input_ref, receipt, discord_channel_id, discord_message_id
+    ) values (
+      'clipping', 'qualify_campaign', '${campaignId}', 'idem-review', 'revision-review',
+      'awaiting_review',
+      jsonb_build_object('campaign_id', '${campaignId}', 'revision_hash', repeat('a', 64)),
+      jsonb_build_object('worker_schema', 'orion-clipping-qualification-worker.v1'),
+      'channel-1', 'message-1'
+    ) returning id;
+  `).split('\n')[0];
+  const decisionOutputs = await Promise.all([
+    runPsqlAsync(`
+      select concat_ws('|', duplicate, decision, job_status)
+      from public.record_clipping_campaign_decision(
+        '${campaignId}', repeat('a', 64), '${reviewJobId}', 'accepted',
+        'operator-1', 'channel-1', 'message-1', 'interaction-1', ''
+      );
+    `),
+    runPsqlAsync(`
+      select concat_ws('|', duplicate, decision, job_status)
+      from public.record_clipping_campaign_decision(
+        '${campaignId}', repeat('a', 64), '${reviewJobId}', 'accepted',
+        'operator-1', 'channel-1', 'message-1', 'interaction-1', ''
+      );
+    `),
+  ]);
+  assert.deepEqual(decisionOutputs.sort(), ['f|accepted|completed', 't|accepted|completed']);
+  assert.equal(runPsql(`
+    select concat_ws('|', campaign.status, job.status, job.completed_at is not null,
+      job.receipt->'campaign_decision'->>'decision',
+      (select count(*) from public.clipping_campaign_decisions where campaign_id = '${campaignId}'))
+    from public.clipping_campaigns as campaign
+    join public.orion_jobs as job on job.id = '${reviewJobId}'
+    where campaign.id = '${campaignId}';
+  `), 'accepted|completed|t|accepted|1');
+  assert.throws(() => runPsql(`
+    select * from public.record_clipping_campaign_decision(
+      '${campaignId}', repeat('a', 64), '${reviewJobId}', 'rejected',
+      'operator-1', 'channel-1', 'message-1', 'interaction-2', ''
+    );
+  `), /already accepted/u);
   assert.throws(() => runPsql(`
     insert into public.clipping_campaign_decisions (
       campaign_id, revision_hash, decision, operator_id
@@ -117,7 +195,12 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
       has_table_privilege('anon', 'public.orion_jobs', 'select'),
       has_table_privilege('authenticated', 'public.clipping_campaigns', 'select'),
       has_table_privilege('service_role', 'public.orion_jobs', 'select'),
-      has_table_privilege('service_role', 'public.clipping_campaign_decisions', 'insert')
+      has_table_privilege('service_role', 'public.clipping_campaign_decisions', 'insert'),
+      has_function_privilege(
+        'service_role',
+        'public.record_clipping_campaign_decision(uuid,text,uuid,text,text,text,text,text,text)',
+        'execute'
+      )
     );
-  `), 'f|f|t|t');
+  `), 'f|f|t|t|t');
 });

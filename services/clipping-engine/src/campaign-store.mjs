@@ -49,6 +49,13 @@ const DECISION_PROJECTION = [
   'decided_at',
 ].join(',');
 
+const DECISION_RESULT_PROJECTION = [
+  DECISION_PROJECTION,
+  'duplicate',
+  'campaign_status',
+  'job_status',
+].join(',');
+
 const CLAIMED_JOB_PROJECTION = [
   ...JOB_PROJECTION.split(','),
   'input_ref',
@@ -440,6 +447,7 @@ export class ClippingCampaignStore {
   async recordDecision({
     campaignId,
     revisionHash,
+    jobId,
     decision,
     operatorId,
     discordChannelId,
@@ -447,60 +455,29 @@ export class ClippingCampaignStore {
     discordInteractionId,
     reason = '',
   }) {
-    const campaign = await this.getCampaignRevision({ campaignId, revisionHash });
-    if (!campaign) throw new Error('Clipping campaign revision no longer exists.');
-    const latest = await this.getLatestCampaignRevision({
-      marketplaceKey: campaign.marketplace_key,
-      externalCampaignId: campaign.external_campaign_id,
-    });
-    if (!latest || latest.id !== campaignId || latest.revision_hash !== revisionHash) {
-      throw new Error('Clipping campaign approval is stale because a newer revision exists.');
-    }
-
     const rows = await this.request(
-      `/rest/v1/clipping_campaign_decisions?on_conflict=campaign_id,revision_hash&select=${DECISION_PROJECTION}`,
+      `/rest/v1/rpc/record_clipping_campaign_decision?select=${DECISION_RESULT_PROJECTION}`,
       {
         method: 'POST',
-        prefer: 'resolution=ignore-duplicates,return=representation',
-        body: [{
-          campaign_id: campaignId,
-          revision_hash: revisionHash,
-          decision,
-          operator_id: operatorId,
-          discord_channel_id: discordChannelId || null,
-          discord_message_id: discordMessageId || null,
-          discord_interaction_id: discordInteractionId || null,
-          reason: String(reason || '').slice(0, 2000),
-        }],
+        body: {
+          p_campaign_id: campaignId,
+          p_revision_hash: revisionHash,
+          p_job_id: jobId,
+          p_decision: decision,
+          p_operator_id: operatorId,
+          p_discord_channel_id: discordChannelId,
+          p_discord_message_id: discordMessageId,
+          p_discord_interaction_id: discordInteractionId,
+          p_reason: String(reason || '').slice(0, 2000),
+        },
       },
     );
-    let recorded = rows?.[0] || null;
-    let duplicate = false;
-    if (!recorded) {
-      const existingRows = await this.request(
-        `/rest/v1/clipping_campaign_decisions?campaign_id=eq.${encodeURIComponent(campaignId)}&revision_hash=eq.${encodeURIComponent(revisionHash)}&select=${DECISION_PROJECTION}&limit=1`,
-      );
-      recorded = existingRows?.[0] || null;
-      duplicate = true;
-    }
+    const recorded = rows?.[0] || null;
     if (!recorded) throw new Error('Clipping campaign decision was not persisted.');
-    if (recorded.decision !== decision) {
-      throw new Error(`Clipping campaign revision was already ${recorded.decision}.`);
+    if (recorded.campaign_status !== decision || recorded.job_status !== 'completed') {
+      throw new Error('Clipping campaign decision did not reconcile its campaign and job state.');
     }
-
-    const targetStatus = decision === 'accepted' ? 'accepted' : 'rejected';
-    const updated = await this.request(
-      `/rest/v1/clipping_campaigns?id=eq.${encodeURIComponent(campaignId)}&revision_hash=eq.${encodeURIComponent(revisionHash)}&select=id,status`,
-      {
-        method: 'PATCH',
-        prefer: 'return=representation',
-        body: { status: targetStatus },
-      },
-    );
-    if (!Array.isArray(updated) || updated.length !== 1) {
-      throw new Error('Clipping campaign decision persisted but campaign status reconciliation failed.');
-    }
-    return { ...recorded, duplicate, campaign_status: targetStatus };
+    return recorded;
   }
 }
 

@@ -1022,14 +1022,53 @@ test('campaign revision upsert does not downgrade an existing accepted revision'
   assert.match(requests[1].url, /revision_hash=eq\./u);
 });
 
-test('campaign decision store rejects an older campaign revision before inserting a decision', async () => {
-  const original = {
-    id: 'campaign-old',
-    marketplace_key: 'content-rewards',
-    external_campaign_id: 'gta-pilot',
-    revision_hash: 'a'.repeat(64),
-  };
-  const newer = { ...original, id: 'campaign-new', revision_hash: 'b'.repeat(64) };
+test('campaign decision store binds one transactional RPC to the exact job and Discord receipt', async () => {
+  let request;
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (url, options) => {
+      request = { url, options };
+      return {
+        status: 200,
+        ok: true,
+        json: async () => [{
+          id: 'decision-id',
+          decision: 'accepted',
+          duplicate: false,
+          campaign_status: 'accepted',
+          job_status: 'completed',
+        }],
+      };
+    },
+  });
+  const result = await store.recordDecision({
+    campaignId: 'campaign-id',
+    revisionHash: 'a'.repeat(64),
+    jobId: 'job-id',
+    decision: 'accepted',
+    operatorId: 'operator-id',
+    discordChannelId: 'channel-id',
+    discordMessageId: 'message-id',
+    discordInteractionId: 'interaction-id',
+    reason: 'Approved canary.',
+  });
+  assert.match(request.url, /rpc\/record_clipping_campaign_decision/u);
+  assert.deepEqual(JSON.parse(request.options.body), {
+    p_campaign_id: 'campaign-id',
+    p_revision_hash: 'a'.repeat(64),
+    p_job_id: 'job-id',
+    p_decision: 'accepted',
+    p_operator_id: 'operator-id',
+    p_discord_channel_id: 'channel-id',
+    p_discord_message_id: 'message-id',
+    p_discord_interaction_id: 'interaction-id',
+    p_reason: 'Approved canary.',
+  });
+  assert.equal(result.job_status, 'completed');
+});
+
+test('campaign decision store surfaces a stale revision rejected by the transactional RPC', async () => {
   let requestCount = 0;
   const store = new ClippingCampaignStore({
     supabaseUrl: 'https://example.supabase.co',
@@ -1037,19 +1076,20 @@ test('campaign decision store rejects an older campaign revision before insertin
     fetchImpl: async () => {
       requestCount += 1;
       return {
-        status: 200,
-        ok: true,
-        json: async () => requestCount === 1 ? [original] : [newer],
+        status: 400,
+        ok: false,
+        text: async () => 'clipping campaign approval is stale because a newer revision exists',
       };
     },
   });
   await assert.rejects(() => store.recordDecision({
-    campaignId: original.id,
-    revisionHash: original.revision_hash,
+    campaignId: 'campaign-old',
+    revisionHash: 'a'.repeat(64),
+    jobId: 'job-old',
     decision: 'accepted',
     operatorId: 'operator-id',
   }), /newer revision exists/u);
-  assert.equal(requestCount, 2);
+  assert.equal(requestCount, 1);
 });
 
 test('normalization retains explicit evidence instead of inferring rights', () => {
