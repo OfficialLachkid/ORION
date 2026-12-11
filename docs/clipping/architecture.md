@@ -145,23 +145,23 @@ Required properties:
 - one Discord message updated from durable state;
 - reconciliation before retrying any ambiguous external write.
 
-The two migrations are committed and applied in production. The Mac-native sync worker only synchronizes Git, restarts existing services when needed and runs health checks; it never applies Supabase migrations. Future migrations remain separate explicit database-admin operations.
+The two foundation migrations are committed and applied in production. The additive `20261211_record_clipping_campaign_decision.sql` migration introduces the transactional decision/job reconciliation boundary and remains a separate explicit database-admin operation after its implementation PR is merged and tested. The Mac-native sync worker only synchronizes Git, restarts existing services when needed and runs health checks; it never applies Supabase migrations.
 
 ### Migration deployment and verification
 
-Before applying `supabase/migrations/20261124_create_orion_jobs_and_clipping_campaigns.sql` and `supabase/migrations/20261130_create_clipping_campaign_decisions.sql`:
+Before applying any clipping migration, including `supabase/migrations/20261211_record_clipping_campaign_decision.sql`:
 
 1. Verify the production checkout and implementation PR are merged, but do not rely on Mac sync to change the database.
 2. Hash and review the exact migration from the deployed commit.
 3. Apply it first to a disposable or non-production Supabase/Postgres project with `pgcrypto` and Supabase roles available.
 4. Run the database/concurrency integration suite described below.
 5. Apply the unchanged, tested SQL files in timestamp order through the approved Supabase admin path. Each transaction must either commit completely or roll back completely.
-6. Verify all three tables, indexes, triggers and four RPCs exist; verify `service_role` access; verify `anon` and `authenticated` are denied.
+6. Verify all three tables, indexes, triggers and five RPCs exist after the reconciliation migration; verify `service_role` access; verify `anon` and `authenticated` are denied.
 7. Record commit SHA, migration SHA-256, project reference, actor, timestamp and verification result in a compact deployment receipt and link it from issue #315. Never record credentials.
 
 If application fails, stop and inspect the transaction result rather than editing production manually. Runtime rollback disables the clipping profile and launch job and revokes worker/RPC access. Applied rows and receipts remain for audit; incident rollback does not drop tables.
 
-Production verification completed after application: all three tables and four RPCs were present; `service_role` had only the required table operations while `anon`/`authenticated` access was denied. The deployed source commit was `85fab60005a1bb960fb751bbe301bd15f86e75fc`; the migration SHA-256 values were `7dcf58837d1dea813714272458915bcc75651baddf92f5b502e79342ac299131` and `a9dcfd766549433a50046d2403bb22f9fd0c04726c6bfd634fcd993882670c46` in timestamp order.
+Production verification completed for the two foundation migrations: all three tables and four original RPCs were present; `service_role` had only the required table operations while `anon`/`authenticated` access was denied. The deployed source commit was `85fab60005a1bb960fb751bbe301bd15f86e75fc`; the migration SHA-256 values were `7dcf58837d1dea813714272458915bcc75651baddf92f5b502e79342ac299131` and `a9dcfd766549433a50046d2403bb22f9fd0c04726c6bfd634fcd993882670c46` in timestamp order. The reconciliation migration needs its own post-merge hash, disposable-database result and production receipt before the decision handler may depend on it.
 
 ## Silent failure and model health
 
@@ -255,7 +255,7 @@ Before a join click, the store creates a stable idempotent job from marketplace,
 
 The inactive-after-inspection disposition remains compact job output/receipt metadata, not a new `clipping_campaigns.status`; the applied status constraint intentionally remains unchanged. A future schema change is justified only when membership lifecycle queries are actually required.
 
-After verified join, ORION can run the existing extraction path against the revealed terms, persist the exact revision and enqueue qualification. The qualification worker posts one Discord acceptance card to `DISCORD_CLIPPING_CHANNEL_ID`. The pending-task record contains the campaign, job, revision, channel and message bindings. A button is accepted only from that exact message by an authorized operator; stale revisions, mismatched message references, opposite decisions and duplicate interactions fail closed. The immutable decision is written to Supabase before Discord is visually resolved. Acceptance explicitly leaves media production disabled.
+After verified join, ORION can run the existing extraction path against the revealed terms, persist the exact revision and enqueue qualification. The qualification worker posts one Discord acceptance card to `DISCORD_CLIPPING_CHANNEL_ID`. The pending-task record contains the campaign, job, revision, channel and message bindings. A button is accepted only from that exact message by an authorized operator; stale revisions, mismatched message references and opposite decisions fail closed. One security-definer database transaction locks the exact campaign and qualification job, inserts or reconciles the immutable decision, updates the campaign and moves the bound `awaiting_review` job to `completed` while preserving its assessment receipt. A same-decision retry is idempotent and can reconcile an older partial state; Discord still rejects the duplicate interaction after durable reconciliation. Discord is visually resolved only after that transaction succeeds. Acceptance explicitly leaves media production disabled.
 
 `npm run clipping:validate` prints the current `discovery_approval_revision`. A supervised request uses this contract; `operator_assumptions` is optional and must remain distinct from marketplace evidence:
 
@@ -346,6 +346,7 @@ Before the production migration or worker is enabled, CI must start a disposable
 - wrong or expired claim tokens cannot heartbeat or complete a job;
 - stale recovery retries within bounds and moves exhausted jobs to review;
 - restart/resume reuses validated receipts and does not repeat an irreversible boundary;
+- concurrent same-decision interactions create one immutable decision and one terminal qualification job, while an opposite or stale decision fails closed;
 - service-role access succeeds while `anon` and `authenticated` access fails;
 - bounded projections and range limits remain present in the store implementation;
 - the migration can be applied once cleanly and a failed transaction leaves no partial schema.
@@ -353,7 +354,7 @@ Before the production migration or worker is enabled, CI must start a disposable
 ## Roadmap
 
 1. **Foundation (merged/deployed schema):** config/schema, capability gate, shared durable job migration, lifecycle/watchdog logic and tests. Runtime remains disabled; the migrations are applied and verified.
-2. **Authorized intake and Discord shortlist (implemented, supervised activation pending):** authenticated broad bounded Content Rewards discovery, cross-profile routing, standing-authorized join-for-inspection, durable one-attempt receipts, normalization, hard rights/audio/cross-post checks, persisted qualification jobs, local-model ranking and exact-revision Discord decisions. Remaining work is the confirmation-UI mutation canary, end-to-end production canary and later scheduling policy.
+2. **Authorized intake and Discord shortlist (implemented, supervised canary accepted):** authenticated broad bounded Content Rewards discovery, cross-profile routing, standing-authorized join-for-inspection, durable one-attempt receipts, normalization, hard rights/audio/cross-post checks, persisted qualification jobs, local-model ranking and exact-revision Discord decisions. The first production canary exposed and corrected persisted-topic routing; the operator accepted the exact inspected revision. Transactional decision/job reconciliation is the final queue-state correction before Phase 3. Scheduling remains deliberately deferred.
 3. **One accepted source to reviewed clip:** T7 provisioning, transcript/highlight/contact-sheet/cut/render validation, music policy and revision loop.
 4. **One-account publication pilot:** separate publication approval, shared publisher and public-state readback.
 5. **Submission adapter:** partner/API or explicitly permitted browser adapter; otherwise manual task remains.

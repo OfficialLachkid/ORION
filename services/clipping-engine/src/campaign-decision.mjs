@@ -34,6 +34,7 @@ export async function persistClippingCampaignDecision({
   const binding = task.clipping_campaign_decision;
   const campaignId = required(binding.campaign_id, 'campaign_id');
   const revisionHash = required(binding.revision_hash, 'revision_hash');
+  const jobId = required(binding.job_id, 'job_id');
   const operatorId = required(decision.actorId, 'an approved Discord operator ID');
   const expectedChannelId = required(binding.discord_channel_id, 'the review channel reference');
   const expectedMessageId = required(binding.discord_message_id, 'the review message reference');
@@ -47,6 +48,7 @@ export async function persistClippingCampaignDecision({
   const result = await decisionStore.recordDecision({
     campaignId,
     revisionHash,
+    jobId,
     decision: decision.decision === 'approve' ? 'accepted' : 'rejected',
     operatorId,
     discordChannelId: actualChannelId,
