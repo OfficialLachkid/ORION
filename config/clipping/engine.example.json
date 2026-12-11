@@ -1,8 +1,15 @@
 {
-  "schema_version": "1.3",
+  "schema_version": "1.4",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
+  "media": {
+    "production_enabled": false,
+    "maximum_source_bytes": 21474836480,
+    "maximum_source_duration_seconds": 14400,
+    "minimum_free_bytes": 26843545600,
+    "ffprobe_timeout_seconds": 60
+  },
   "budgets": {
     "max_candidates_per_run": 500,
     "local_model_batch_size": 3,
@@ -206,7 +213,8 @@
       "payout_reachability": {
         "preferred_per_clip_maximum_views": 5000,
         "experimental_per_clip_maximum_views": 50000
-      }
+      },
+      "composition_strategy": "gameplay"
     },
     {
       "key": "podcast-proof-profile",
@@ -236,7 +244,8 @@
       "payout_reachability": {
         "preferred_per_clip_maximum_views": 5000,
         "experimental_per_clip_maximum_views": 50000
-      }
+      },
+      "composition_strategy": "multi_speaker"
     }
   ]
 }

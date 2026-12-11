@@ -65,6 +65,7 @@ const CLAIMED_JOB_PROJECTION = [
 ].join(',');
 
 export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v2';
+export const PRODUCTION_CONTRACT_REVISION = 'clipping-production-v1';
 
 export class SupabaseQuotaError extends Error {
   constructor(message = 'Supabase quota or billing limit reached.') {
@@ -311,6 +312,56 @@ export class ClippingCampaignStore {
       },
     );
     return rows?.[0] || null;
+  }
+
+  async enqueueClipProduction({
+    campaignId,
+    revisionHash,
+    sourceManifestPath,
+    sourceManifestSha256,
+    sourceSha256,
+    compositionStrategy,
+    productionContractRevision = PRODUCTION_CONTRACT_REVISION,
+    priority = 0,
+  }) {
+    const campaign = await this.getCampaignRevision({ campaignId, revisionHash });
+    if (!campaign || campaign.status !== 'accepted') {
+      throw new Error('Clip production requires the exact accepted campaign revision.');
+    }
+    const inputRef = {
+      campaign_id: campaignId,
+      revision_hash: revisionHash,
+      source_manifest_path: sourceManifestPath,
+      source_manifest_sha256: sourceManifestSha256,
+      source_sha256: sourceSha256,
+      composition_strategy: compositionStrategy,
+      production_contract_revision: productionContractRevision,
+    };
+    const inputRevision = createJobInputRevision(inputRef);
+    const idempotencyKey = createJobIdempotencyKey({
+      namespace: 'clipping',
+      jobType: 'produce_clip',
+      subjectId: `${campaignId}:${sourceSha256}`,
+      inputRevision,
+    });
+    const rows = await this.request(
+      `/rest/v1/orion_jobs?on_conflict=namespace,idempotency_key&select=${JOB_PROJECTION}`,
+      {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates,return=representation',
+        body: [{
+          namespace: 'clipping',
+          job_type: 'produce_clip',
+          subject_id: `${campaignId}:${sourceSha256}`,
+          idempotency_key: idempotencyKey,
+          input_revision: inputRevision,
+          priority,
+          max_attempts: 3,
+          input_ref: inputRef,
+        }],
+      },
+    );
+    return rows?.[0] || this.getJobByIdempotencyKey(idempotencyKey);
   }
 
   async claimClippingJobs({ workerId, limit = 1, leaseSeconds = 900 }) {

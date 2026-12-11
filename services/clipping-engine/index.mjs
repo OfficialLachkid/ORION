@@ -8,6 +8,7 @@ import { buildClippingConfigSummary, loadClippingEngineConfig } from './src/conf
 import { ClippingCampaignStore } from './src/campaign-store.mjs';
 import { runCampaignQualificationWorkerOnce } from './src/campaign-review-worker.mjs';
 import { runSupervisedCampaignIntake } from './src/supervised-intake.mjs';
+import { inspectClippingWorkspace, prepareLocalClippingSource } from './src/source-workspace.mjs';
 
 export async function validateClippingEngine(options = {}) {
   const config = await loadClippingEngineConfig(options.configPath, options.projectRoot);
@@ -84,6 +85,40 @@ export async function qualifyOneClippingCampaign({
   return workerRunner({ config, runtimeConfig, store: campaignStore, projectRoot: root });
 }
 
+export async function provisionClippingWorkspace({ configPath, projectRoot, workspaceOptions = {} } = {}) {
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  const result = inspectClippingWorkspace(config, { ...workspaceOptions, provision: true });
+  if (!result.ready) throw new Error(`Clipping workspace provisioning failed: ${result.reason}.`);
+  return { schema: 'orion-clipping-workspace.v1', status: 'ready', ...result };
+}
+
+export async function prepareClippingSource({
+  inputPath,
+  configPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  store,
+  enqueue = false,
+  workspaceOptions = {},
+} = {}) {
+  if (!inputPath) throw new Error('Clipping source preparation requires --input <json-file>.');
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  if (enqueue && (config.enabled !== true || config.media.production_enabled !== true)) {
+    throw new Error('Clip production enqueue requires both engine and media production to be enabled.');
+  }
+  const request = JSON.parse(await readFile(resolve(root, inputPath), 'utf8'));
+  const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig.env);
+  return prepareLocalClippingSource({
+    input: request,
+    config,
+    store: campaignStore,
+    enqueue,
+    ...workspaceOptions,
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const command = process.argv[2] || 'validate';
   const configFlagIndex = process.argv.indexOf('--config');
@@ -92,6 +127,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const inputPath = inputFlagIndex >= 0 ? process.argv[inputFlagIndex + 1] : undefined;
   const persist = process.argv.includes('--persist');
   const postToDiscord = process.argv.includes('--post-to-discord');
+  const enqueue = process.argv.includes('--enqueue');
   const result = command === 'validate'
     ? await validateClippingEngine({ configPath })
     : command === 'shortlist'
@@ -100,6 +136,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         ? await inspectClippingCampaign({ inputPath, configPath, persist })
         : command === 'qualify-once'
           ? await qualifyOneClippingCampaign({ configPath, postToDiscord })
+          : command === 'provision-workspace'
+            ? await provisionClippingWorkspace({ configPath })
+            : command === 'prepare-source'
+              ? await prepareClippingSource({ inputPath, configPath, enqueue })
       : (() => { throw new Error(`Unsupported clipping command: ${command}`); })();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

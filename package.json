@@ -100,6 +100,8 @@
     "clipping:validate": "node services/clipping-engine/index.mjs validate",
     "clipping:inspect-campaign": "node services/clipping-engine/index.mjs inspect-campaign",
     "clipping:qualify-once": "node services/clipping-engine/index.mjs qualify-once",
+    "clipping:provision-workspace": "node services/clipping-engine/index.mjs provision-workspace",
+    "clipping:prepare-source": "node services/clipping-engine/index.mjs prepare-source",
     "clipping:test": "node --test services/clipping-engine/test/*.test.mjs",
     "clipping:test:integration": "node --test services/clipping-engine/test/postgres-concurrency.test.mjs",
     "github:open-pr": "node scripts/open-github-pr.mjs",

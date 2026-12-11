@@ -106,6 +106,14 @@ const PayoutReachabilitySchema = z.object({
   experimental_per_clip_maximum_views: z.number().int().positive().max(10_000_000),
 }).strict();
 
+export const CompositionStrategySchema = z.enum([
+  'talking_head',
+  'multi_speaker',
+  'gameplay',
+  'mixed',
+  'unknown',
+]);
+
 const ConfiguredUnderlyingIpPolicySchema = z.object({
   basis: z.literal('operator_risk_acceptance'),
   accepted_by: z.string().min(1).max(100),
@@ -134,6 +142,7 @@ const SearchProfileSchema = z.object({
     configured_underlying_ip_policy: ConfiguredUnderlyingIpPolicySchema.optional(),
   }).strict(),
   payout_reachability: PayoutReachabilitySchema,
+  composition_strategy: CompositionStrategySchema,
 }).strict();
 
 function addDuplicateIssues(items, path, context) {
@@ -151,10 +160,17 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.literal('1.3'),
+  schema_version: z.literal('1.4'),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
+  media: z.object({
+    production_enabled: z.boolean(),
+    maximum_source_bytes: z.number().int().positive().max(100_000_000_000),
+    maximum_source_duration_seconds: z.number().positive().max(86_400),
+    minimum_free_bytes: z.number().int().nonnegative().max(1_000_000_000_000),
+    ffprobe_timeout_seconds: z.number().int().min(5).max(300),
+  }).strict(),
   budgets: z.object({
     max_candidates_per_run: z.number().int().min(1).max(1000),
     local_model_batch_size: z.number().int().min(1).max(100),

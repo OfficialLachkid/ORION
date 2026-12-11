@@ -21,6 +21,7 @@ import {
 } from '../src/campaign-qualifier.mjs';
 import {
   ClippingCampaignStore,
+  PRODUCTION_CONTRACT_REVISION,
   QUALIFICATION_CONTRACT_REVISION,
   SupabaseQuotaError,
 } from '../src/campaign-store.mjs';
@@ -994,6 +995,62 @@ test('qualification jobs version their deterministic contract in the idempotency
   );
   assert.notEqual(requests[0].input_revision, requests[1].input_revision);
   assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
+});
+
+test('clip production jobs bind accepted campaign, source manifest and composition recipe', async () => {
+  const writes = [];
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (url, options) => {
+      if (options.method === 'POST') {
+        const row = JSON.parse(options.body)[0];
+        writes.push(row);
+        return { status: 200, ok: true, json: async () => [{ id: 'production-job', status: 'queued' }] };
+      }
+      assert.match(url, /clipping_campaigns/u);
+      return {
+        status: 200,
+        ok: true,
+        json: async () => [{ id: 'campaign-id', revision_hash: 'a'.repeat(64), status: 'accepted' }],
+      };
+    },
+  });
+  await store.enqueueClipProduction({
+    campaignId: 'campaign-id',
+    revisionHash: 'a'.repeat(64),
+    sourceManifestPath: '/Volumes/T7/ORION/clipping/manifests/source.json',
+    sourceManifestSha256: 'b'.repeat(64),
+    sourceSha256: 'c'.repeat(64),
+    compositionStrategy: 'gameplay',
+  });
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].job_type, 'produce_clip');
+  assert.equal(writes[0].max_attempts, 3);
+  assert.equal(writes[0].input_ref.production_contract_revision, PRODUCTION_CONTRACT_REVISION);
+  assert.equal(writes[0].input_ref.composition_strategy, 'gameplay');
+  assert.equal(writes[0].subject_id, `campaign-id:${'c'.repeat(64)}`);
+});
+
+test('clip production enqueue fails closed for a non-accepted campaign revision', async () => {
+  let requestCount = 0;
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async () => {
+      requestCount += 1;
+      return { status: 200, ok: true, json: async () => [{ status: 'qualified' }] };
+    },
+  });
+  await assert.rejects(() => store.enqueueClipProduction({
+    campaignId: 'campaign-id',
+    revisionHash: 'a'.repeat(64),
+    sourceManifestPath: '/Volumes/T7/ORION/clipping/manifests/source.json',
+    sourceManifestSha256: 'b'.repeat(64),
+    sourceSha256: 'c'.repeat(64),
+    compositionStrategy: 'gameplay',
+  }), /exact accepted campaign revision/u);
+  assert.equal(requestCount, 1);
 });
 
 test('campaign revision upsert does not downgrade an existing accepted revision', async () => {

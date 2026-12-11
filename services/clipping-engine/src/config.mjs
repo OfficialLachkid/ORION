@@ -18,12 +18,14 @@ export function buildClippingConfigSummary(config) {
   return {
     schema_version: config.schema_version,
     enabled: config.enabled,
+    media_production_enabled: config.media.production_enabled,
     marketplace_count: config.marketplaces.length,
     channel_profile_count: config.channel_profiles.length,
     search_profiles: config.search_profiles.map((profile) => ({
       key: profile.key,
       channel_profile_key: profile.channel_profile_key,
       enabled: profile.enabled,
+      composition_strategy: profile.composition_strategy,
     })),
     marketplace_permissions: config.marketplaces.map((marketplace) => ({
       key: marketplace.key,
