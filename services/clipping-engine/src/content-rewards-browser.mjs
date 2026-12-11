@@ -4,6 +4,11 @@ import {
   evaluateInspectionJoinAuthorization,
   evaluateMarketplaceAutomation,
 } from './automation-policy.mjs';
+import {
+  buildLinkedEvidencePageRunCode,
+  collectLinkedCampaignEvidence,
+  resolveLinkedEvidenceSettings,
+} from './linked-campaign-evidence.mjs';
 
 function parseJson(value) {
   try {
@@ -278,7 +283,56 @@ export async function runContentRewardsInspection({
     }
     const outer = parseJson(result.stdout) || {};
     const payload = typeof outer.result === 'string' ? (parseJson(outer.result) || {}) : outer;
-    return { ...payload, capability };
+    if (payload.status !== 'inspected') return { ...payload, capability };
+
+    const linkedEvidenceSettings = resolveLinkedEvidenceSettings(marketplace);
+    const linkedEvidence = await collectLinkedCampaignEvidence({
+      initialLinks: payload.links,
+      settings: linkedEvidenceSettings,
+      readPage: async (targetUrl) => {
+        const evidenceResult = cliRunner(settings.executable, [
+          '-s', settings.sessionName,
+          'run-code', buildLinkedEvidencePageRunCode({
+            targetUrl,
+            settings: linkedEvidenceSettings,
+          }),
+          '--json',
+        ], { cwd, env, timeoutMs: 60_000 });
+        if (!evidenceResult.ok) return { status: 'browser_run_failed' };
+        const evidenceOuter = parseJson(evidenceResult.stdout) || {};
+        return typeof evidenceOuter.result === 'string'
+          ? (parseJson(evidenceOuter.result) || { status: 'invalid_browser_result' })
+          : evidenceOuter;
+      },
+    });
+    const evidenceLinks = linkedEvidence.sections.map((section) => ({
+      label: `Campaign guideline: ${section.title}`,
+      url: section.source_url,
+    }));
+    const combinedLinks = [
+      ...(payload.links || []),
+      ...evidenceLinks,
+      ...linkedEvidence.supporting_links,
+    ].filter((link, index, all) => (
+      all.findIndex((item) => item.url === link.url) === index
+    )).slice(0, 100);
+    if (linkedEvidence.status === 'incomplete') {
+      return {
+        ...payload,
+        status: 'linked_evidence_incomplete',
+        links: combinedLinks,
+        evidenceSections: linkedEvidence.sections,
+        linkedEvidence,
+        capability,
+      };
+    }
+    return {
+      ...payload,
+      links: combinedLinks,
+      evidenceSections: linkedEvidence.sections,
+      linkedEvidence,
+      capability,
+    };
   } finally {
     cliRunner(settings.executable, ['-s', settings.sessionName, 'close'], {
       cwd, env, timeoutMs: 15_000,

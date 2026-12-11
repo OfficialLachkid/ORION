@@ -91,11 +91,23 @@ function bindCampaignIdentity(campaign, identity) {
 }
 
 function publicInspectionSummary(inspection) {
+  const linkedErrors = Array.isArray(inspection?.linkedEvidence?.errors)
+    ? inspection.linkedEvidence.errors.slice(0, 5).map((error) => ({
+      url: String(error?.url || '').slice(0, 2000),
+      reason: String(error?.reason || 'unknown').slice(0, 200),
+    }))
+    : [];
   return {
     status: String(inspection?.status || 'unknown'),
     source_url: String(inspection?.url || ''),
     title: String(inspection?.title || '').slice(0, 500),
     link_count: Array.isArray(inspection?.links) ? inspection.links.length : 0,
+    evidence_section_count: Array.isArray(inspection?.evidenceSections)
+      ? inspection.evidenceSections.length
+      : 0,
+    linked_evidence_status: String(inspection?.linkedEvidence?.status || 'not_configured'),
+    linked_evidence_truncated: inspection?.linkedEvidence?.truncated === true,
+    linked_evidence_errors: linkedErrors,
     hidden_evidence: inspection?.hiddenEvidence === true,
   };
 }
@@ -110,6 +122,20 @@ function blockedResult(status, inspection, extra = {}) {
     external_writes: [],
     ...extra,
   };
+}
+
+function inspectionTopicEvidence(inspection) {
+  const sectionReferences = Array.isArray(inspection?.evidenceSections)
+    ? inspection.evidenceSections.flatMap((section) => [
+      String(section?.title || ''),
+      String(section?.source_url || ''),
+    ])
+    : [];
+  return [
+    String(inspection?.title || ''),
+    String(inspection?.body || ''),
+    ...sectionReferences,
+  ].join('\n').slice(0, 50_000);
 }
 
 export async function runSupervisedCampaignIntake({
@@ -213,6 +239,7 @@ export async function runSupervisedCampaignIntake({
     const shortlist = buildCampaignShortlist([campaign], {
       searchProfile,
       channelProfile,
+      topicEvidenceText: inspectionTopicEvidence(inspection),
       limit: 1,
       now: asOf,
     });
@@ -287,7 +314,13 @@ export async function runSupervisedCampaignIntake({
     return blockedResult(modelStage === 'persistence' ? 'persistence_failed' : 'model_processing_failed', inspection, {
       stage: modelStage,
       error_type: String(error?.name || 'Error'),
-      retryable: modelStage === 'persistence' ? error?.retryable !== false : modelStage !== 'normalization',
+      ...(error?.section ? { failure_section: String(error.section) } : {}),
+      ...(Number.isInteger(error?.attempt) ? { failure_attempt: error.attempt } : {}),
+      ...(error?.code ? { failure_code: String(error.code) } : {}),
+      ...(error?.detail ? { failure_detail: String(error.detail).slice(0, 1000) } : {}),
+      retryable: modelStage === 'persistence'
+        ? error?.retryable !== false
+        : error?.retryable !== false && modelStage !== 'normalization',
     });
   } finally {
     releaseLock?.();

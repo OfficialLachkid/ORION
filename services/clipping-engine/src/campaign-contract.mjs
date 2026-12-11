@@ -321,11 +321,28 @@ export function createCampaignRevisionHash(input) {
   return createHash('sha256').update(JSON.stringify(canonicalize(revisionInput))).digest('hex');
 }
 
-function includesTopic(campaign, profile) {
-  const haystack = `${campaign.title} ${campaign.brief}`.toLowerCase();
-  const includes = profile.topic.include_terms.some((term) => haystack.includes(term.toLowerCase()));
-  const excluded = profile.topic.exclude_terms.find((term) => haystack.includes(term.toLowerCase()));
-  return { includes, excluded: excluded || '' };
+function includesTopic(campaign, profile, evidenceText = '') {
+  const normalizeTopicText = (value) => String(value || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  const campaignText = normalizeTopicText(`${campaign.title} ${campaign.brief}`);
+  const evidence = normalizeTopicText(evidenceText);
+  const campaignMatch = profile.topic.include_terms.find((term) => (
+    campaignText.includes(normalizeTopicText(term))
+  ));
+  const evidenceMatch = campaignMatch ? '' : profile.topic.include_terms.find((term) => (
+    evidence.includes(normalizeTopicText(term))
+  ));
+  const excluded = profile.topic.exclude_terms.find((term) => (
+    campaignText.includes(normalizeTopicText(term))
+  ));
+  return {
+    includes: Boolean(campaignMatch || evidenceMatch),
+    matchedInclude: campaignMatch || evidenceMatch || '',
+    source: campaignMatch ? 'campaign_summary' : evidenceMatch ? 'inspection_evidence' : 'none',
+    excluded: excluded || '',
+  };
 }
 
 function dateIsPast(value, now) {
@@ -420,12 +437,18 @@ export function evaluatePayoutReachability({ campaign: input, searchProfile, sup
   };
 }
 
-export function evaluateCampaignEligibility({ campaign: input, searchProfile, channelProfile, now = new Date() }) {
+export function evaluateCampaignEligibility({
+  campaign: input,
+  searchProfile,
+  channelProfile,
+  topicEvidenceText = '',
+  now = new Date(),
+}) {
   const campaign = normalizeCampaignImport(input);
   const blockers = [];
   const review = [];
   const warnings = [];
-  const topic = includesTopic(campaign, searchProfile);
+  const topic = includesTopic(campaign, searchProfile, topicEvidenceText);
   if (!topic.includes) blockers.push('topic_mismatch');
   if (topic.excluded) blockers.push(`excluded_topic:${topic.excluded}`);
   if (dateIsPast(campaign.timing.expires_at, now)) blockers.push('campaign_expired');
@@ -488,6 +511,10 @@ export function evaluateCampaignEligibility({ campaign: input, searchProfile, ch
 
   return {
     status: blockers.length > 0 ? 'rejected' : review.length > 0 ? 'review_required' : 'qualified',
+    topic_match: {
+      include_term: topic.matchedInclude,
+      source: topic.source,
+    },
     blockers,
     review,
     warnings,
