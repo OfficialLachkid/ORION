@@ -75,8 +75,14 @@ export const ProductOpportunitySchema = z.object({
     seed: z.number().int().nonnegative().optional(),
     medium: z.string().min(1),
     perspective: z.string().min(1),
-    width: z.number().int().min(32).max(4096),
-    height: z.number().int().min(32).max(4096),
+    // The runtime Zod validator keeps a permissive 8px floor so stored
+    // opportunities from before the 32px minimum (e.g. the 16x16 item
+    // icon pack) can still be re-run through the asset-revision and
+    // pack-expansion workers. The 32px minimum is enforced upstream at
+    // the research adapter so new recommendations never land below it,
+    // without wedging existing packs that pre-date the gate.
+    width: z.number().int().min(8).max(4096),
+    height: z.number().int().min(8).max(4096),
     source_width: z.number().int().min(64).max(4096).default(1024),
     source_height: z.number().int().min(64).max(4096).default(1024),
     max_palette_colors: z.number().int().min(2).max(256),

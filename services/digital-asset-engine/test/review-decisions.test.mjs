@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import {
   buildDigitalAssetPackReviewComponents,
   buildDigitalAssetReviewModal,
+  buildResolvedDigitalAssetReviewComponents,
   getDigitalAssetReviewModalRequest,
   parseDigitalAssetReviewDecision,
 } from '../src/review-components.mjs';
@@ -161,6 +162,47 @@ async function createArchiveFixture(options = {}) {
   return archiveRoot;
 }
 
+test('resolved review components stay link-only between approval and publication so iteration does not fire during marketplace setup', () => {
+  // Approve → marketplace setup → distribution → publication is a
+  // one-way pipeline. Clicking Request Changes mid-pipeline would race
+  // against workers that already hold the approved manifest. During
+  // that window the pack card must show links only.
+  const components = buildResolvedDigitalAssetReviewComponents({
+    productSlug: 'fantasy-scythe-pack',
+    manifestHash,
+    itchUrl: 'https://vbjservices.itch.io/fantasy-scythe-pack',
+    manifestUrl: 'https://discord.com/channels/g/c/m',
+  });
+  assert.deepEqual(components[0].components.map((component) => component.label), [
+    'Open itch.io Draft',
+    'Open Manifest',
+  ]);
+});
+
+test('post-publish resolved components restore Request Changes and Expand Pack so operators can start a next version', () => {
+  // Once the pack is publicly verified, the card must no longer be a
+  // dead-end. Operators need to iterate for the next release without
+  // creating a whole new pack from scratch.
+  const components = buildResolvedDigitalAssetReviewComponents({
+    productSlug: 'fantasy-scythe-pack',
+    manifestHash,
+    publicationVerified: true,
+    itchUrl: 'https://vbjservices.itch.io/fantasy-scythe-pack',
+    itchLabel: 'Open Public itch.io Page',
+    manifestUrl: 'https://discord.com/channels/g/c/m',
+  });
+  assert.deepEqual(components[0].components.map((component) => component.label), [
+    'Request Changes',
+    'Expand Pack',
+    'Open Public itch.io Page',
+    'Open Manifest',
+  ]);
+  const requestChanges = components[0].components.find((component) => component.label === 'Request Changes');
+  const expandPack = components[0].components.find((component) => component.label === 'Expand Pack');
+  assert.match(requestChanges.custom_id, /^dpr\|c\|fantasy-scythe-pack\|[a-f0-9]{16}$/u);
+  assert.match(expandPack.custom_id, /^dpr\|e\|fantasy-scythe-pack\|[a-f0-9]{16}$/u);
+});
+
 test('package review exposes one approval gate plus Expand Pack, draft, and manifest links', () => {
   const rows = buildDigitalAssetPackReviewComponents(context);
   assert.deepEqual(rows[0].components.map((component) => component.label), [
@@ -195,6 +237,35 @@ test('request changes uses a selectable numbered asset list and shared feedback'
   });
   assert.deepEqual(decision.affectedAssetIds, ['asset-arc-launcher']);
   assert.equal(decision.reason, 'Reduce the rear silhouette.');
+});
+
+test('every label description in every review modal stays within Discord\'s 100-char limit', () => {
+  // Discord rejects the whole modal with 50035 BASE_TYPE_BAD_LENGTH if
+  // any LABEL.description exceeds 100 characters. The operator sees
+  // "Could not open package review" and the flow dead-ends. Verified
+  // once end-to-end by exercising every modal path (request_changes,
+  // reject, expand_pack) so the next long description cannot slip in.
+  const assetFixture = [
+    { asset_id: 'a1', name: 'Rail Rifle', description: 'Long description that is well within the Discord cap.' },
+    { asset_id: 'a2', name: 'Arc Launcher', description: 'Another descriptive but short description.' },
+  ];
+  const contexts = [
+    { decision: 'request_changes', productSlug: 'fantasy-scythe-pack', manifestHashPrefix: 'a'.repeat(16) },
+    { decision: 'reject', productSlug: 'fantasy-scythe-pack', manifestHashPrefix: 'a'.repeat(16) },
+    { decision: 'expand_pack', productSlug: 'fantasy-scythe-pack', manifestHashPrefix: 'a'.repeat(16) },
+  ];
+  for (const context of contexts) {
+    const modal = buildDigitalAssetReviewModal(context, assetFixture);
+    assert.ok(modal, `modal must exist for ${context.decision}`);
+    for (const component of modal.components) {
+      if (component?.type === 18 && typeof component.description === 'string') {
+        assert.ok(
+          component.description.length <= 100,
+          `label description for ${context.decision} must be <=100 chars; got ${component.description.length}: ${component.description}`,
+        );
+      }
+    }
+  }
 });
 
 test('prepares modal only after canonical package and operator validation', async () => {

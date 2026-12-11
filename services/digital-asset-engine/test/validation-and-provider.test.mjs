@@ -63,6 +63,22 @@ test('research-origin opportunity bypasses the minimum_confidence floor but stil
   assert.ok(unlabeledResult.failures.includes('confidence'));
 });
 
+test('existing 16x16 opportunities still validate so their packs can be re-run through revision and expansion workers', async () => {
+  // The 32px floor is enforced upstream in the research adapter so new
+  // recommendations never land below it, but the runtime Zod validator
+  // must stay permissive — otherwise the asset-revision-worker and
+  // pack-expansion-worker both crash on pre-existing packs
+  // (e.g. "16x16 pixel art item icons"), leaving the Discord review
+  // card yellow with no visible failure.
+  const { opportunity, config } = await fixtures();
+  const legacySmall = {
+    ...opportunity,
+    generation: { ...opportunity.generation, width: 16, height: 16 },
+  };
+  const result = validateOpportunity(legacySmall, config, { now: '2026-10-12T12:00:00.000Z' });
+  assert.equal(result.generation_eligible, true);
+});
+
 test('an opportunity may pin a reproducible generation seed', async () => {
   const { opportunity, config } = await fixtures();
   const validation = validateOpportunity({
