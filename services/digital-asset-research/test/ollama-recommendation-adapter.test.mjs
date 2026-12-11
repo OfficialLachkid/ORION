@@ -77,7 +77,7 @@ function recommendation() {
         source_width: 1024,
         source_height: 1024,
         max_palette_colors: 24,
-        palette: ['#10131d', '#35d9ff'],
+        palette: ['#10131d', '#35d9ff', '#ff5c5c', '#f7f7f7'],
         outline: 'one-pixel dark outline',
         lighting: 'readable high-contrast glow',
         background: 'transparent',
@@ -534,4 +534,43 @@ test('system prompt tells the model to produce at least 6 assets for new packs',
     },
   });
   assert.match(systemMessage, /at least 6 distinct assets/u);
+});
+
+test('adapter rejects a 2-color palette (e.g. just black+white) before the opportunity ever runs', async () => {
+  // The 16x16 pack shipped with palette: [#000000, #FFFFFF]. The
+  // prompt then told the model "Use a cohesive limited palette based
+  // on: #000000, #FFFFFF" and every sprite came out as monochrome
+  // noise. Require at least 4 colors so the model has a subject hue,
+  // an accent, plus light/dark anchors.
+  const monochrome = recommendation();
+  monochrome.opportunity.generation.palette = ['#10131d', '#f7f7f7'];
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(monochrome) },
+    }), { status: 200 }),
+  }), /Palette has 2 unique colors/u);
+});
+
+test('JSON schema requires palette >= 4 so the Ollama model never even produces a monochrome proposal', () => {
+  const schema = buildResearchRecommendationJsonSchema({ evidence: evidence() }, []);
+  const palette = schema.properties.opportunity.properties.generation.properties.palette;
+  assert.equal(palette.minItems, 4, 'palette must require at least 4 entries');
+});
+
+test('system prompt tells the model palette must have at least 4 distinct hex colors', async () => {
+  let systemMessage = '';
+  await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      systemMessage = body.messages[0].content;
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(recommendation()) } }), { status: 200 });
+    },
+  });
+  assert.match(systemMessage, /at least 4 distinct hex colors/u);
 });

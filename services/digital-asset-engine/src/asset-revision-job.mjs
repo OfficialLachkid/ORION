@@ -88,18 +88,25 @@ export function isVagueRevisionReason(reason) {
   return VAGUE_REASON_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-// Prepend the operator's reason to the baked generation prompt. The
-// prompt is the literal text sent to the image model, so putting an
-// explicit "Avoid: <reason>." phrase at the front gives the model a
-// direct negative instruction that it can honor on the next pass.
-// For vague reasons (short or matching known non-actionable patterns),
-// fall back to the original prompt — a re-roll on a new seed is more
-// honest than injecting noise into the prompt.
-function applyRevisionReasonToPrompt(originalPrompt, reason) {
-  if (isVagueRevisionReason(reason)) return originalPrompt;
+// Always rebuild from the immutable base prompt. The previous
+// implementation wrapped the asset's current generation_prompt which
+// after six revisions produced a 1441-character prompt with six nested
+// "Avoid: ... Then regenerate the asset:" layers. Falling back to
+// generation_prompt is only for packs created before generation_prompt_base
+// existed; in that case, the current generation_prompt IS the original
+// (first revision has not run yet) and the asset-revision worker stamps
+// the base alongside this call.
+//
+// Open-ended wording: operators mostly give POSITIVE guidance ("create a
+// backpack and a sword" was previously rewritten as "Avoid: Create a
+// backpack and a sword" which told the model the opposite). "Operator
+// feedback" is neutral — the model treats it as guidance to apply.
+function applyRevisionReasonToPrompt(asset, reason) {
+  const base = String(asset?.generation_prompt_base || asset?.generation_prompt || '').trim();
+  if (isVagueRevisionReason(reason)) return base;
   const trimmed = String(reason || '').replace(/\s+/gu, ' ').trim();
   const normalized = trimmed.replace(/[.!?]$/u, '');
-  return `Revision request from the operator. Avoid: ${normalized}. Then regenerate the asset: ${originalPrompt}`;
+  return `Operator feedback for this asset: ${normalized}. Apply this guidance when regenerating. Base prompt: ${base}`;
 }
 
 export async function runAssetRevisionJob(options) {
@@ -139,11 +146,21 @@ export async function runAssetRevisionJob(options) {
   const reason = String(lastDecision.reason || '').trim();
   const revisedProduct = {
     ...product,
-    assets: product.assets.map((asset) => (
-      affectedIds.includes(asset.asset_id)
-        ? { ...asset, generation_prompt: applyRevisionReasonToPrompt(asset.generation_prompt, reason) }
-        : asset
-    )),
+    assets: product.assets.map((asset) => {
+      if (!affectedIds.includes(asset.asset_id)) return asset;
+      // Backfill generation_prompt_base from the current prompt the first
+      // time we touch a pack that pre-dates this field. On older packs
+      // the current prompt may already be wrapped by past revisions;
+      // operators on those packs should use the slug-level rebuild
+      // workflow, but we at least avoid re-wrapping on top of the
+      // wrapping for the remaining assets.
+      const base = asset.generation_prompt_base || asset.generation_prompt;
+      return {
+        ...asset,
+        generation_prompt_base: base,
+        generation_prompt: applyRevisionReasonToPrompt({ ...asset, generation_prompt_base: base }, reason),
+      };
+    }),
     updated_at: options.now || new Date().toISOString(),
   };
   await store.saveProduct(revisedProduct);

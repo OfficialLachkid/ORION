@@ -210,10 +210,11 @@ test('asset revision deletes rejected asset files and leaves the others intact',
   assert.equal(existsSync(resolve(productRoot, 'assets/items/two.png')), true);
 });
 
-test('asset revision prepends the operator reason to the affected asset prompt and leaves others untouched', async () => {
-  // The reason has to reach the image model as explicit negative
-  // guidance, or the regen just re-rolls the same prompt with a new
-  // seed and often produces the same artifact again.
+test('asset revision rewraps from the base prompt with open-ended operator feedback and leaves others untouched', async () => {
+  // Operator feedback is applied as neutral guidance (never "Avoid: X"
+  // which inverted positive instructions like "create a backpack") and
+  // always built from generation_prompt_base so successive revisions
+  // do not compound layer-on-layer.
   const { outputRoot, productRoot } = await setupFixture(['asset-two']);
   await runAssetRevisionJob({
     outputRoot,
@@ -228,7 +229,62 @@ test('asset revision prepends the operator reason to the affected asset prompt a
   const unaffected = updated.assets.find((asset) => asset.asset_id === 'asset-one');
   const affected = updated.assets.find((asset) => asset.asset_id === 'asset-two');
   assert.equal(unaffected.generation_prompt, 'ORIGINAL PROMPT ONE');
-  assert.match(affected.generation_prompt, /^Revision request.*Avoid: The silhouette has an extra ornament near the tip, regenerate without it\. Then regenerate the asset: ORIGINAL PROMPT TWO$/u);
+  assert.match(
+    affected.generation_prompt,
+    /^Operator feedback for this asset: The silhouette has an extra ornament near the tip, regenerate without it\. Apply this guidance when regenerating\. Base prompt: ORIGINAL PROMPT TWO$/u,
+  );
+  // The base must be stamped so later revisions do not wrap the wrapped
+  // value.
+  assert.equal(affected.generation_prompt_base, 'ORIGINAL PROMPT TWO');
+});
+
+test('asset revision rewraps from generation_prompt_base on successive revisions instead of compounding', async () => {
+  // Reproduces the 16x16 pack bug: six revisions deep the prompt was
+  // 1441 chars with six nested "Avoid: ... Then regenerate the asset:"
+  // layers, each wrapping the previously-wrapped value. The new path
+  // must always re-wrap from the base.
+  const { outputRoot, productRoot } = await setupFixture(['asset-two']);
+  const run = async (reason) => {
+    await writeFile(resolve(productRoot, 'review/discord.json'), JSON.stringify({
+      product_slug: 'test-pack',
+      channel_id: 'chan',
+      overview_message_id: 'overview',
+      manifest_hash: 'aa'.repeat(32),
+      listing_hash: 'bb'.repeat(32),
+      review_revision: 1,
+      last_decision: {
+        decision: 'request_changes',
+        affected_asset_ids: ['asset-two'],
+        reason,
+        reviewer_discord_id: 'operator-1',
+        decided_at: '2026-12-11T10:00:00.000Z',
+        discord_interaction_id: 'interaction-xyz',
+      },
+    }, null, 2));
+    await runAssetRevisionJob({
+      outputRoot,
+      slug: 'test-pack',
+      opportunity: sampleOpportunity(),
+      config: {},
+      generateProduct: async () => ({ product: sampleProduct() }),
+      packageProduct: async () => ({ manifest: { manifest_hash: 'cc'.repeat(32), listing_hash: 'dd'.repeat(32) } }),
+      postReview: null,
+    });
+  };
+  await run('Make it rounder.');
+  await run('Add a scabbard strap.');
+  await run('Lighten the color.');
+  const updated = JSON.parse(await readFile(resolve(productRoot, 'product.json'), 'utf8'));
+  const affected = updated.assets.find((asset) => asset.asset_id === 'asset-two');
+  // The latest reason should appear exactly once; earlier reasons
+  // must not be nested inside the current prompt.
+  assert.equal(affected.generation_prompt_base, 'ORIGINAL PROMPT TWO');
+  assert.match(affected.generation_prompt, /Operator feedback for this asset: Lighten the color/u);
+  assert.equal(affected.generation_prompt.match(/Operator feedback for this asset/gu).length, 1);
+  assert.doesNotMatch(affected.generation_prompt, /Make it rounder/u);
+  assert.doesNotMatch(affected.generation_prompt, /Add a scabbard strap/u);
+  assert.ok(affected.generation_prompt.length < 300,
+    `revision chain must not compound; got ${affected.generation_prompt.length} chars`);
 });
 
 test('asset revision records the completed revision into revision_history for audit', async () => {

@@ -55,10 +55,15 @@ const opportunitySchema = strictObject({
     height: { type: 'integer', minimum: 32, maximum: 4096 },
     source_width: { type: 'integer', minimum: 64, maximum: 4096 },
     source_height: { type: 'integer', minimum: 64, maximum: 4096 },
-    max_palette_colors: { type: 'integer', minimum: 2, maximum: 256 },
+    max_palette_colors: { type: 'integer', minimum: 4, maximum: 256 },
     palette: {
       type: 'array',
-      minItems: 2,
+      // A 2-color black+white palette is a research-adapter smell: it
+      // tells the image model it may only use those two colors, so any
+      // sprite comes out as monochrome noise. Require at least 4 so
+      // the pack has room for a subject color, an accent, plus the
+      // light/dark anchors a legible silhouette needs.
+      minItems: 4,
       maxItems: 256,
       items: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' },
     },
@@ -285,6 +290,7 @@ export function computeEvidencePricingBenchmark(citedRows) {
 const PRICING_BENCHMARK_LOWER = 0.5;
 const PRICING_BENCHMARK_UPPER = 1.5;
 const MINIMUM_NEW_PACK_ASSETS = 6;
+const MINIMUM_PALETTE_COLORS = 4;
 
 function assertProposedPriceAgainstBenchmark(recommendation, citedRows) {
   const benchmark = computeEvidencePricingBenchmark(citedRows);
@@ -411,6 +417,20 @@ function validateRecommendation(content, options) {
   ].join(' '))) {
     throw new Error('The recommendation claimed a marketplace metric unavailable to this source adapter.');
   }
+  // Monochrome 2-color palettes (e.g. #000000 + #FFFFFF) constrain the
+  // model to pure black-and-white output. The pipeline drops the palette
+  // into the prompt as "Use a cohesive limited palette based on: ..."
+  // so any sprite comes out as unusable pixel noise. Require at least
+  // four hex colors — a subject hue, an accent, plus light/dark anchors —
+  // so the pack can actually depict recognisable items.
+  const paletteSize = new Set((recommendation.opportunity.generation.palette || [])
+    .map((value) => String(value || '').toLowerCase())).size;
+  if (paletteSize < MINIMUM_PALETTE_COLORS) {
+    throw new Error(
+      `Palette has ${paletteSize} unique color${paletteSize === 1 ? '' : 's'}; a pack needs at least `
+      + `${MINIMUM_PALETTE_COLORS} so the image model can depict recognisable items. Add subject + accent + light/dark hues.`,
+    );
+  }
   // New-pack opportunities need enough assets to feel like a pack
   // worth buying. A 2-3 asset "pack" is weaker than any serious
   // competitor and tanks perceived value on the storefront. Extensions
@@ -500,6 +520,7 @@ export async function generateResearchRecommendation(options) {
     'Do not cite brands, copyrighted franchises, or facts absent from the evidence.',
     'Because this is one source and two snapshots, demand cannot be high and confidence must be an integer from 20 to 60.',
     `For a new product, the pack must contain at least ${MINIMUM_NEW_PACK_ASSETS} distinct assets; smaller bundles are not competitive on the marketplace.`,
+    `The palette must list at least ${MINIMUM_PALETTE_COLORS} distinct hex colors (subject color + accent + light and dark anchors) so the image model can actually depict recognisable items.`,
     'The opportunity field must conform to ORION ProductOpportunity schema_version 1.0 and status validated.',
     'Set generation medium to pixel art, background to transparent, and chroma_key to #ff00ff.',
     'Set currency to EUR, marketplace_candidates to ["itch.io"], cross_marketplace_evidence to weak, and ip_risk to low.',
