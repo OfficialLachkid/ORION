@@ -57,6 +57,8 @@ const CLAIMED_JOB_PROJECTION = [
   'lease_expires_at',
 ].join(',');
 
+export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v2';
+
 export class SupabaseQuotaError extends Error {
   constructor(message = 'Supabase quota or billing limit reached.') {
     super(message);
@@ -220,8 +222,17 @@ export class ClippingCampaignStore {
     return rows?.[0] || null;
   }
 
-  async enqueueQualification({ campaignId, revisionHash, priority = 0 }) {
-    const inputRef = { campaign_id: campaignId, revision_hash: revisionHash };
+  async enqueueQualification({
+    campaignId,
+    revisionHash,
+    priority = 0,
+    qualificationContractRevision = QUALIFICATION_CONTRACT_REVISION,
+  }) {
+    const inputRef = {
+      campaign_id: campaignId,
+      revision_hash: revisionHash,
+      qualification_contract_revision: qualificationContractRevision,
+    };
     const inputRevision = createJobInputRevision(inputRef);
     const idempotencyKey = createJobIdempotencyKey({
       namespace: 'clipping',

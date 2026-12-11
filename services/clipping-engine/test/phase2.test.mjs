@@ -19,7 +19,11 @@ import {
   parseCampaignQualificationResponse,
   qualifyCampaignsWithOllama,
 } from '../src/campaign-qualifier.mjs';
-import { ClippingCampaignStore, SupabaseQuotaError } from '../src/campaign-store.mjs';
+import {
+  ClippingCampaignStore,
+  QUALIFICATION_CONTRACT_REVISION,
+  SupabaseQuotaError,
+} from '../src/campaign-store.mjs';
 import {
   buildContentRewardsDiscoveryRunCode,
   buildContentRewardsInspectionRunCode,
@@ -961,6 +965,35 @@ test('campaign store supports opaque backend secret keys without treating them a
   await store.listShortlistCandidates({ searchProfileKey: 'gaming-gta-vi-pilot' });
   assert.equal(headers.apikey, 'sb_secret_example');
   assert.equal('Authorization' in headers, false);
+});
+
+test('qualification jobs version their deterministic contract in the idempotency input', async () => {
+  const requests = [];
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body[0]);
+      return {
+        status: 200,
+        ok: true,
+        json: async () => [{ id: `job-${requests.length}`, status: 'queued' }],
+      };
+    },
+  });
+  await store.enqueueQualification({ campaignId: 'campaign-id', revisionHash: 'a'.repeat(64) });
+  await store.enqueueQualification({
+    campaignId: 'campaign-id',
+    revisionHash: 'a'.repeat(64),
+    qualificationContractRevision: 'clipping-qualification-v3-test',
+  });
+  assert.equal(
+    requests[0].input_ref.qualification_contract_revision,
+    QUALIFICATION_CONTRACT_REVISION,
+  );
+  assert.notEqual(requests[0].input_revision, requests[1].input_revision);
+  assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
 });
 
 test('campaign revision upsert does not downgrade an existing accepted revision', async () => {
