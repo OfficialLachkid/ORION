@@ -1,4 +1,4 @@
-const EVIDENCE_LABEL_PATTERN = /\b(?:account|brief|campaign|formats?|guides?|modules?|requirements?|resources?|rules?|setup|sources?|target|warmup)\b/iu;
+const EVIDENCE_LABEL_PATTERN = /\b(?:account|bio|brief|campaign|engagement|formats?|guides?|modules?|profile|requirements?|resources?|rules?|setup|sources?|target|warmup)\b/iu;
 const SUPPORTING_LINK_PATTERN = /\b(?:asset|clip|end card|footage|headline|media|reference|resource|source|video)\b/iu;
 
 function boundedInteger(value, fallback, minimum, maximum) {
@@ -72,7 +72,7 @@ function evidencePriority(link = {}) {
   const label = String(link.label || '');
   if (/\b(?:rules?|requirements?)\b/iu.test(label)) return 0;
   if (/\b(?:account setup|formats?|resources?|source)\b/iu.test(label)) return 1;
-  if (/\b(?:guides?|modules?|warmup|target)\b/iu.test(label)) return 2;
+  if (/\b(?:bio|engagement|guides?|modules?|profile|warmup|target)\b/iu.test(label)) return 2;
   return 3;
 }
 

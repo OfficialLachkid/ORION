@@ -57,10 +57,14 @@ export function acquireRuntimeResourceLock(lockPath, options = {}) {
       if (processExists(Number(existing.pid), options)) {
         throw new Error(`Resource lock is already held: ${lockPath}`);
       }
+      if (options.rejectStale === true) {
+        throw new Error(`Resource lock has a stale owner: ${lockPath}`);
+      }
       fileSystem.unlinkSync(lockPath);
     } catch (error) {
       if (error instanceof SyntaxError) throw new Error(`Resource lock is unreadable: ${lockPath}`);
       if (String(error?.message || '').startsWith('Resource lock is already held:')) throw error;
+      if (String(error?.message || '').startsWith('Resource lock has a stale owner:')) throw error;
       if (fileSystem.existsSync(lockPath)) throw error;
     }
   }

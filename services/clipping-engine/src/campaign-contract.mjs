@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import {
+  CampaignAccountRequirementsSchema,
+  accountRequirementsAreLegacyUnknown,
+  evaluateAccountRequirementsPolicy,
+  normalizeCampaignAccountRequirements,
+} from './campaign-account-requirements.mjs';
 
 const KeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]*$/u);
 const PlatformSchema = z.enum(['youtube_shorts', 'instagram_reels', 'tiktok']);
@@ -151,6 +157,7 @@ export const CampaignImportObjectSchema = z.object({
       rationale: '',
     },
   }),
+  account_requirements: CampaignAccountRequirementsSchema,
   constraints: z.object({
     duration_seconds: z.object({
       minimum: z.number().nonnegative().nullable().default(null),
@@ -277,6 +284,7 @@ export function normalizeCampaignImport(input = {}) {
         rationale: normalizedText(input.operator_assumptions?.cross_posting?.rationale),
       },
     },
+    account_requirements: normalizeCampaignAccountRequirements(input.account_requirements),
     constraints: {
       ...input.constraints,
       duration_seconds: input.constraints?.duration_seconds,
@@ -314,6 +322,9 @@ export function createCampaignRevisionHash(input) {
     payout: campaign.payout,
     review: campaign.review,
     operator_assumptions: campaign.operator_assumptions,
+    ...(!accountRequirementsAreLegacyUnknown(campaign.account_requirements)
+      ? { account_requirements: campaign.account_requirements }
+      : {}),
     constraints: campaign.constraints,
     evidence_urls: campaign.evidence.urls,
     evidence_manifest_sha256: campaign.evidence.manifest_sha256,
@@ -499,6 +510,14 @@ export function evaluateCampaignEligibility({
   });
   review.push(...payoutReachability.review);
 
+  const accountRequirements = evaluateAccountRequirementsPolicy(
+    campaign.account_requirements,
+    searchProfile.account_requirements_policy,
+  );
+  blockers.push(...accountRequirements.blockers);
+  review.push(...accountRequirements.review);
+  warnings.push(...accountRequirements.warnings);
+
   const crossPostingAccepted = ['allowed', 'required'].includes(campaign.distribution.cross_posting)
     || campaign.operator_assumptions.cross_posting.status === 'accepted';
   const configuredSubmissionLimit = campaign.distribution.max_platform_submissions_per_asset;
@@ -518,6 +537,7 @@ export function evaluateCampaignEligibility({
     blockers,
     review,
     warnings,
+    account_requirements: accountRequirements,
     payout_reachability: payoutReachability,
     platform_submission_limit: platformSubmissionLimit,
     supported_destinations: supportedDestinations.map((destination) => ({
@@ -545,6 +565,7 @@ export function scoreCampaignCandidate({ campaign: input, eligibility }) {
   score += Math.min(10, eligibility.supported_destinations.length * 5);
   if (campaign.distribution.cross_posting === 'allowed') score += 5;
   score += eligibility.payout_reachability?.score_adjustment || 0;
+  score += eligibility.account_requirements?.score_adjustment || 0;
   if (eligibility.status === 'review_required') score -= Math.min(20, eligibility.review.length * 5);
   return Math.max(0, Math.min(100, Math.round(score)));
 }

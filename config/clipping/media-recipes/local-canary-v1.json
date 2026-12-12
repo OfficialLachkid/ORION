@@ -1,0 +1,82 @@
+{
+  "schema": "orion-clipping-media-recipe.v1",
+  "key": "local-canary-v1",
+  "enabled": false,
+  "analysis": {
+    "proxy": {
+      "width": 854,
+      "height": 480,
+      "video_codec": "libx264",
+      "preset": "veryfast",
+      "crf": 28,
+      "audio_bitrate_kbps": 96,
+      "timeout_seconds": 1800
+    }
+  },
+  "transcription": {
+    "executable": "auto",
+    "script_path": "services/transcription-worker/local-transcribe.py",
+    "model": "small.en",
+    "language": "en",
+    "timeout_seconds": 3600,
+    "minimum_word_probability": 0.25
+  },
+  "selection": {
+    "minimum_duration_seconds": 20,
+    "preferred_duration_seconds": 35,
+    "maximum_duration_seconds": 60,
+    "sentence_gap_seconds": 0.7,
+    "maximum_candidates": 12,
+    "model_batch_size": 3,
+    "maximum_overlap_ratio": 0.65,
+    "minimum_self_containment_score": 2,
+    "minimum_total_score": 8,
+    "prompt_revision": "self-contained-highlight-v1"
+  },
+  "render": {
+    "width": 1080,
+    "height": 1920,
+    "video_codec": "libx264",
+    "preset": "medium",
+    "crf": 20,
+    "audio_codec": "aac",
+    "audio_bitrate_kbps": 192,
+    "loudness_lufs": -14,
+    "true_peak_db": -1.5,
+    "max_words_per_caption": 4,
+    "font_name": "Avenir Next",
+    "font_size": 74,
+    "caption_margin_vertical": 360,
+    "timeout_seconds": 3600,
+    "composition": {
+      "talking_head": {
+        "mode": "letterbox",
+        "rationale": "Conservative pilot fallback preserves all faces until active-speaker tracking is benchmarked."
+      },
+      "multi_speaker": {
+        "mode": "letterbox",
+        "rationale": "Conservative pilot fallback preserves the complete group until split framing is benchmarked."
+      },
+      "gameplay": {
+        "mode": "center_crop",
+        "rationale": "The GTA VI pilot keeps the existing camera and aim point centered without chasing nearby NPCs."
+      },
+      "mixed": {
+        "mode": "letterbox",
+        "rationale": "Conservative fallback preserves gameplay and facecam until region-aware composition is benchmarked."
+      },
+      "unknown": {
+        "mode": "letterbox",
+        "rationale": "Unknown layouts fail safe by preserving the complete source frame."
+      }
+    }
+  },
+  "quality": {
+    "maximum_duration_drift_seconds": 0.75,
+    "maximum_file_bytes": 500000000,
+    "black_frame_minimum_seconds": 0.5,
+    "freeze_minimum_seconds": 2,
+    "silence_minimum_seconds": 2,
+    "scan_timeout_seconds": 1800
+  }
+}

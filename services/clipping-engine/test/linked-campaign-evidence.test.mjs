@@ -125,6 +125,36 @@ test('truncated or unreadable linked guidelines fail closed', async () => {
   }]);
 });
 
+test('linked evidence follows profile and bio requirement pages for deterministic account review', async () => {
+  const { settings } = await marketplaceContext();
+  const pages = new Map([
+    ['https://app.notion.com/p/Main', {
+      status: 'captured',
+      url: 'https://app.notion.com/p/Main',
+      title: 'Campaign guide',
+      body: 'Read every operational requirement.',
+      links: [{ label: 'Bio and profile requirements', url: 'https://app.notion.com/p/Profile' }],
+    }],
+    ['https://app.notion.com/p/Profile', {
+      status: 'captured',
+      url: 'https://app.notion.com/p/Profile',
+      title: 'Profile requirements',
+      body: 'Keep the campaign link in your bio for 30 days.',
+      links: [],
+    }],
+  ]);
+  const result = await collectLinkedCampaignEvidence({
+    initialLinks: [{ label: 'Campaign guide', url: 'https://app.notion.com/p/Main' }],
+    settings,
+    readPage: async (url) => pages.get(url) || { status: 'missing_fixture' },
+  });
+  assert.equal(result.status, 'complete');
+  assert.deepEqual(result.sections.map((item) => item.title), [
+    'Campaign guide',
+    'Profile requirements',
+  ]);
+});
+
 test('Content Rewards inspection collects linked evidence before returning inspected', async () => {
   const { marketplace, revision } = await marketplaceContext();
   let runCodeCalls = 0;

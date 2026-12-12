@@ -33,6 +33,7 @@ import {
 import { buildCampaignShortlistDiscordPayload } from '../src/discord-shortlist.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
+import { emptyCampaignAccountRequirements } from '../src/campaign-account-requirements.mjs';
 import {
   groundConstraints,
   groundIdentitySource,
@@ -41,6 +42,10 @@ import {
 } from '../src/campaign-evidence-grounding.mjs';
 
 const NOW = new Date('2026-11-30T12:00:00.000Z');
+
+function assessedTermsSummary() {
+  return { account_requirements: emptyCampaignAccountRequirements('not_stated') };
+}
 
 function campaign(overrides = {}) {
   return {
@@ -736,6 +741,12 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
         { label: 'Campaign attachment', url: input.source.media_urls[0] },
         { label: 'Source guide', url: 'https://app.notion.com/' },
       ],
+      evidenceSections: [{
+        title: 'Account setup',
+        source_url: 'https://app.notion.com/',
+        body: 'Add https://example.com/offer as the link in your bio. Keep it there for 30 days.',
+      }],
+      linkedEvidence: { status: 'complete' },
       url: input.source_url,
     },
     defaults: {
@@ -778,6 +789,8 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   assert.equal(extracted.performance_snapshot.approved_views_total, 3_000_000);
   assert.equal(extracted.performance_snapshot.approved_clip_count, null);
   assert.equal(extracted.performance_snapshot.participant_count, null);
+  assert.equal(extracted.account_requirements.bio_link.status, 'required');
+  assert.equal(extracted.account_requirements.bio_link.minimum_duration_days, 30);
   assert.deepEqual(extracted.source.media_urls, [input.source.media_urls[0]]);
   assert.deepEqual(extracted.source_creator.channel_urls, [input.source_creator.channel_urls[0]]);
   assert.equal(JSON.stringify(extracted).includes('attacker.example'), false);
@@ -969,6 +982,7 @@ test('campaign store supports opaque backend secret keys without treating them a
 });
 
 test('qualification jobs version their deterministic contract in the idempotency input', async () => {
+  assert.equal(QUALIFICATION_CONTRACT_REVISION, 'clipping-qualification-v3');
   const requests = [];
   const store = new ClippingCampaignStore({
     supabaseUrl: 'https://example.supabase.co',
@@ -1012,7 +1026,14 @@ test('clip production jobs bind accepted campaign, source manifest and compositi
       return {
         status: 200,
         ok: true,
-        json: async () => [{ id: 'campaign-id', revision_hash: 'a'.repeat(64), status: 'accepted' }],
+        json: async () => [{
+          id: 'campaign-id',
+          marketplace_key: 'content-rewards',
+          external_campaign_id: 'external-id',
+          revision_hash: 'a'.repeat(64),
+          status: 'accepted',
+          terms_summary: assessedTermsSummary(),
+        }],
       };
     },
   });
@@ -1053,6 +1074,67 @@ test('clip production enqueue fails closed for a non-accepted campaign revision'
   assert.equal(requestCount, 1);
 });
 
+test('clip production enqueue fails closed when a newer campaign revision exists', async () => {
+  let writeCount = 0;
+  const accepted = {
+    id: 'campaign-id',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'external-id',
+    revision_hash: 'a'.repeat(64),
+    status: 'accepted',
+    terms_summary: assessedTermsSummary(),
+  };
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (url, options) => {
+      if (options.method === 'POST') writeCount += 1;
+      const row = url.includes('order=created_at')
+        ? { ...accepted, id: 'newer-id', revision_hash: 'd'.repeat(64), status: 'qualified' }
+        : accepted;
+      return { status: 200, ok: true, json: async () => [row] };
+    },
+  });
+  await assert.rejects(() => store.enqueueClipProduction({
+    campaignId: 'campaign-id',
+    revisionHash: 'a'.repeat(64),
+    sourceManifestPath: '/Volumes/T7/ORION/clipping/manifests/source.json',
+    sourceManifestSha256: 'b'.repeat(64),
+    sourceSha256: 'c'.repeat(64),
+    compositionStrategy: 'gameplay',
+  }), /stale accepted campaign revision/u);
+  assert.equal(writeCount, 0);
+});
+
+test('clip production enqueue fails closed for malformed durable account obligations', async () => {
+  let writeCount = 0;
+  const accepted = {
+    id: 'campaign-id',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'external-id',
+    revision_hash: 'a'.repeat(64),
+    status: 'accepted',
+    terms_summary: { account_requirements: { bio_link: { status: 'banana' } } },
+  };
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      if (options.method === 'POST') writeCount += 1;
+      return { status: 200, ok: true, json: async () => [accepted] };
+    },
+  });
+  await assert.rejects(() => store.enqueueClipProduction({
+    campaignId: 'campaign-id',
+    revisionHash: 'a'.repeat(64),
+    sourceManifestPath: '/Volumes/T7/ORION/clipping/manifests/source.json',
+    sourceManifestSha256: 'b'.repeat(64),
+    sourceSha256: 'c'.repeat(64),
+    compositionStrategy: 'gameplay',
+  }), /account obligations to be assessed/u);
+  assert.equal(writeCount, 0);
+});
+
 test('campaign revision upsert does not downgrade an existing accepted revision', async () => {
   const requests = [];
   const existing = {
@@ -1081,10 +1163,21 @@ test('campaign revision upsert does not downgrade an existing accepted revision'
 
 test('campaign decision store binds one transactional RPC to the exact job and Discord receipt', async () => {
   let request;
+  const reads = [];
+  const campaignRevision = {
+    id: 'campaign-id',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'external-id',
+    revision_hash: 'a'.repeat(64),
+  };
   const store = new ClippingCampaignStore({
     supabaseUrl: 'https://example.supabase.co',
     serviceRoleKey: 'test-key',
     fetchImpl: async (url, options) => {
+      if (options.method === 'GET') {
+        reads.push(url);
+        return { status: 200, ok: true, json: async () => [campaignRevision] };
+      }
       request = { url, options };
       return {
         status: 200,
@@ -1110,6 +1203,8 @@ test('campaign decision store binds one transactional RPC to the exact job and D
     discordInteractionId: 'interaction-id',
     reason: 'Approved canary.',
   });
+  assert.equal(reads.length, 2);
+  assert.match(reads[1], /order=created_at\.desc,id\.desc/u);
   assert.match(request.url, /rpc\/record_clipping_campaign_decision/u);
   assert.deepEqual(JSON.parse(request.options.body), {
     p_campaign_id: 'campaign-id',
@@ -1127,11 +1222,20 @@ test('campaign decision store binds one transactional RPC to the exact job and D
 
 test('campaign decision store surfaces a stale revision rejected by the transactional RPC', async () => {
   let requestCount = 0;
+  const campaignRevision = {
+    id: 'campaign-old',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'external-id',
+    revision_hash: 'a'.repeat(64),
+  };
   const store = new ClippingCampaignStore({
     supabaseUrl: 'https://example.supabase.co',
     serviceRoleKey: 'test-key',
-    fetchImpl: async () => {
+    fetchImpl: async (_url, options) => {
       requestCount += 1;
+      if (options.method === 'GET') {
+        return { status: 200, ok: true, json: async () => [campaignRevision] };
+      }
       return {
         status: 400,
         ok: false,
@@ -1146,7 +1250,36 @@ test('campaign decision store surfaces a stale revision rejected by the transact
     decision: 'accepted',
     operatorId: 'operator-id',
   }), /newer revision exists/u);
-  assert.equal(requestCount, 1);
+  assert.equal(requestCount, 3);
+});
+
+test('campaign decision refuses an older inspected revision before the transactional write', async () => {
+  let writeCount = 0;
+  const campaignRevision = {
+    id: 'campaign-old',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'external-id',
+    revision_hash: 'a'.repeat(64),
+  };
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (url, options) => {
+      if (options.method === 'POST') writeCount += 1;
+      const row = url.includes('order=created_at')
+        ? { ...campaignRevision, id: 'campaign-new', revision_hash: 'b'.repeat(64) }
+        : campaignRevision;
+      return { status: 200, ok: true, json: async () => [row] };
+    },
+  });
+  await assert.rejects(() => store.recordDecision({
+    campaignId: 'campaign-old',
+    revisionHash: 'a'.repeat(64),
+    jobId: 'job-old',
+    decision: 'accepted',
+    operatorId: 'operator-id',
+  }), /newer revision exists/u);
+  assert.equal(writeCount, 0);
 });
 
 test('normalization retains explicit evidence instead of inferring rights', () => {

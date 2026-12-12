@@ -1,4 +1,5 @@
 import { buildApprovalButtons } from '../../discord-bot/src/approval-buttons.mjs';
+import { formatAccountRequirements } from './campaign-account-requirements.mjs';
 
 function truncate(value, maximum) {
   const text = String(value || '').replace(/\s+/gu, ' ').trim();
@@ -76,6 +77,7 @@ export function createCampaignApprovalTask(shortlistItem, options = {}) {
       platform_submission_limit: eligibility.platform_submission_limit,
       cross_posting_evidence: campaign.distribution.cross_posting,
       cross_posting_operator_assumption: campaign.operator_assumptions.cross_posting.status,
+      account_requirements: campaign.account_requirements,
     },
   };
 }
@@ -131,6 +133,15 @@ export function buildCampaignShortlistDiscordPayload(shortlistItem, options = {}
         {
           name: 'Approval requirements',
           value: truncate(campaignRequirements(campaign).join('\n') || 'No explicit requirements captured.', 1024),
+          inline: false,
+        },
+        {
+          name: 'Account / profile obligations',
+          value: truncate(
+            formatAccountRequirements(campaign.account_requirements).join('\n')
+              || 'No account or profile mutations were stated in the inspected evidence.',
+            1024,
+          ),
           inline: false,
         },
         {

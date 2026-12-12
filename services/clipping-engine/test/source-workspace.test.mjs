@@ -12,6 +12,7 @@ import {
   inspectClippingWorkspace,
   prepareLocalClippingSource,
 } from '../src/source-workspace.mjs';
+import { emptyCampaignAccountRequirements } from '../src/campaign-account-requirements.mjs';
 
 const CAMPAIGN_ID = '5f94f0cc-e64b-4a89-8246-6a10e77d1125';
 const REVISION_HASH = 'a'.repeat(64);
@@ -91,10 +92,19 @@ test('accepted local source import is hash-bound, manifest-backed and idempotent
   const localPath = join(directory, 'input.mp4');
   await writeFile(localPath, Buffer.from('synthetic-video-fixture'));
   const enqueueCalls = [];
-  const store = {
-    async getCampaignRevision({ campaignId, revisionHash }) {
-      return { id: campaignId, revision_hash: revisionHash, status: 'accepted' };
+  const acceptedCampaign = {
+    id: CAMPAIGN_ID,
+    revision_hash: REVISION_HASH,
+    status: 'accepted',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'campaign-example',
+    terms_summary: {
+      account_requirements: emptyCampaignAccountRequirements('not_stated'),
     },
+  };
+  const store = {
+    async getCampaignRevision() { return acceptedCampaign; },
+    async getLatestCampaignRevision() { return acceptedCampaign; },
     async enqueueClipProduction(input) {
       enqueueCalls.push(input);
       return { id: 'produce-clip-job', status: 'queued' };
@@ -144,9 +154,78 @@ test('source import fails before workspace mutation for a non-accepted revision'
     await assert.rejects(() => prepareLocalClippingSource({
       input: sourceInput(localPath),
       config,
-      store: { getCampaignRevision: async () => ({ status: 'rejected' }) },
+      store: {
+        getCampaignRevision: async () => ({ status: 'rejected' }),
+        getLatestCampaignRevision: async () => null,
+      },
       allowNonT7Root: true,
     }), /exact accepted campaign revision/u);
+    assert.equal(existsSync(archiveRoot), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('source import fails before workspace mutation for a stale accepted revision', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'orion-clipping-stale-source-'));
+  const localPath = join(directory, 'input.mp4');
+  const archiveRoot = join(directory, 'archive');
+  await writeFile(localPath, Buffer.from('synthetic-video-fixture'));
+  const accepted = {
+    id: CAMPAIGN_ID,
+    revision_hash: REVISION_HASH,
+    status: 'accepted',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'campaign-example',
+    terms_summary: {
+      account_requirements: emptyCampaignAccountRequirements('not_stated'),
+    },
+  };
+  try {
+    const config = await testConfig(archiveRoot);
+    await assert.rejects(() => prepareLocalClippingSource({
+      input: sourceInput(localPath),
+      config,
+      store: {
+        getCampaignRevision: async () => accepted,
+        getLatestCampaignRevision: async () => ({
+          ...accepted,
+          id: 'newer-revision-id',
+          revision_hash: 'b'.repeat(64),
+        }),
+      },
+      allowNonT7Root: true,
+    }), /stale accepted campaign revision/u);
+    assert.equal(existsSync(archiveRoot), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('source import fails before workspace mutation when account obligations were never assessed', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'orion-clipping-legacy-source-'));
+  const localPath = join(directory, 'input.mp4');
+  const archiveRoot = join(directory, 'archive');
+  await writeFile(localPath, Buffer.from('synthetic-video-fixture'));
+  const accepted = {
+    id: CAMPAIGN_ID,
+    revision_hash: REVISION_HASH,
+    status: 'accepted',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'campaign-example',
+    terms_summary: {},
+  };
+  try {
+    const config = await testConfig(archiveRoot);
+    await assert.rejects(() => prepareLocalClippingSource({
+      input: sourceInput(localPath),
+      config,
+      store: {
+        getCampaignRevision: async () => accepted,
+        getLatestCampaignRevision: async () => accepted,
+      },
+      allowNonT7Root: true,
+    }), /account obligations to be assessed/u);
     assert.equal(existsSync(archiveRoot), false);
   } finally {
     await rm(directory, { recursive: true, force: true });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AccountRequirementsPolicySchema } from './campaign-account-requirements.mjs';
 
 const KeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]*$/u);
 const AutomationModeSchema = z.enum([
@@ -142,6 +143,7 @@ const SearchProfileSchema = z.object({
     configured_underlying_ip_policy: ConfiguredUnderlyingIpPolicySchema.optional(),
   }).strict(),
   payout_reachability: PayoutReachabilitySchema,
+  account_requirements_policy: AccountRequirementsPolicySchema,
   composition_strategy: CompositionStrategySchema,
 }).strict();
 
@@ -160,7 +162,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.literal('1.4'),
+  schema_version: z.literal('1.5'),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
