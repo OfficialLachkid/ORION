@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.4",
+  "schema_version": "1.5",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -214,6 +214,15 @@
         "preferred_per_clip_maximum_views": 5000,
         "experimental_per_clip_maximum_views": 50000
       },
+      "account_requirements_policy": {
+        "bio_link": "review",
+        "dedicated_account": "review",
+        "username_change": "review",
+        "profile_photo_change": "review",
+        "warmup": "reject",
+        "engagement_actions": "reject",
+        "audience_geo_targeting": "review"
+      },
       "composition_strategy": "gameplay"
     },
     {
@@ -244,6 +253,15 @@
       "payout_reachability": {
         "preferred_per_clip_maximum_views": 5000,
         "experimental_per_clip_maximum_views": 50000
+      },
+      "account_requirements_policy": {
+        "bio_link": "review",
+        "dedicated_account": "review",
+        "username_change": "review",
+        "profile_photo_change": "review",
+        "warmup": "reject",
+        "engagement_actions": "reject",
+        "audience_geo_targeting": "review"
       },
       "composition_strategy": "multi_speaker"
     }

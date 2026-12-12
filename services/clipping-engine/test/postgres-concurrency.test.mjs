@@ -46,6 +46,7 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
     'supabase/migrations/20261124_create_orion_jobs_and_clipping_campaigns.sql',
     'supabase/migrations/20261130_create_clipping_campaign_decisions.sql',
     'supabase/migrations/20261211_record_clipping_campaign_decision.sql',
+    'supabase/migrations/20261212_fix_clipping_revision_order.sql',
   ];
 
   runPsql(`
