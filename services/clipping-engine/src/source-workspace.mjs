@@ -23,6 +23,7 @@ import { accountRequirementsWereAssessed } from './campaign-account-requirements
 export const CLIPPING_WORKSPACE_DIRECTORIES = Object.freeze([
   'evidence',
   'sources',
+  'proxies',
   'transcripts',
   'renders',
   'manifests',

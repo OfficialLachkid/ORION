@@ -1,6 +1,6 @@
 # ORION Clipping Engine architecture and roadmap
 
-Status: Phase 1 foundation and Phase 2 supervised campaign acceptance are merged and production-verified. The first accepted campaign revision and its exact qualification job were reconciled transactionally. Phase 2 now also treats destination-account obligations as revision-bound evidence so profile rental, warm-up and synthetic-engagement work cannot hide inside a clipping brief. Phase 3 has a disabled source-intake foundation: dynamic profile composition strategies, T7 workspace provisioning/preflight, explicit source-permission evidence, deterministic local-file hashing/probing/manifests and an idempotent `produce_clip` queue contract. It does not yet transcribe, rank, cut, render, publish, submit or run on a schedule. The dedicated Mac browser profile is provisioned and authenticated. Configuration, media production and all profiles remain disabled. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
+Status: Phase 1 foundation and Phase 2 supervised campaign acceptance are merged and production-verified. The first accepted campaign revision and its exact qualification job were reconciled transactionally. Phase 2 now also treats destination-account obligations as revision-bound evidence so profile rental, warm-up and synthetic-engagement work cannot hide inside a clipping brief. Phase 3 has a disabled source-intake foundation and an unactivated local media benchmark: dynamic profile composition strategies, T7 workspace provisioning/preflight, explicit source-permission evidence, deterministic local-file hashing/probing/manifests, an idempotent `produce_clip` queue contract, a 480p proxy/transcription path, deterministic transcript-window generation, schema-constrained local highlight ranking, conservative 9:16 render plans, animated captions and local render QA. The benchmark is an explicit operator command, its checked-in recipe is disabled and every result is review-only. No production worker consumes `produce_clip`; composition tracking, Discord preview approval, publication, submission and scheduling remain unwired. The dedicated Mac browser profile is provisioned and authenticated. Configuration, media production and all profiles remain disabled. GitHub issue [#315](https://github.com/OfficialLachkid/ORION/issues/315) remains the parent design record.
 
 ## Product boundary
 
@@ -35,8 +35,8 @@ ORION must always state whether a step is automatic, waiting for the operator or
 | Inspect terms and source rights | Supervised command | `inspect-campaign --persist` normalizes, checks and stores one exact revision, then enqueues qualification | Supply/review the authorized campaign intake until discovery orchestration is wired |
 | Qualify campaign | Supervised one-job command | `qualify-once --post-to-discord` claims one job, runs bounded deterministic and local-model checks and posts one card | Accept or reject the exact revision in `#clipping` |
 | Obtain source | Manual | ORION downloads only from an authorized source listed in the accepted campaign | Resolve missing access or source permission |
-| Transcribe, select, cut and render | Manual | ORION produces resumable T7 artifacts under shared resource locks | Give revision feedback when a rendered candidate fails creative review |
-| Validate clip | Manual | ORION checks duration, dimensions, captions, audio/music policy, completeness and file integrity | Decide ambiguous content/music cases |
+| Transcribe, select, cut and render | Disabled explicit benchmark; no worker | ORION produces resumable T7 artifacts under shared resource locks | Supply a rights-cleared benchmark source and give revision feedback; do not treat a benchmark as publishable |
+| Validate clip | Disabled explicit benchmark; deterministic QA is implemented | ORION checks duration, dimensions, codecs, audio presence, black/frozen/silent intervals and file integrity | Decide creative quality, composition and ambiguous content/music cases |
 | Approve publication | Existing human gate | Remains a revision-bound Discord approval | Approve or reject the exact final manifest |
 | Publish | Not wired to clipping | ORION uses the shared publisher, persists intent, reads back and verifies the canonical URL | Recover expired authorization when prompted |
 | Submit published URL | Manual | API/browser only after adapter authorization; otherwise ORION prepares a complete manual task | Submit the URL while the adapter remains manual |
@@ -122,7 +122,7 @@ The 2026-12-06 authenticated read-only canary observed 75 public campaigns and r
 | --- | --- |
 | Source marketplace campaign, eligibility, payable views and payout | External marketplace; compact revision snapshots and receipts in Supabase |
 | ORION job state, claims, approvals, hashes and coordination | Supabase |
-| Raw briefs, terms evidence, licensed source media, transcripts, renders and detailed manifests | Samsung T7 under `/Volumes/T7/ORION/clipping` |
+| Raw briefs, terms evidence, licensed source media, lightweight proxies, transcripts, renders and detailed manifests | Samsung T7 under `/Volumes/T7/ORION/clipping` |
 | Repository, environments, launch configuration and bounded scratch | Mac internal disk |
 | Human review/approval conversation | Discord, with durable decision outside Discord |
 | Published video ID/status/canonical URL | Publication platform, with compact immutable receipts in Supabase |
@@ -199,16 +199,16 @@ Initial intake/qualification safety ceilings:
 - explicit compact projections and a hard row limit of 25;
 - no continuous polling and no dashboard dependency.
 
-Phase 1 has negligible GPU and media-disk load. Qualification uses the existing local text model under the shared Ollama lock. Later source/transcription/render phases require separate measured CPU/GPU, T7 and schedule budgets before activation.
+Phase 1 has negligible GPU and media-disk load. Qualification uses the existing local text model under the shared Ollama lock. The disabled benchmark adds no hosted-model or per-call API charge: faster-whisper, Ollama and FFmpeg run locally. Its real marginal costs are electricity, bandwidth for any model/source download, T7 capacity/wear and operator review time. Marketplace "budget burn rate" means other creators consuming the campaign reward pool; it is revenue-opportunity evidence, not ORION spend. Existing Supabase, platform or other subscriptions remain their own costs. Source/transcription/render phases still require measured CPU/GPU, T7 and schedule budgets before worker activation.
 
 | Resource | Expected pilot impact | Hard boundary |
 | --- | --- | --- |
 | Supabase | Compact campaign/job rows, claims, decisions and receipts; target under 2 MiB/month | Review/disable recurring intake at 5 MiB/month |
 | Marketplace APIs/browser | No marketplace API. Bounded public browser discovery; inspection joins only under standing operator policy | One click attempt per durable join job; UI ambiguity stops in review |
 | Local model | One bounded 8B qualification request at a time; candidates are batched after deterministic routing | Shared Ollama lock, configured output-token ceiling and timeout, exact JSON Schema and smoke test; model output is advisory ordering/context, while deterministic public evidence, standing policy and the durable worker authorize joins |
-| CPU/GPU | Qualification only; no transcription, rendering or FLUX work in Phase 1 | Resource waits stay queued instead of competing |
+| CPU/GPU | Qualification is active only when explicitly invoked; the disabled benchmark is capable of sequential faster-whisper, Ollama and FFmpeg stages | On the 16 GB M4 Mac, never overlap those heavy stages; future worker must use shared Ollama/render/T7 locks |
 | Mac disk | Repository plus bounded JSON/scratch only | No raw video; abort at the scratch ceiling |
-| T7 | Brief/rights evidence after intake; no media in the foundation PR | Heavy work defers if `/Volumes/T7` is unavailable |
+| T7 | Rights evidence plus disabled benchmark sources, proxies, transcripts, renders and manifests | Heavy work defers if `/Volumes/T7` is unavailable; full-resolution media never falls back to the Mac disk |
 | Scheduling | None in this slice. Later triggers may include daily refresh, no viable campaign, expiry/budget pressure and operator request | No continuous polling; schedules remain config-driven |
 
 ## Phase 2 campaign intake contract
@@ -292,14 +292,32 @@ HTTP 402 from Supabase is classified as `supabase_quota_exhausted`, is not blind
 The Mac worker will be a dedicated launchd job using the generic `orion_jobs` substrate. It does not run work in a Discord interaction callback. Before each stage it verifies the T7, campaign revision, deadline and required approval. Heavy stages acquire the existing shared runtime-resource-lock mechanism:
 
 - `ollama.lock` for qualification or transcript reasoning;
-- a clipping render lock for FFmpeg/CPU-heavy work;
-- a T7-heavy lock for large source/archive transfers.
+- shared `video-render.lock` for FFmpeg/CPU-heavy work;
+- shared `t7-heavy.lock` for large source/archive transfers.
 
 Contention moves the durable job to `waiting_for_resources` with a retry timestamp. A dead/unreadable owner is an incident, not permission to run concurrently. Every stage writes a small receipt and reuses a previously verified artifact on restart.
 
-The T7 is mounted today, but `/Volumes/T7/ORION/clipping` is not yet provisioned. Before enabling Phase 3 media work, create and verify the operator-owned root plus bounded `evidence`, `sources`, `transcripts`, `renders`, `manifests` and `quarantine` subdirectories. The worker must check free space and atomic-write capability before accepting media work.
+The T7 is mounted and the clipping workspace was provisioned during runtime audit. Before the benchmark runs after this change, rerun provisioning so the newly bounded `proxies` directory exists alongside `evidence`, `sources`, `transcripts`, `renders`, `manifests` and `quarantine`. The worker must check free space and atomic-write capability before accepting media work.
 
 Phase 3 provides an explicit `clipping:provision-workspace` command for that one-time operation. It refuses a production archive outside a child of `/Volumes/T7`, verifies all bounded directories, enforces the configured free-space reserve and proves atomic write/rename/readback. `clipping:prepare-source -- --input <json>` accepts only an exact accepted campaign revision plus an explicit editing/commercial-publication permission record. It rejects symlinks, unsupported extensions, oversized or overlong sources, hashes the local file before and after the atomic copy, probes it through array-based FFprobe arguments and writes a versioned manifest. The same source, permission revision and composition strategy reuse the same manifest. `--enqueue` additionally requires both the engine and media-production kill switches and creates one idempotent `produce_clip` job; no production worker consumes that job yet.
+
+`npm run clipping:validate-media-recipe` validates the separate versioned media recipe without enabling it. `npm run clipping:benchmark-media -- --input <request.json> --execute-local-benchmark` additionally requires that recipe's explicit `enabled` flag and holds process-owned `clipping-media.lock`, shared `t7-heavy.lock` and shared `video-render.lock` records for the run. A stale or unreadable owner fails as an incident instead of being silently removed. The command revalidates the accepted revision as current, refuses expired deadlines, intersects the recipe duration with the exact campaign duration, verifies the source manifest and canonical source hashes, creates or verifies a receipt-bound T7-resident 480p proxy, runs faster-whisper with word timestamps, builds sentence-aligned duration-bounded candidate windows, and acquires the shared `ollama.lock` only while the configured local model scores those fixed IDs in batches of at most three. The final request sets Ollama keep-alive to zero so the 8B model is unloaded before full-resolution rendering. Transcript text is delimited as untrusted data. The response must assess the exact candidate set once; deterministic code rejects missing-premise, unfinished or below-threshold choices. Editorial output is immutable and bound to source, campaign terms, transcript, recipe, model and prompt revisions.
+
+The selected full-resolution interval is rendered once through FFmpeg with ASS captions. `gameplay` currently uses a stable center/aim-point crop; talking-head, multi-speaker, mixed and unknown layouts preserve the full frame with letterboxing until their composition trackers pass fixtures. FFprobe verifies exact dimensions, H.264, duration drift, size and the requested audio policy; FFmpeg also reports black, frozen and silent intervals. Every benchmark manifest has `publication_eligible=false`, contains exact artifact hashes and requires operator review. `preserve_for_review` retains audio but records unresolved audio rights; `verified_allowed` requires evidence; `mute_output` removes audio. The command has no Discord or publisher adapter and cannot publish.
+
+The benchmark currently remains a supervised harness rather than the `produce_clip` consumer. Its lock names establish the shared boundary, but existing product-video producers do not all observe `video-render.lock`/`t7-heavy.lock` yet; therefore the benchmark must run only as a supervised quiet-period canary. Worker activation still requires those other heavy producers to adopt the same locks, durable stage/heartbeat receipts, T7-removal and restart tests, model unload/health reporting, complete campaign-rule rendering, contact-sheet or protected preview delivery, and composition fixtures. A later worker may reuse a complete verified benchmark manifest but may never infer publication approval from it.
+
+### Open-source capability references
+
+ORION uses compatible ideas and narrowly reusable primitives rather than adopting another project's autonomous publishing stack:
+
+- AutoShorts (`shubhxtech/AutoShorts`, MIT): structured edit plans, deterministic phrase/timestamp mapping, conservative composition fallbacks and blocking QA. Do not confuse it with similarly named unlicensed repositories.
+- OpenShorts (MIT): low-resolution analysis with full-resolution final render, word-boundary snapping, overlap deduplication, proxy caching and subtitle path hygiene.
+- Cutawan (MIT): bounded opening/ending refinement using known sentence IDs and, later, an audio-visual active-speaker benchmark. Model weights require their own license review.
+- Clipmunk (Apache-2.0): Apple Vision/AVFoundation benchmark reference only unless NOTICE and modification obligations are carried forward.
+- `viral-clips-public` and other repositories without a detected license: clean-room architectural concepts only; no source copying.
+
+This slice implements the shared proxy/manifest/boundary/QA principles with ORION contracts. It does not yet copy or depend on an external clipping application or separately licensed model weights.
 
 ### Composition strategies for the later media benchmark
 
@@ -362,7 +380,7 @@ Before the production migration or worker is enabled, CI must start a disposable
 
 1. **Foundation (merged/deployed schema):** config/schema, capability gate, shared durable job migration, lifecycle/watchdog logic and tests. Runtime remains disabled; the migrations are applied and verified.
 2. **Authorized intake and Discord shortlist (implemented, supervised canary requires reinspection):** authenticated broad bounded Content Rewards discovery, cross-profile routing, standing-authorized join-for-inspection, durable one-attempt receipts, normalization, hard rights/audio/cross-post/account-obligation checks, persisted qualification jobs, local-model ranking and exact-revision Discord decisions. The first production canary exposed persisted-topic routing and hidden destination-account obligations. Earlier acceptance predates the obligation contract and cannot authorize source import; a fresh inspection must supersede it. Scheduling remains deliberately deferred.
-3. **One accepted source to reviewed clip (source boundary implemented, disabled):** T7 provisioning/preflight, permission-bound source hash/probe manifest and idempotent production job are implemented. Transcript/highlight/contact-sheet/cut/render validation, music policy and revision loop remain next.
+3. **One accepted source to reviewed clip (local benchmark implemented, disabled):** T7 provisioning/preflight, permission-bound source hash/probe manifest, idempotent production job, proxy/transcript/editorial manifests, deterministic local highlight selection, conservative captioned render and first-pass QA are implemented. The worker/lock/heartbeat consumer, composition tracking, campaign-rule hydration, preview/Discord review, audio/music clearance and revision loop remain next.
 4. **One-account publication pilot:** separate publication approval, shared publisher and public-state readback.
 5. **Submission adapter:** partner/API or explicitly permitted browser adapter; otherwise manual task remains.
 6. **Reconciliation and economics:** bounded eligible-view/payout snapshots and contribution margin.
