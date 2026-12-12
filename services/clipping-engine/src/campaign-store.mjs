@@ -1,4 +1,5 @@
 import { createCampaignRevisionHash, normalizeCampaignImport } from './campaign-contract.mjs';
+import { accountRequirementsWereAssessed } from './campaign-account-requirements.mjs';
 import { createJobIdempotencyKey, createJobInputRevision } from './job-lifecycle.mjs';
 import { createSupabaseApiHeaders } from '../../lib/supabase-api-headers.mjs';
 
@@ -64,7 +65,7 @@ const CLAIMED_JOB_PROJECTION = [
   'lease_expires_at',
 ].join(',');
 
-export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v2';
+export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v3';
 export const PRODUCTION_CONTRACT_REVISION = 'clipping-production-v1';
 
 export class SupabaseQuotaError extends Error {
@@ -90,6 +91,7 @@ function compactTermsSummary(campaign) {
     review: campaign.review,
     performance_snapshot: campaign.performance_snapshot,
     operator_assumptions: campaign.operator_assumptions,
+    account_requirements: campaign.account_requirements,
     constraints: campaign.constraints,
     evidence: {
       captured_at: campaign.evidence.captured_at,
@@ -212,7 +214,7 @@ export class ClippingCampaignStore {
       `select=${CAMPAIGN_PROJECTION}`,
       `marketplace_key=eq.${encodeURIComponent(marketplaceKey)}`,
       `external_campaign_id=eq.${encodeURIComponent(externalCampaignId)}`,
-      'order=source_updated_at.desc.nullslast,created_at.desc',
+      'order=created_at.desc,id.desc',
       'limit=1',
     ].join('&');
     const rows = await this.request(`/rest/v1/clipping_campaigns?${query}`);
@@ -327,6 +329,16 @@ export class ClippingCampaignStore {
     const campaign = await this.getCampaignRevision({ campaignId, revisionHash });
     if (!campaign || campaign.status !== 'accepted') {
       throw new Error('Clip production requires the exact accepted campaign revision.');
+    }
+    if (!accountRequirementsWereAssessed(campaign.terms_summary?.account_requirements)) {
+      throw new Error('Clip production requires account obligations to be assessed on the accepted revision.');
+    }
+    const latest = await this.getLatestCampaignRevision({
+      marketplaceKey: campaign.marketplace_key,
+      externalCampaignId: campaign.external_campaign_id,
+    });
+    if (!latest || latest.id !== campaign.id || latest.revision_hash !== campaign.revision_hash) {
+      throw new Error('Clip production refuses a stale accepted campaign revision.');
     }
     const inputRef = {
       campaign_id: campaignId,
@@ -506,6 +518,15 @@ export class ClippingCampaignStore {
     discordInteractionId,
     reason = '',
   }) {
+    const campaign = await this.getCampaignRevision({ campaignId, revisionHash });
+    if (!campaign) throw new Error('Clipping campaign revision no longer exists.');
+    const latest = await this.getLatestCampaignRevision({
+      marketplaceKey: campaign.marketplace_key,
+      externalCampaignId: campaign.external_campaign_id,
+    });
+    if (!latest || latest.id !== campaign.id || latest.revision_hash !== campaign.revision_hash) {
+      throw new Error('Clipping campaign approval is stale because a newer revision exists.');
+    }
     const rows = await this.request(
       `/rest/v1/rpc/record_clipping_campaign_decision?select=${DECISION_RESULT_PROJECTION}`,
       {

@@ -24,7 +24,7 @@ const AS_OF = new Date('2026-11-24T12:00:00.000Z');
 test('example config proves profiles are dynamic and disabled by default', async () => {
   const config = await loadClippingEngineConfig();
   assert.equal(config.enabled, false);
-  assert.equal(config.schema_version, '1.4');
+  assert.equal(config.schema_version, '1.5');
   assert.equal(config.media.production_enabled, false);
   assert.deepEqual(
     config.search_profiles.map((profile) => profile.key),
@@ -35,6 +35,10 @@ test('example config proves profiles are dynamic and disabled by default', async
     config.search_profiles.map((profile) => profile.composition_strategy),
     ['gameplay', 'multi_speaker'],
   );
+  assert.equal(config.search_profiles.every((profile) => (
+    profile.account_requirements_policy.warmup === 'reject'
+      && profile.account_requirements_policy.engagement_actions === 'reject'
+  )), true);
   assert.equal(config.budgets.max_in_flight_inference_jobs, 1);
   assert.equal(config.budgets.max_candidates_per_run, 500);
   assert.equal(config.budgets.local_model_batch_size, 3);
@@ -267,4 +271,13 @@ test('shared job migration contains atomic claims, heartbeats and stale recovery
   assert.match(sql, /create or replace function public\.complete_orion_job/iu);
   assert.match(sql, /and claim_token = p_claim_token/iu);
   assert.match(sql, /and lease_expires_at > timezone\('utc', now\(\)\)/iu);
+});
+
+test('campaign decisions use inspection chronology rather than optional marketplace dates', async () => {
+  const sql = await readFile(
+    'supabase/migrations/20261212_fix_clipping_revision_order.sql',
+    'utf8',
+  );
+  assert.match(sql, /order by campaign\.created_at desc, campaign\.id desc/iu);
+  assert.doesNotMatch(sql, /order by campaign\.source_updated_at desc nulls last/iu);
 });

@@ -7,8 +7,9 @@ import {
 } from '../src/campaign-review-worker.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import { TEST_NOW, testCampaign } from './fixtures.mjs';
+import { emptyCampaignAccountRequirements } from '../src/campaign-account-requirements.mjs';
 
-function campaignRow() {
+function campaignRow(overrides = {}) {
   const fixture = testCampaign();
   const campaign = normalizeCampaignImport({
     ...fixture,
@@ -18,6 +19,7 @@ function campaignRow() {
       ...fixture.evidence,
       urls: ['https://app.notion.com/p/GTA-VI-Lucia-campaign-rules'],
     },
+    ...overrides,
   });
   const revisionHash = createCampaignRevisionHash(campaign);
   return {
@@ -94,6 +96,40 @@ test('qualification worker posts one exact-revision card and leaves media disabl
   assert.equal(calls.filter(([kind]) => kind === 'review').length, 0);
   assert.equal(JSON.stringify(result).includes('render'), false);
   assert.equal(calls.at(-1)[0], 'released');
+});
+
+test('qualification worker never posts a campaign with required account warm-up', async () => {
+  const config = await enabledConfig();
+  const requirements = emptyCampaignAccountRequirements('not_stated');
+  requirements.warmup = {
+    status: 'required',
+    minimum_duration_days: 7,
+    evidence_url: 'https://app.notion.com/p/Account-Warmup',
+    evidence_text: 'Complete the 7-day account warm-up before posting.',
+  };
+  const row = campaignRow({ account_requirements: requirements });
+  const completed = [];
+  let modelCalled = false;
+  let discordCalled = false;
+  const result = await runCampaignQualificationWorkerOnce({
+    config,
+    runtimeConfig: { channelIds: { clipping: 'clipping-channel-id' }, env: {} },
+    asOf: TEST_NOW,
+    store: {
+      claimClippingJobs: async () => [{
+        id: 'job-id', job_type: 'qualify_campaign', claim_token: 'claim-token',
+        input_ref: { campaign_id: row.id, revision_hash: row.revision_hash },
+      }],
+      getCampaignRevision: async () => row,
+      completeClaimedJob: async (input) => { completed.push(input); },
+    },
+    qualifyCampaigns: async () => { modelCalled = true; return { assessments: [] }; },
+    sendDiscord: async () => { discordCalled = true; return { posted: true }; },
+  });
+  assert.equal(result.status, 'not_shortlisted');
+  assert.equal(completed[0].receipt.outcome, 'not_shortlisted');
+  assert.equal(modelCalled, false);
+  assert.equal(discordCalled, false);
 });
 
 test('job heartbeat renews only the active database lease and surfaces a lost claim', async () => {

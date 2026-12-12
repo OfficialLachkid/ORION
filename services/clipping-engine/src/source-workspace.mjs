@@ -18,6 +18,7 @@ import {
   ClippingSourceManifestSchema,
   normalizeLocalSourceIntake,
 } from './source-contract.mjs';
+import { accountRequirementsWereAssessed } from './campaign-account-requirements.mjs';
 
 export const CLIPPING_WORKSPACE_DIRECTORIES = Object.freeze([
   'evidence',
@@ -194,13 +195,25 @@ async function probeVideo(path, sizeBytes, config, options = {}) {
 }
 
 async function assertAcceptedCampaign(store, request) {
-  if (!store?.getCampaignRevision) throw new Error('Source import requires the clipping campaign store.');
+  if (!store?.getCampaignRevision || !store?.getLatestCampaignRevision) {
+    throw new Error('Source import requires the clipping campaign store.');
+  }
   const campaign = await store.getCampaignRevision({
     campaignId: request.campaign_id,
     revisionHash: request.revision_hash,
   });
   if (!campaign || campaign.status !== 'accepted') {
     throw new Error('Source import requires the exact accepted campaign revision.');
+  }
+  if (!accountRequirementsWereAssessed(campaign.terms_summary?.account_requirements)) {
+    throw new Error('Source import requires account obligations to be assessed on the accepted revision.');
+  }
+  const latest = await store.getLatestCampaignRevision({
+    marketplaceKey: campaign.marketplace_key,
+    externalCampaignId: campaign.external_campaign_id,
+  });
+  if (!latest || latest.id !== campaign.id || latest.revision_hash !== campaign.revision_hash) {
+    throw new Error('Source import refuses a stale accepted campaign revision; inspect and accept the latest revision.');
   }
   return campaign;
 }
