@@ -222,10 +222,23 @@ test('campaign revision hash is stable and changes when material terms change', 
       approved_views_total: 900000,
     },
   });
+  const topicEvidenceChanged = createCampaignRevisionHash({
+    ...campaign(),
+    evidence: {
+      ...campaign().evidence,
+      topic_matches: [{
+        kind: 'include',
+        term: 'GTA VI',
+        evidence_url: 'https://contentrewards.com/c/campaigns/foltyn-gta-6',
+        evidence_text: 'GTA VI campaign',
+      }],
+    },
+  });
   assert.equal(first, reordered);
   assert.equal(first, performanceOnlyChanged);
   assert.notEqual(first, changed);
   assert.notEqual(first, operatorAssumptionChanged);
+  assert.notEqual(first, topicEvidenceChanged);
 });
 
 test('campaign-authorized promotional audio is distinct from incidental GTA music', async () => {
@@ -289,6 +302,29 @@ test('inspection evidence preserves topic routing when the model summary omits t
   });
   assert.equal(withEvidence.blockers.includes('topic_mismatch'), false);
   assert.deepEqual(withEvidence.topic_match, {
+    include_term: 'GTA VI',
+    source: 'inspection_evidence',
+  });
+
+  const withDurableEvidence = evaluateCampaignEligibility({
+    campaign: {
+      ...summarized,
+      evidence: {
+        ...summarized.evidence,
+        topic_matches: [{
+          kind: 'include',
+          term: 'GTA VI',
+          evidence_url: 'https://contentrewards.com/c/campaigns/foltyn-gta-6',
+          evidence_text: 'GTA VI Lucia campaign guide.',
+        }],
+      },
+    },
+    searchProfile,
+    channelProfile,
+    now: NOW,
+  });
+  assert.equal(withDurableEvidence.blockers.includes('topic_mismatch'), false);
+  assert.deepEqual(withDurableEvidence.topic_match, {
     include_term: 'GTA VI',
     source: 'inspection_evidence',
   });
@@ -1071,7 +1107,7 @@ test('campaign store supports opaque backend secret keys without treating them a
 });
 
 test('qualification jobs version their deterministic contract in the idempotency input', async () => {
-  assert.equal(QUALIFICATION_CONTRACT_REVISION, 'clipping-qualification-v3');
+  assert.equal(QUALIFICATION_CONTRACT_REVISION, 'clipping-qualification-v4');
   const requests = [];
   const store = new ClippingCampaignStore({
     supabaseUrl: 'https://example.supabase.co',
@@ -1090,7 +1126,7 @@ test('qualification jobs version their deterministic contract in the idempotency
   await store.enqueueQualification({
     campaignId: 'campaign-id',
     revisionHash: 'a'.repeat(64),
-    qualificationContractRevision: 'clipping-qualification-v3-test',
+    qualificationContractRevision: 'clipping-qualification-v4-test',
   });
   assert.equal(
     requests[0].input_ref.qualification_contract_revision,

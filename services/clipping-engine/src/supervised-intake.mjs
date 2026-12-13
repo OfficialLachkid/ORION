@@ -124,18 +124,67 @@ function blockedResult(status, inspection, extra = {}) {
   };
 }
 
-function inspectionTopicEvidence(inspection) {
-  const sectionReferences = Array.isArray(inspection?.evidenceSections)
-    ? inspection.evidenceSections.flatMap((section) => [
-      String(section?.title || ''),
-      String(section?.source_url || ''),
-    ])
-    : [];
+function normalizedTopicText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function inspectionTopicEvidenceFragments(inspection) {
   return [
-    String(inspection?.title || ''),
-    String(inspection?.body || ''),
-    ...sectionReferences,
-  ].join('\n').slice(0, 50_000);
+    {
+      source_url: String(inspection?.url || ''),
+      title: String(inspection?.title || ''),
+      body: String(inspection?.body || ''),
+    },
+    ...(Array.isArray(inspection?.evidenceSections) ? inspection.evidenceSections : []).map(
+      (section) => ({
+        source_url: String(section?.source_url || ''),
+        title: String(section?.title || ''),
+        body: String(section?.body || ''),
+      }),
+    ),
+  ].filter((fragment) => fragment.source_url.startsWith('https://'));
+}
+
+function collectInspectionTopicMatches(inspection, searchProfile) {
+  const fragments = inspectionTopicEvidenceFragments(inspection);
+  const configuredTerms = [
+    ...searchProfile.topic.include_terms.map((term) => ({ kind: 'include', term })),
+    ...searchProfile.topic.exclude_terms.map((term) => ({ kind: 'exclude', term })),
+  ];
+  const matches = [];
+  for (const configured of configuredTerms) {
+    const needle = normalizedTopicText(configured.term);
+    if (!needle) continue;
+    for (const fragment of fragments) {
+      const evidenceText = [
+        fragment.title,
+        ...fragment.body.split(/\r?\n/gu),
+        fragment.source_url,
+      ].find((candidate) => normalizedTopicText(candidate).includes(needle));
+      if (!evidenceText) continue;
+      matches.push({
+        kind: configured.kind,
+        term: configured.term,
+        evidence_url: fragment.source_url,
+        evidence_text: String(evidenceText).trim().slice(0, 1000),
+      });
+      break;
+    }
+  }
+  return matches;
+}
+
+function bindInspectionTopicEvidence(campaign, inspection, searchProfile) {
+  return normalizeCampaignImport({
+    ...campaign,
+    evidence: {
+      ...campaign.evidence,
+      topic_matches: collectInspectionTopicMatches(inspection, searchProfile),
+    },
+  });
 }
 
 export async function runSupervisedCampaignIntake({
@@ -234,12 +283,12 @@ export async function runSupervisedCampaignIntake({
     });
     modelStage = 'normalization';
     const boundCampaign = bindCampaignIdentity(extracted, identity);
-    const policyBoundCampaign = applyConfiguredUnderlyingIpPolicy(boundCampaign, searchProfile);
+    const topicBoundCampaign = bindInspectionTopicEvidence(boundCampaign, inspection, searchProfile);
+    const policyBoundCampaign = applyConfiguredUnderlyingIpPolicy(topicBoundCampaign, searchProfile);
     const campaign = applyOperatorAssumptions(policyBoundCampaign, normalized.operatorAssumptions);
     const shortlist = buildCampaignShortlist([campaign], {
       searchProfile,
       channelProfile,
-      topicEvidenceText: inspectionTopicEvidence(inspection),
       limit: 1,
       now: asOf,
     });
