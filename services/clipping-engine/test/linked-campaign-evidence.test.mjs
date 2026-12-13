@@ -69,9 +69,12 @@ test('public Google Docs evidence uses a bounded inert HTML export reader', asyn
   assert.equal(googleDocumentId('https://docs.google.com/spreadsheets/d/Doc_123/edit'), null);
   const code = buildLinkedEvidencePageRunCode({ targetUrl: documentUrl, settings });
   assert.match(code, /maximumBytes = 1000000/u);
-  assert.match(code, /fetch\(exportUrl/u);
+  assert.match(code, /context\(\)\.request\.get\(exportUrl/u);
+  assert.match(code, /maxRedirects: 5/u);
+  assert.match(code, /timeout: 30000/u);
   assert.match(code, /DOMParser/u);
   assert.match(code, /response_too_large/u);
+  assert.doesNotMatch(code, /AbortController/u);
   assert.doesNotMatch(code, /page\.goto|\.click\(|\.fill\(|submit\(/u);
 });
 

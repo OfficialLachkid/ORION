@@ -45,54 +45,35 @@ export function buildGoogleDocumentEvidenceRunCode({ targetUrl, maximumChars }) 
     const expectedDocumentId = ${JSON.stringify(documentId)};
     const maximumBytes = ${MAX_GOOGLE_DOC_EXPORT_BYTES};
     const maximumChars = ${boundedCharacters};
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
     let response;
     try {
-      response = await fetch(exportUrl, {
-        redirect: 'follow',
-        signal: controller.signal,
+      response = await page.context().request.get(exportUrl, {
+        failOnStatusCode: false,
+        maxRedirects: 5,
+        timeout: 30000,
         headers: { Accept: 'text/html' },
       });
     } catch (error) {
-      return { status: error?.name === 'AbortError' ? 'fetch_timeout' : 'fetch_failed', url: targetUrl };
-    } finally {
-      clearTimeout(timeout);
+      return { status: error?.name === 'TimeoutError' ? 'fetch_timeout' : 'fetch_failed', url: targetUrl };
     }
-    if (!response.ok) return { status: 'http_error', url: targetUrl, http_status: response.status };
-    const finalUrl = new URL(response.url);
+    if (!response.ok()) return { status: 'http_error', url: targetUrl, http_status: response.status() };
+    const finalUrl = new URL(response.url());
     const finalMatch = /^\\/document\\/d\\/([A-Za-z0-9_-]+)(?:\\/|$)/u.exec(finalUrl.pathname);
     if (finalUrl.protocol !== 'https:' || finalUrl.hostname !== 'docs.google.com'
         || finalMatch?.[1] !== expectedDocumentId) {
       return { status: 'blocked_redirect', url: finalUrl.toString() };
     }
-    const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+    const headers = response.headers();
+    const contentType = String(headers['content-type'] || '').toLowerCase();
     if (!contentType.startsWith('text/html')) {
       return { status: 'unsupported_content_type', url: targetUrl };
     }
-    const declaredLength = Number(response.headers.get('content-length') || 0);
+    const declaredLength = Number(headers['content-length'] || 0);
     if (declaredLength > maximumBytes) return { status: 'response_too_large', url: targetUrl };
-    if (!response.body) return { status: 'empty_response', url: targetUrl };
-    const reader = response.body.getReader();
-    const chunks = [];
-    let totalBytes = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > maximumBytes) {
-        await reader.cancel();
-        return { status: 'response_too_large', url: targetUrl };
-      }
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    const html = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    const bytes = await response.body();
+    if (!bytes?.byteLength) return { status: 'empty_response', url: targetUrl };
+    if (bytes.byteLength > maximumBytes) return { status: 'response_too_large', url: targetUrl };
+    const html = bytes.toString('utf8');
     return page.evaluate(({ documentHtml, sourceUrl, characterLimit }) => {
       const normalize = (value) => String(value || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
       const parsed = new DOMParser().parseFromString(documentHtml, 'text/html');
