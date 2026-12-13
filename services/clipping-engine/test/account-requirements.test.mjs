@@ -86,6 +86,21 @@ test('compact Tier-1 audience thresholds remain visible account obligations', ()
   );
 });
 
+test('required niche or dedicated posting pages remain visible account obligations', () => {
+  const requirements = detectCampaignAccountRequirements({
+    url: CAMPAIGN_URL,
+    body: '',
+    linkedEvidence: { status: 'complete' },
+    evidenceSections: [{
+      source_url: 'https://docs.google.com/document/d/campaign-guidelines/edit',
+      body: 'Use a podcast/entrepreneur niche page OR a page dedicated to the campaign.',
+    }],
+  });
+
+  assert.equal(requirements.dedicated_account.status, 'required');
+  assert.match(requirements.dedicated_account.evidence_text, /niche page/u);
+});
+
 test('deterministic extraction distinguishes a spoken CTA and prohibitions from profile mutation', () => {
   const requirements = detectCampaignAccountRequirements({
     url: CAMPAIGN_URL,
