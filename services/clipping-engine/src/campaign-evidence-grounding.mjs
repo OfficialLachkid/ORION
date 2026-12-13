@@ -220,6 +220,39 @@ function bodyContainsNumber(body, value) {
   ).test(body));
 }
 
+function parsedMoneyAmount(value) {
+  const match = /^(\d[\d,.]*)([km])?$/iu.exec(String(value || '').replace(/\s+/gu, ''));
+  if (!match) return null;
+  const number = Number(match[1].replace(/,/gu, ''));
+  if (!Number.isFinite(number)) return null;
+  const multiplier = match[2]?.toLowerCase() === 'm' ? 1_000_000
+    : match[2]?.toLowerCase() === 'k' ? 1_000 : 1;
+  return number * multiplier;
+}
+
+function explicitCampaignBudget(body) {
+  const compact = /\bbudget\b[^\n]{0,100}?(?:[$\u20ac\u00a3]\s*)(\d[\d,.]*[km]?)\s*\/\s*(?:[$\u20ac\u00a3]\s*)(\d[\d,.]*[km]?)|\bbudget\b[^\n]{0,100}\n\s*(?:[$\u20ac\u00a3]\s*)(\d[\d,.]*[km]?)\s*\/\s*(?:[$\u20ac\u00a3]\s*)(\d[\d,.]*[km]?)/iu.exec(body);
+  if (!compact) return null;
+  const spent = parsedMoneyAmount(compact[1] || compact[3]);
+  const total = parsedMoneyAmount(compact[2] || compact[4]);
+  if (spent === null || total === null || spent > total) {
+    return { budget_total: null, budget_spent: null, remaining_budget: null };
+  }
+  const nearby = body.slice(compact.index, compact.index + 320);
+  const remainingMatch = /(?:[$\u20ac\u00a3]\s*)?(\d[\d,.]*[km]?)\s+(?:still\s+(?:up\s+for\s+grabs|remaining)|remaining|left\s+to\s+pay)|(?:remaining|left\s+to\s+pay)[^\d]{0,30}(?:[$\u20ac\u00a3]\s*)?(\d[\d,.]*[km]?)/iu.exec(nearby);
+  const statedRemaining = parsedMoneyAmount(remainingMatch?.[1] || remainingMatch?.[2]);
+  const calculatedRemaining = total - spent;
+  const tolerance = Math.max(0.01, total * 0.001);
+  if (statedRemaining !== null && Math.abs(statedRemaining - calculatedRemaining) > tolerance) {
+    return { budget_total: null, budget_spent: null, remaining_budget: null };
+  }
+  return {
+    budget_total: total,
+    budget_spent: spent,
+    remaining_budget: statedRemaining ?? calculatedRemaining,
+  };
+}
+
 function groundedBudgetFields(value, body) {
   const result = { ...value };
   const { budget_total: total, budget_spent: spent, remaining_budget: remaining } = result;
@@ -242,7 +275,10 @@ function groundedBudgetFields(value, body) {
 export function groundCampaignEconomics(economics, snapshot) {
   const body = normalizedBody(snapshot?.body);
   const explicitPlatforms = new Set(explicitBodyPlatforms(body));
-  const campaignBudget = groundedBudgetFields(economics, body);
+  const campaignBudget = {
+    ...groundedBudgetFields(economics, body),
+    ...(explicitCampaignBudget(body) || {}),
+  };
   const payoutTerms = economics.payout_terms.filter((term) => (
     explicitPlatforms.size === 0 || explicitPlatforms.has(term.platform)
   )).map((term) => {

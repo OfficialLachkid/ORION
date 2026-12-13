@@ -98,7 +98,8 @@
       "linked_evidence_settings": {
         "allowed_url_prefixes": [
           "https://app.notion.com/p/",
-          "https://www.notion.so/"
+          "https://www.notion.so/",
+          "https://docs.google.com/document/d/"
         ],
         "max_pages_per_inspection": 12,
         "max_depth": 2,

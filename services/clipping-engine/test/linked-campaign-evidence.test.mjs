@@ -10,6 +10,11 @@ import { projectCampaignExtractionEvidence } from '../src/campaign-evidence-proj
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import { runContentRewardsInspection } from '../src/content-rewards-browser.mjs';
 import {
+  buildGoogleDocumentExportUrl,
+  googleDocumentId,
+  unwrapGoogleRedirectUrl,
+} from '../src/google-doc-evidence.mjs';
+import {
   buildLinkedEvidencePageRunCode,
   canonicalizeLinkedEvidenceUrl,
   collectLinkedCampaignEvidence,
@@ -47,6 +52,59 @@ test('linked campaign evidence is bounded by configured public URL prefixes', as
   });
   assert.match(code, /page\.goto/u);
   assert.doesNotMatch(code, /\.click\(|\.fill\(|submit\(/u);
+});
+
+test('public Google Docs evidence uses a bounded inert HTML export reader', async () => {
+  const { settings } = await marketplaceContext();
+  const documentUrl = 'https://docs.google.com/document/d/Doc_123-abc/edit?usp=sharing';
+  assert.equal(googleDocumentId(documentUrl), 'Doc_123-abc');
+  assert.equal(
+    canonicalizeLinkedEvidenceUrl(documentUrl, settings),
+    'https://docs.google.com/document/d/Doc_123-abc/edit',
+  );
+  assert.equal(
+    buildGoogleDocumentExportUrl(documentUrl),
+    'https://docs.google.com/document/d/Doc_123-abc/export?format=html',
+  );
+  assert.equal(googleDocumentId('https://docs.google.com/spreadsheets/d/Doc_123/edit'), null);
+  const code = buildLinkedEvidencePageRunCode({ targetUrl: documentUrl, settings });
+  assert.match(code, /maximumBytes = 1000000/u);
+  assert.match(code, /context\(\)\.request\.get\(exportUrl/u);
+  assert.match(code, /maxRedirects: 5/u);
+  assert.match(code, /timeout: 30000/u);
+  assert.match(code, /docs\\\.google\\\.com/u);
+  assert.match(code, /DOMParser/u);
+  assert.match(code, /response_too_large/u);
+  assert.doesNotMatch(code, /AbortController/u);
+  assert.doesNotMatch(code, /new URL\(response\.url\(\)\)/u);
+  assert.doesNotMatch(code, /page\.goto|\.click\(|\.fill\(|submit\(/u);
+});
+
+test('Google redirect links unwrap to bounded source evidence without being followed', async () => {
+  const { settings } = await marketplaceContext();
+  const documentUrl = 'https://docs.google.com/document/d/Doc_123-abc/edit';
+  const sourceUrl = 'https://drive.google.com/file/d/source-id/view?usp=sharing';
+  const redirect = `https://www.google.com/url?q=${encodeURIComponent(sourceUrl)}&sa=D`;
+  assert.equal(unwrapGoogleRedirectUrl(redirect), sourceUrl);
+  assert.equal(unwrapGoogleRedirectUrl('https://www.google.com/url?q=javascript%3Aalert(1)'), null);
+  const result = await collectLinkedCampaignEvidence({
+    initialLinks: [{ label: 'Google Doc', url: documentUrl }],
+    settings,
+    readPage: async () => ({
+      status: 'captured',
+      url: documentUrl,
+      title: 'Podcast campaign brief',
+      body: 'Anything from the supplied episode is fair game for an original edit.',
+      body_truncated: false,
+      links: [{ label: 'Full Episode Download', url: redirect }],
+    }),
+  });
+  assert.equal(result.status, 'complete');
+  assert.equal(result.sections.length, 1);
+  assert.deepEqual(result.supporting_links, [{
+    label: 'Full Episode Download',
+    url: 'https://drive.google.com/file/d/source-id/view',
+  }]);
 });
 
 test('linked evidence collection follows bounded guideline pages and retains safe source links', async () => {

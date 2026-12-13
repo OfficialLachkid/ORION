@@ -1,5 +1,11 @@
+import {
+  buildGoogleDocumentEvidenceRunCode,
+  googleDocumentId,
+  unwrapGoogleRedirectUrl,
+} from './google-doc-evidence.mjs';
+
 const EVIDENCE_LABEL_PATTERN = /\b(?:account|bio|brief|campaign|engagement|formats?|guides?|modules?|profile|requirements?|resources?|rules?|setup|sources?|target|warmup)\b/iu;
-const SUPPORTING_LINK_PATTERN = /\b(?:asset|clip|end card|footage|headline|media|reference|resource|source|video)\b/iu;
+const SUPPORTING_LINK_PATTERN = /\b(?:asset|clip|download|end card|episode|footage|headline|media|reference|resource|source|video)\b/iu;
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number.parseInt(String(value ?? ''), 10);
@@ -56,7 +62,9 @@ export function canonicalizeLinkedEvidenceUrl(value, settings) {
 
 function safeSupportingUrl(value) {
   try {
-    const parsed = new URL(String(value || ''));
+    const unwrapped = unwrapGoogleRedirectUrl(value);
+    if (!unwrapped) return null;
+    const parsed = new URL(unwrapped);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
     if (parsed.hostname === 'drive.google.com'
         && !/^\/(?:drive\/folders|file\/d)\//u.test(parsed.pathname)) return null;
@@ -90,6 +98,12 @@ function candidateLinks(links, settings, depth) {
 export function buildLinkedEvidencePageRunCode({ targetUrl, settings }) {
   const canonicalTarget = canonicalizeLinkedEvidenceUrl(targetUrl, settings);
   if (!canonicalTarget) throw new Error('Linked evidence target is outside configured URL prefixes.');
+  if (googleDocumentId(canonicalTarget)) {
+    return buildGoogleDocumentEvidenceRunCode({
+      targetUrl: canonicalTarget,
+      maximumChars: settings.maxCharsPerPage,
+    });
+  }
   return `async (page) => {
     const targetUrl = ${JSON.stringify(canonicalTarget)};
     const allowedPrefixes = ${JSON.stringify(settings.allowedUrlPrefixes)};
