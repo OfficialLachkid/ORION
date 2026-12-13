@@ -57,11 +57,10 @@ export function buildGoogleDocumentEvidenceRunCode({ targetUrl, maximumChars }) 
       return { status: error?.name === 'TimeoutError' ? 'fetch_timeout' : 'fetch_failed', url: targetUrl };
     }
     if (!response.ok()) return { status: 'http_error', url: targetUrl, http_status: response.status() };
-    const finalUrl = new URL(response.url());
-    const finalMatch = /^\\/document\\/d\\/([A-Za-z0-9_-]+)(?:\\/|$)/u.exec(finalUrl.pathname);
-    if (finalUrl.protocol !== 'https:' || finalUrl.hostname !== 'docs.google.com'
-        || finalMatch?.[1] !== expectedDocumentId) {
-      return { status: 'blocked_redirect', url: finalUrl.toString() };
+    const finalUrl = response.url();
+    const finalMatch = /^https:\\/\\/docs\\.google\\.com\\/document\\/d\\/([A-Za-z0-9_-]+)(?:\\/|$)/u.exec(finalUrl);
+    if (finalMatch?.[1] !== expectedDocumentId) {
+      return { status: 'blocked_redirect', url: finalUrl };
     }
     const headers = response.headers();
     const contentType = String(headers['content-type'] || '').toLowerCase();

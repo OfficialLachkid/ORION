@@ -72,9 +72,11 @@ test('public Google Docs evidence uses a bounded inert HTML export reader', asyn
   assert.match(code, /context\(\)\.request\.get\(exportUrl/u);
   assert.match(code, /maxRedirects: 5/u);
   assert.match(code, /timeout: 30000/u);
+  assert.match(code, /docs\\\.google\\\.com/u);
   assert.match(code, /DOMParser/u);
   assert.match(code, /response_too_large/u);
   assert.doesNotMatch(code, /AbortController/u);
+  assert.doesNotMatch(code, /new URL\(response\.url\(\)\)/u);
   assert.doesNotMatch(code, /page\.goto|\.click\(|\.fill\(|submit\(/u);
 });
 
