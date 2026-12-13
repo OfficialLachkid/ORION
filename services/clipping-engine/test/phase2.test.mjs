@@ -35,6 +35,7 @@ import { loadClippingEngineConfig } from '../src/config.mjs';
 import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
 import { emptyCampaignAccountRequirements } from '../src/campaign-account-requirements.mjs';
 import {
+  groundCampaignEconomics,
   groundConstraints,
   groundIdentitySource,
   groundReview,
@@ -914,6 +915,60 @@ test('semantic grounding keeps campaign claims evidence-bound', () => {
     'Every video must say she is AI before the video ends.',
   ]);
   assert.equal(constraints.draft_approval, 'unknown');
+});
+
+test('compact campaign budget evidence overrides transposed model fields deterministically', () => {
+  const grounded = groundCampaignEconomics({
+    creator_fee_percent: null,
+    budget_total: 1165,
+    budget_spent: 335,
+    remaining_budget: null,
+    eligible_view_definition: '',
+    payout_terms: [],
+    approval_actor: 'unknown',
+    approval_mode: 'unknown',
+    minimum_engagement_rate_percent: null,
+    review_requirements: [],
+    appeal_available: 'unknown',
+    approved_views_total: null,
+    approved_clip_count: null,
+    submitted_clip_count: null,
+    pending_clip_count: null,
+    rejected_clip_count: null,
+    participant_count: null,
+  }, {
+    body: [
+      'Budget',
+      '$1,165 / $1,500',
+      '$335 still up for grabs, plenty of room to join.',
+    ].join('\n'),
+  });
+  assert.equal(grounded.budget_total, 1500);
+  assert.equal(grounded.budget_spent, 1165);
+  assert.equal(grounded.remaining_budget, 335);
+
+  const conflicting = groundCampaignEconomics({
+    ...grounded,
+    payout_terms: [],
+  }, {
+    body: 'Budget\n$1,165 / $1,500\n$500 still remaining.',
+  });
+  assert.equal(conflicting.budget_total, null);
+  assert.equal(conflicting.budget_spent, null);
+  assert.equal(conflicting.remaining_budget, null);
+
+  const payoutRateOnly = groundCampaignEconomics({
+    ...grounded,
+    budget_total: null,
+    budget_spent: null,
+    remaining_budget: null,
+    payout_terms: [],
+  }, {
+    body: 'Budget\n$1 / 1K views\nThe total campaign budget is not shown.',
+  });
+  assert.equal(payoutRateOnly.budget_total, null);
+  assert.equal(payoutRateOnly.budget_spent, null);
+  assert.equal(payoutRateOnly.remaining_budget, null);
 });
 
 test('Content Rewards browser discovery uses standing authorization and remains read-only', async () => {

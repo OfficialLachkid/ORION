@@ -67,6 +67,25 @@ test('deterministic evidence extraction captures Lucia-like account obligations 
   assert.equal(requirements.warmup.evidence_url, WARMUP_URL);
 });
 
+test('compact Tier-1 audience thresholds remain visible account obligations', () => {
+  const requirements = detectCampaignAccountRequirements({
+    url: CAMPAIGN_URL,
+    body: '',
+    linkedEvidence: { status: 'complete' },
+    evidenceSections: [{
+      source_url: 'https://docs.google.com/document/d/campaign-guidelines/edit',
+      body: 'Posting accounts need a 40%+ Tier 1 audience (US, UK, Canada, Australia).',
+    }],
+  });
+
+  assert.equal(requirements.audience_geo_targeting.status, 'required');
+  assert.equal(requirements.audience_geo_targeting.minimum_share_percent, 40);
+  assert.equal(
+    requirements.audience_geo_targeting.evidence_url,
+    'https://docs.google.com/document/d/campaign-guidelines/edit',
+  );
+});
+
 test('deterministic extraction distinguishes a spoken CTA and prohibitions from profile mutation', () => {
   const requirements = detectCampaignAccountRequirements({
     url: CAMPAIGN_URL,
