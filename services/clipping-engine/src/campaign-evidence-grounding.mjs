@@ -36,7 +36,8 @@ function evidenceSentence(snapshot, pattern) {
   return null;
 }
 
-const SOURCE_USE_PERMISSION_PATTERN = /\b(?:you|creators?|clippers?|participants?)\s+(?:can|may|are\s+(?:allowed|authorized)\s+to)\s+use\b[^.!?\n]{0,240}\b(?:clips?|footage|videos?|media|assets?|resources?)\b|\buse\s+(?:the|our)\s+(?:supplied|provided)?\s*(?:clips?|footage|videos?|media|assets?|resources?)\b/iu;
+const SOURCE_USE_PERMISSION_PATTERN = /\b(?:you|creators?|clippers?|participants?)\s+(?:can|may|are\s+(?:allowed|authorized)\s+to)\s+use\b[^.!?\n]{0,240}\b(?:clips?|footage|videos?|media|assets?|resources?)\b|\buse\s+(?:the|our)\s+(?:supplied|provided)?\s*(?:clips?|footage|videos?|media|assets?|resources?)\b|\buse\s+(?:real\s+)?campaign\s+(?:clips?|footage|videos?|media|assets?)\b/iu;
+const PUBLICATION_INSTRUCTION_PATTERN = /\b(?:post\s+and\s+submit|submit\s+(?:the|your|a)\s+(?:post|reel|clip|video)(?:\s+link)?|publish\s+(?:the|your|a)\s+(?:post|reel|clip|video))\b/iu;
 const REQUIRED_AUDIO_PATTERN = /\b(?:must|required|requires?|need(?:s|ed)?\s+to)\b[^.!?\n]{0,120}\b(?:use|include|feature|play)\b[^.!?\n]{0,100}\b(?:music|song|audio|soundtrack)\b|\b(?:music|song|audio|soundtrack)\b[^.!?\n]{0,100}\b(?:must|required)\b/iu;
 const POST_PUBLICATION_SUBMISSION_PATTERN = /\b(?:submit|submission)\b[^.!?\n]{0,140}\bwithin\s+\d+\s+(?:minutes?|hours?)\s+(?:of|after)\s+(?:posting|publishing|publication|going\s+live)\b|\bwithin\s+\d+\s+(?:minutes?|hours?)\s+(?:of|after)\s+(?:posting|publishing|publication|going\s+live)\b[^.!?\n]{0,140}\b(?:submit|submission)\b/iu;
 const CAPTION_PATTERN = /\b(?:subtitles?|closed\s+captions?|on[- ]screen\s+captions?|caption(?:ed|ing)\s+(?:speech|dialogue|audio|every\s+video))\b/iu;
@@ -57,11 +58,44 @@ export function groundIdentitySource(identity, snapshot) {
   };
 }
 
+function campaignPublicationPermission(snapshot) {
+  for (const fragment of evidenceFragments(snapshot)) {
+    const lines = fragment.body.split(/\n+/gu).map((value) => value.trim()).filter(Boolean);
+    const sourceLine = lines.find((line) => SOURCE_USE_PERMISSION_PATTERN.test(line));
+    const publicationLine = lines.find((line) => PUBLICATION_INSTRUCTION_PATTERN.test(line));
+    if (sourceLine && publicationLine) {
+      return {
+        source_url: fragment.source_url,
+        text: `${sourceLine} ${publicationLine}`.slice(0, 1000),
+      };
+    }
+  }
+  return null;
+}
+
 export function groundRightsDistribution(rights, snapshot) {
+  const publicationPermission = campaignPublicationPermission(snapshot);
   const requiredAudio = evidenceSentence(snapshot, REQUIRED_AUDIO_PATTERN);
+  const grounded = {
+    ...rights,
+    ...(publicationPermission && rights.commercial_redistribution_status !== 'conflicting'
+      ? {
+        commercial_redistribution_status:
+          rights.commercial_redistribution_status === 'confirmed' ? 'confirmed' : 'claimed',
+        commercial_redistribution_evidence_url: publicationPermission.source_url,
+        commercial_redistribution_evidence_text: publicationPermission.text,
+        ...(rights.underlying_ip_basis === 'unknown'
+          ? {
+            underlying_ip_basis: 'explicit_license',
+            underlying_ip_evidence_url: publicationPermission.source_url,
+          }
+          : {}),
+      }
+      : {}),
+  };
   if (!requiredAudio) {
     return {
-      ...rights,
+      ...grounded,
       audio_basis: 'unknown',
       audio_required: false,
       audio_permission_status: 'missing',
@@ -70,7 +104,7 @@ export function groundRightsDistribution(rights, snapshot) {
     };
   }
   return {
-    ...rights,
+    ...grounded,
     audio_required: true,
     audio_permission_status:
       rights.audio_permission_status === 'confirmed' ? 'confirmed' : 'claimed',

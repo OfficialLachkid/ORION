@@ -76,6 +76,26 @@ function safeSupportingUrl(value) {
   }
 }
 
+function plainTextSupportingLinks(body) {
+  const lines = String(body || '').split(/\r?\n/gu).map((value) => value.trim()).filter(Boolean);
+  const output = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const urls = lines[index].match(/https:\/\/[^\s<>()"']+/giu) || [];
+    for (const rawUrl of urls) {
+      const url = safeSupportingUrl(rawUrl.replace(/[.,;:!?]+$/gu, ''));
+      if (!url) continue;
+      const sameLineLabel = lines[index].replace(rawUrl, '').replace(/[:\-\s]+$/gu, '').trim();
+      const contextualLabel = sameLineLabel || lines
+        .slice(Math.max(0, index - 3), index)
+        .reverse()
+        .find((line) => !/https:\/\//iu.test(line) && SUPPORTING_LINK_PATTERN.test(line));
+      if (!contextualLabel || !SUPPORTING_LINK_PATTERN.test(contextualLabel)) continue;
+      output.push({ label: contextualLabel.slice(0, 300), url });
+    }
+  }
+  return output;
+}
+
 function evidencePriority(link = {}) {
   const label = String(link.label || '');
   if (/\b(?:rules?|requirements?)\b/iu.test(label)) return 0;
@@ -197,6 +217,7 @@ export async function collectLinkedCampaignEvidence({
         supportingLinks.push({ label, url: supportingUrl });
       }
     }
+    supportingLinks.push(...plainTextSupportingLinks(body));
     if (candidate.depth >= settings.maxDepth) continue;
     for (const link of candidateLinks(page.links, settings, candidate.depth + 1)) {
       if (visited.has(link.url) || queued.has(link.url)) continue;

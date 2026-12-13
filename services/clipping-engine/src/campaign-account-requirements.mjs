@@ -184,6 +184,7 @@ const REQUIREMENT_PATTERNS = {
     /\bdedicated\s+accounts?\s+only\b/iu,
     /\b(?:create|make|use|post\s+from)\s+(?:a\s+)?new[^.!?\n]{0,80}\baccount\b/iu,
     /\baccount\b[^.!?\n]{0,80}\b(?:created|made)\b[^.!?\n]{0,80}\b(?:just|only|specifically)\s+for\b/iu,
+    /\buse\s+(?:an?\s+)?[^.!?\n]{0,80}\b(?:niche\s+page|page\s+dedicated\s+to)\b/iu,
   ],
   username_change: [
     /\b(?:choose|pick|set|change|update)\s+(?:your|the\s+account(?:'s)?|the\s+profile(?:'s)?|the\s+posting)?[^.!?\n]{0,40}\b(?:username|handle)\b/iu,

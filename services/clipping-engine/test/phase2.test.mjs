@@ -917,6 +917,40 @@ test('semantic grounding keeps campaign claims evidence-bound', () => {
   assert.equal(constraints.draft_approval, 'unknown');
 });
 
+test('campaign footage plus post-and-submit instructions ground claimed publication permission', () => {
+  const guidelineUrl = 'https://docs.google.com/document/d/campaign-guidelines/edit';
+  const rights = groundRightsDistribution({
+    commercial_redistribution_status: 'missing',
+    commercial_redistribution_evidence_url: '',
+    commercial_redistribution_evidence_text: '',
+    underlying_ip_basis: 'unknown',
+    underlying_ip_evidence_url: '',
+    audio_basis: 'unknown',
+    audio_required: false,
+    audio_permission_status: 'missing',
+    audio_permission_evidence_url: '',
+    audio_permission_evidence_text: '',
+  }, {
+    body: 'Podcast clipping campaign.',
+    evidenceSections: [{
+      source_url: guidelineUrl,
+      body: [
+        'Use real campaign footage.',
+        'Post and submit.',
+        'Submit the post link in Content Rewards.',
+      ].join('\n'),
+    }],
+  });
+
+  assert.equal(rights.commercial_redistribution_status, 'claimed');
+  assert.equal(rights.commercial_redistribution_evidence_url, guidelineUrl);
+  assert.match(rights.commercial_redistribution_evidence_text, /Use real campaign footage/u);
+  assert.match(rights.commercial_redistribution_evidence_text, /Post and submit/u);
+  assert.equal(rights.underlying_ip_basis, 'explicit_license');
+  assert.equal(rights.underlying_ip_evidence_url, guidelineUrl);
+  assert.equal(rights.audio_basis, 'unknown');
+});
+
 test('compact campaign budget evidence overrides transposed model fields deterministically', () => {
   const grounded = groundCampaignEconomics({
     creator_fee_percent: null,

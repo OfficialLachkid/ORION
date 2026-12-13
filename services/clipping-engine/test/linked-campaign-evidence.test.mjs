@@ -107,6 +107,37 @@ test('Google redirect links unwrap to bounded source evidence without being foll
   }]);
 });
 
+test('plain-text media URLs inherit a nearby source heading without collecting form links', async () => {
+  const { settings } = await marketplaceContext();
+  const documentUrl = 'https://docs.google.com/document/d/Doc_123-abc/edit';
+  const result = await collectLinkedCampaignEvidence({
+    initialLinks: [{ label: 'Google Doc', url: documentUrl }],
+    settings,
+    readPage: async () => ({
+      status: 'captured',
+      url: documentUrl,
+      title: 'Campaign requirements',
+      body: [
+        'Episode / campaign footage',
+        'https://youtu.be/video-id?si=tracking',
+        'Or',
+        'https://drive.google.com/file/d/source-id/view?usp=drive_link',
+        'Instagram analytics form',
+        'https://forms.gle/form-id',
+      ].join('\n'),
+      body_truncated: false,
+      links: [],
+    }),
+  });
+  assert.deepEqual(result.supporting_links, [
+    { label: 'Episode / campaign footage', url: 'https://youtu.be/video-id' },
+    {
+      label: 'Episode / campaign footage',
+      url: 'https://drive.google.com/file/d/source-id/view',
+    },
+  ]);
+});
+
 test('linked evidence collection follows bounded guideline pages and retains safe source links', async () => {
   const { settings } = await marketplaceContext();
   const pages = new Map([
