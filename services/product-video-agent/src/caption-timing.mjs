@@ -2,12 +2,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { WordTimingSchema } from './schemas.mjs';
 
-function formatAssTime(seconds) {
-  const centiseconds = Math.max(0, Math.round(seconds * 100));
-  const hours = Math.floor(centiseconds / 360_000);
-  const minutes = Math.floor((centiseconds % 360_000) / 6_000);
-  const secs = Math.floor((centiseconds % 6_000) / 100);
-  const fraction = centiseconds % 100;
+function formatAssCentiseconds(centiseconds) {
+  const boundedCentiseconds = Math.max(0, Math.round(centiseconds));
+  const hours = Math.floor(boundedCentiseconds / 360_000);
+  const minutes = Math.floor((boundedCentiseconds % 360_000) / 6_000);
+  const secs = Math.floor((boundedCentiseconds % 6_000) / 100);
+  const fraction = boundedCentiseconds % 100;
   return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(fraction).padStart(2, '0')}`;
 }
 
@@ -66,16 +66,28 @@ export function buildAssCaptions(rawWords, options = {}) {
   const fontSize = options.fontSize || 74;
   const marginV = options.marginV || 360;
   const activeColour = options.activeColour || '&H0000A5FF&';
-  const events = groupCaptionWords(words, maxWordsPerLine).flatMap((group) => (
+  const timedEvents = groupCaptionWords(words, maxWordsPerLine).flatMap((group) => (
     group.map((word, index) => {
       // Keep the current word active through any pause before the next word.
       const nextWord = group[index + 1];
-      const start = word.start;
-      const end = Math.max(nextWord?.start ?? word.end, start + 0.01);
-      const text = activeWordText(group, index, activeColour);
-      return `Dialogue: 0,${formatAssTime(start)},${formatAssTime(end)},Default,,0,0,0,,${text}`;
+      return {
+        rawStart: Math.max(0, Math.round(word.start * 100)),
+        rawEnd: Math.max(0, Math.round((nextWord?.start ?? word.end) * 100)),
+        text: activeWordText(group, index, activeColour),
+      };
     })
   ));
+  let previousEnd = 0;
+  const events = timedEvents.map((event, index) => {
+    const start = Math.max(event.rawStart, previousEnd);
+    const nextStart = timedEvents[index + 1]?.rawStart;
+    const boundedEnd = Number.isInteger(nextStart) && nextStart > start
+      ? Math.min(event.rawEnd, nextStart)
+      : event.rawEnd;
+    const end = Math.max(start + 1, boundedEnd);
+    previousEnd = end;
+    return `Dialogue: 0,${formatAssCentiseconds(start)},${formatAssCentiseconds(end)},Default,,0,0,0,,${event.text}`;
+  });
 
   return [
     '[Script Info]',

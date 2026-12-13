@@ -143,7 +143,7 @@ export const RenderPlanSchema = z.object({
   campaign_revision_hash: Sha256Schema,
   candidate_id: CandidateIdSchema,
   composition_strategy: CompositionStrategySchema,
-  composition_mode: z.enum(['center_crop', 'letterbox']),
+  composition_mode: z.enum(['center_crop', 'blurred_background', 'letterbox']),
   start_seconds: z.number().nonnegative(),
   duration_seconds: z.number().positive(),
   width: z.literal(1080),

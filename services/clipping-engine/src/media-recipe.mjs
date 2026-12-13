@@ -6,7 +6,7 @@ import { CompositionStrategySchema } from './schemas.mjs';
 const KeySchema = z.string().regex(/^[a-z0-9][a-z0-9-]*$/u);
 
 const CompositionRecipeSchema = z.object({
-  mode: z.enum(['center_crop', 'letterbox']),
+  mode: z.enum(['center_crop', 'blurred_background', 'letterbox']),
   rationale: z.string().min(1).max(300),
 }).strict();
 

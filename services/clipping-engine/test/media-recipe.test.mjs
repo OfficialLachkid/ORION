@@ -10,7 +10,7 @@ test('checked-in local media recipe validates but remains disabled', async () =>
   const recipe = await loadClippingMediaRecipe();
   assert.equal(recipe.enabled, false);
   assert.equal(recipe.render.composition.gameplay.mode, 'center_crop');
-  assert.equal(recipe.render.composition.multi_speaker.mode, 'letterbox');
+  assert.equal(recipe.render.composition.multi_speaker.mode, 'blurred_background');
   assert.deepEqual(buildClippingMediaRecipeSummary(recipe).clip_duration_seconds, {
     minimum: 20,
     preferred: 35,

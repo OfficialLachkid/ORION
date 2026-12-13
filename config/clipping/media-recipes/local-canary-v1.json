@@ -26,12 +26,12 @@
     "preferred_duration_seconds": 35,
     "maximum_duration_seconds": 60,
     "sentence_gap_seconds": 0.7,
-    "maximum_candidates": 12,
-    "model_batch_size": 3,
+    "maximum_candidates": 24,
+    "model_batch_size": 1,
     "maximum_overlap_ratio": 0.65,
-    "minimum_self_containment_score": 2,
+    "minimum_self_containment_score": 3,
     "minimum_total_score": 8,
-    "prompt_revision": "self-contained-highlight-v1"
+    "prompt_revision": "self-contained-highlight-v3"
   },
   "render": {
     "width": 1080,
@@ -50,20 +50,20 @@
     "timeout_seconds": 3600,
     "composition": {
       "talking_head": {
-        "mode": "letterbox",
-        "rationale": "Conservative pilot fallback preserves all faces until active-speaker tracking is benchmarked."
+        "mode": "blurred_background",
+        "rationale": "A blurred source-derived backdrop fills portrait space while preserving the complete speaker frame until active-speaker tracking is benchmarked."
       },
       "multi_speaker": {
-        "mode": "letterbox",
-        "rationale": "Conservative pilot fallback preserves the complete group until split framing is benchmarked."
+        "mode": "blurred_background",
+        "rationale": "A blurred source-derived backdrop fills portrait space while preserving the complete group until split framing is benchmarked."
       },
       "gameplay": {
         "mode": "center_crop",
         "rationale": "The GTA VI pilot keeps the existing camera and aim point centered without chasing nearby NPCs."
       },
       "mixed": {
-        "mode": "letterbox",
-        "rationale": "Conservative fallback preserves gameplay and facecam until region-aware composition is benchmarked."
+        "mode": "blurred_background",
+        "rationale": "A blurred source-derived backdrop fills portrait space while preserving gameplay and facecam until region-aware composition is benchmarked."
       },
       "unknown": {
         "mode": "letterbox",
