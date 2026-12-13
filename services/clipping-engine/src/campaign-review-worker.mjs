@@ -150,7 +150,6 @@ export async function runCampaignQualificationWorkerOnce({
   const shortlist = buildCampaignShortlist([campaign], {
     searchProfile,
     channelProfile,
-    topicEvidenceText: campaign.evidence.urls.join('\n'),
     limit: 1,
     now: asOf,
   });

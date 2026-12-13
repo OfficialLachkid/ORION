@@ -64,6 +64,13 @@ const CampaignPerformanceSnapshotSchema = z.object({
   participant_count: z.number().int().nonnegative().nullable().default(null),
 }).strict();
 
+const TopicEvidenceMatchSchema = z.object({
+  kind: z.enum(['include', 'exclude']),
+  term: z.string().min(1).max(200),
+  evidence_url: z.string().url(),
+  evidence_text: z.string().min(1).max(1000),
+}).strict();
+
 const OperatorAssumptionsSchema = z.object({
   cross_posting: z.object({
     status: z.enum(['accepted', 'not_accepted']).default('not_accepted'),
@@ -174,6 +181,7 @@ export const CampaignImportObjectSchema = z.object({
   evidence: z.object({
     captured_at: z.string().datetime({ offset: true }),
     urls: z.array(z.string().url()).min(1).max(100),
+    topic_matches: z.array(TopicEvidenceMatchSchema).max(50).default([]),
     manifest_path: z.string().max(1000).nullable().default(null),
     manifest_sha256: z.string().regex(/^[a-f0-9]{64}$/u).nullable().default(null),
     missing_fields: z.array(z.string().min(1).max(200)).max(100).default([]),
@@ -221,6 +229,26 @@ function normalizedText(value) {
 
 function normalizedStringList(values = []) {
   return [...new Set(values.map(normalizedText).filter(Boolean))].sort((left, right) => left.localeCompare(right));
+}
+
+function normalizedTopicMatches(values = []) {
+  const normalized = values.map((value) => ({
+    kind: normalizedText(value?.kind).toLowerCase(),
+    term: normalizedText(value?.term),
+    evidence_url: normalizedText(value?.evidence_url),
+    evidence_text: normalizedText(value?.evidence_text),
+  }));
+  return normalized.filter((value, index, all) => all.findIndex((candidate) => (
+    candidate.kind === value.kind
+      && candidate.term.toLowerCase() === value.term.toLowerCase()
+      && candidate.evidence_url === value.evidence_url
+      && candidate.evidence_text === value.evidence_text
+  )) === index).sort((left, right) => (
+    left.kind.localeCompare(right.kind)
+      || left.term.localeCompare(right.term)
+      || left.evidence_url.localeCompare(right.evidence_url)
+      || left.evidence_text.localeCompare(right.evidence_text)
+  ));
 }
 
 function normalizeRightsEvidence(value = {}) {
@@ -298,6 +326,7 @@ export function normalizeCampaignImport(input = {}) {
     evidence: {
       ...input.evidence,
       urls: normalizedStringList(input.evidence?.urls),
+      topic_matches: normalizedTopicMatches(input.evidence?.topic_matches),
       missing_fields: normalizedStringList(input.evidence?.missing_fields),
     },
   });
@@ -327,6 +356,9 @@ export function createCampaignRevisionHash(input) {
       : {}),
     constraints: campaign.constraints,
     evidence_urls: campaign.evidence.urls,
+    ...(campaign.evidence.topic_matches.length > 0
+      ? { evidence_topic_matches: campaign.evidence.topic_matches }
+      : {}),
     evidence_manifest_sha256: campaign.evidence.manifest_sha256,
   };
   return createHash('sha256').update(JSON.stringify(canonicalize(revisionInput))).digest('hex');
@@ -339,14 +371,27 @@ function includesTopic(campaign, profile, evidenceText = '') {
     .trim();
   const campaignText = normalizeTopicText(`${campaign.title} ${campaign.brief}`);
   const evidence = normalizeTopicText(evidenceText);
+  const durableMatches = campaign.evidence.topic_matches.filter((match) => (
+    normalizeTopicText(match.evidence_text).includes(normalizeTopicText(match.term))
+  ));
   const campaignMatch = profile.topic.include_terms.find((term) => (
     campaignText.includes(normalizeTopicText(term))
   ));
-  const evidenceMatch = campaignMatch ? '' : profile.topic.include_terms.find((term) => (
-    evidence.includes(normalizeTopicText(term))
+  const durableIncludeMatch = campaignMatch ? '' : profile.topic.include_terms.find((term) => (
+    durableMatches.some((match) => (
+      match.kind === 'include' && normalizeTopicText(match.term) === normalizeTopicText(term)
+    ))
   ));
+  const transientEvidenceMatch = campaignMatch || durableIncludeMatch
+    ? ''
+    : profile.topic.include_terms.find((term) => evidence.includes(normalizeTopicText(term)));
+  const evidenceMatch = durableIncludeMatch || transientEvidenceMatch;
   const excluded = profile.topic.exclude_terms.find((term) => (
     campaignText.includes(normalizeTopicText(term))
+      || evidence.includes(normalizeTopicText(term))
+      || durableMatches.some((match) => (
+        match.kind === 'exclude' && normalizeTopicText(match.term) === normalizeTopicText(term)
+      ))
   ));
   return {
     includes: Boolean(campaignMatch || evidenceMatch),

@@ -190,6 +190,20 @@ test('supervised intake binds the exact URL and permission revision and emits a 
     include_term: 'GTA VI',
     source: 'inspection_evidence',
   });
+  assert.deepEqual(result.campaign.evidence.topic_matches, [
+    {
+      kind: 'include',
+      term: 'GTA 6',
+      evidence_url: CAMPAIGN_URL,
+      evidence_text: CAMPAIGN_URL,
+    },
+    {
+      kind: 'include',
+      term: 'GTA VI',
+      evidence_url: 'https://app.notion.com/p/GTA-VI-Lucia-campaign-rules',
+      evidence_text: 'https://app.notion.com/p/GTA-VI-Lucia-campaign-rules',
+    },
+  ]);
   assert.equal(result.deterministic_assessment.eligibility.platform_submission_limit, 2);
   assert.equal(result.model_assessment.fit_score, 72);
   assert.match(JSON.stringify(result.discord.payload), /T1 audience required/u);
@@ -263,6 +277,12 @@ test('supervised intake persists the inspected revision and enqueues qualificati
   assert.equal(result.persistence.qualification_job_id, 'job-id');
   assert.equal(writes.length, 2);
   assert.equal(writes[1][1].revisionHash, result.deterministic_assessment.revision_hash);
+  assert.deepEqual(writes[0][1].evidence.topic_matches, [{
+    kind: 'include',
+    term: 'GTA 6',
+    evidence_url: CAMPAIGN_URL,
+    evidence_text: CAMPAIGN_URL,
+  }]);
   assert.equal(qualifiedInline, false);
   assert.equal(released, true);
 });

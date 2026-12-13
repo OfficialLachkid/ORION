@@ -18,6 +18,12 @@ function campaignRow(overrides = {}) {
     evidence: {
       ...fixture.evidence,
       urls: ['https://app.notion.com/p/GTA-VI-Lucia-campaign-rules'],
+      topic_matches: [{
+        kind: 'include',
+        term: 'GTA VI',
+        evidence_url: 'https://app.notion.com/p/GTA-VI-Lucia-campaign-rules',
+        evidence_text: 'GTA VI Lucia campaign rules',
+      }],
     },
     ...overrides,
   });

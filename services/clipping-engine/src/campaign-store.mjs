@@ -65,7 +65,7 @@ const CLAIMED_JOB_PROJECTION = [
   'lease_expires_at',
 ].join(',');
 
-export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v3';
+export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v4';
 export const PRODUCTION_CONTRACT_REVISION = 'clipping-production-v1';
 
 export class SupabaseQuotaError extends Error {
@@ -96,6 +96,7 @@ function compactTermsSummary(campaign) {
     evidence: {
       captured_at: campaign.evidence.captured_at,
       urls: campaign.evidence.urls,
+      topic_matches: campaign.evidence.topic_matches,
       manifest_sha256: campaign.evidence.manifest_sha256,
       missing_fields: campaign.evidence.missing_fields,
     },
