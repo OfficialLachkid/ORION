@@ -210,6 +210,48 @@ test('caption correction reserves a bounded output budget for every allowed prop
   }), /exhausted its bounded output budget/u);
 });
 
+test('caption correction makes one bounded repair attempt after deterministic validation fails', async () => {
+  let calls = 0;
+  const proposals = await proposeCaptionCorrectionsWithOllama({
+    words,
+    candidate,
+    acousticTranscript: parseOptions.acousticTranscript,
+    glossary: parseOptions.glossary,
+    correction: {
+      prompt_revision: 'caption-correction-v1',
+      maximum_proposals: 4,
+      context_words: 2,
+      minimum_word_probability: 0.25,
+    },
+    modelConfig: {
+      endpoint: 'http://127.0.0.1:11434',
+      model: 'llama3.1:8b',
+      request_timeout_seconds: 30,
+      max_output_tokens: 512,
+    },
+    fetchImpl: async (_url, request) => {
+      calls += 1;
+      const body = JSON.parse(request.body);
+      if (calls === 1) {
+        return {
+          ok: true,
+          json: async () => ({ response: JSON.stringify({
+            proposals: [validProposal({ replacement_text: 'a wrong count' })],
+          }) }),
+        };
+      }
+      assert.match(body.prompt, /failed deterministic validation/u);
+      assert.match(body.prompt, /preserve the timed word count/u);
+      return {
+        ok: true,
+        json: async () => ({ response: JSON.stringify({ proposals: [validProposal()] }) }),
+      };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(proposals[0].replacement_text, 'valuation');
+});
+
 test('correction manifest is review-only and binds every upstream revision', () => {
   const proposals = parseCaptionCorrectionProposals({ proposals: [validProposal()] }, parseOptions);
   const manifest = buildCaptionCorrectionManifest({

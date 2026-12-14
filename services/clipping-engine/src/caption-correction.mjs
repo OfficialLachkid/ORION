@@ -306,46 +306,63 @@ export async function proposeCaptionCorrectionsWithOllama({
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), modelConfig.request_timeout_seconds * 1000);
   try {
-    const response = await fetchImpl(new URL('/api/generate', modelConfig.endpoint), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: modelConfig.model,
-        prompt: buildCaptionCorrectionPrompt({
-          words,
-          candidate,
-          acousticTranscript,
-          glossary,
-          promptRevision: correction.prompt_revision,
-          maximumProposals: correction.maximum_proposals,
-          contextWords: correction.context_words,
-        }),
-        stream: false,
-        keep_alive: 0,
-        format: buildCaptionCorrectionOutputSchema(candidate, correction.maximum_proposals),
-        options: {
-          temperature: 0,
-          num_predict: resolveCaptionCorrectionOutputTokens(
-            modelConfig,
-            correction.maximum_proposals,
-          ),
-        },
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`Ollama caption correction failed with HTTP ${response.status}.`);
-    const payload = await response.json();
-    if (payload.done === false || payload.done_reason === 'length') {
-      throw new Error('Ollama caption correction exhausted its bounded output budget.');
-    }
-    return parseCaptionCorrectionProposals(payload.response, {
+    const basePrompt = buildCaptionCorrectionPrompt({
       words,
       candidate,
       acousticTranscript,
       glossary,
+      promptRevision: correction.prompt_revision,
       maximumProposals: correction.maximum_proposals,
-      minimumWordProbability: correction.minimum_word_probability ?? 0.25,
+      contextWords: correction.context_words,
     });
+    let validationFailure = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const repairInstruction = validationFailure
+        ? [
+          '',
+          `Your prior response failed deterministic validation: ${validationFailure}`,
+          'Return fresh JSON. Omit any proposal that cannot satisfy every contract rule.',
+        ].join('\n')
+        : '';
+      const response = await fetchImpl(new URL('/api/generate', modelConfig.endpoint), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: modelConfig.model,
+          prompt: `${basePrompt}${repairInstruction}`,
+          stream: false,
+          keep_alive: 0,
+          format: buildCaptionCorrectionOutputSchema(candidate, correction.maximum_proposals),
+          options: {
+            temperature: 0,
+            num_predict: resolveCaptionCorrectionOutputTokens(
+              modelConfig,
+              correction.maximum_proposals,
+            ),
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Ollama caption correction failed with HTTP ${response.status}.`);
+      const payload = await response.json();
+      if (payload.done === false || payload.done_reason === 'length') {
+        throw new Error('Ollama caption correction exhausted its bounded output budget.');
+      }
+      try {
+        return parseCaptionCorrectionProposals(payload.response, {
+          words,
+          candidate,
+          acousticTranscript,
+          glossary,
+          maximumProposals: correction.maximum_proposals,
+          minimumWordProbability: correction.minimum_word_probability ?? 0.25,
+        });
+      } catch (error) {
+        if (attempt === 1) throw error;
+        validationFailure = String(error?.message || error).slice(0, 240);
+      }
+    }
+    throw new Error('Ollama caption correction did not produce a valid response.');
   } finally {
     clearTimeout(timeout);
   }
