@@ -99,8 +99,8 @@ test('unsafe meaning changes and stale or overlapping spans are rejected', () =>
   }, { ...parseOptions, acousticTranscript: 'The valuation is now $1.50.' }), /preserve negation/u);
 
   assert.throws(() => parseCaptionCorrectionProposals({
-    proposals: [validProposal({ original_text: 'Evaluation' })],
-  }, parseOptions), /exactly match/u);
+    proposals: [validProposal({ original_text: 'estimate' })],
+  }, parseOptions), /lexically match/u);
 
   assert.throws(() => parseCaptionCorrectionProposals({
     proposals: [
@@ -114,6 +114,14 @@ test('unsafe meaning changes and stale or overlapping spans are rejected', () =>
       }),
     ],
   }, parseOptions), /overlap/u);
+});
+
+test('model-echo punctuation and casing are canonicalized from immutable indexed words', () => {
+  const proposals = parseCaptionCorrectionProposals({
+    proposals: [validProposal({ original_text: 'Evaluation!' })],
+  }, parseOptions);
+  assert.equal(proposals[0].original_text, 'evaluation');
+  assert.equal(proposals[0].replacement_text, 'valuation');
 });
 
 test('claimed acoustic, glossary, and confidence evidence must be real', () => {

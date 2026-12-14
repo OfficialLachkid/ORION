@@ -228,10 +228,13 @@ export function parseCaptionCorrectionProposals(value, {
     if (end - start + 1 > 8) throw new Error('Caption correction span exceeds eight words.');
     const sourceWords = words.slice(start, end + 1);
     const sourceText = sourceWords.map((word) => word.word).join(' ');
-    const originalText = normalizedWhitespace(rawProposal.original_text);
+    let originalText = normalizedWhitespace(rawProposal.original_text);
     const replacementText = normalizedWhitespace(rawProposal.replacement_text);
     if (originalText !== sourceText) {
-      throw new Error('Caption correction original text does not exactly match the raw transcript.');
+      if (normalizedComparison(originalText) !== normalizedComparison(sourceText)) {
+        throw new Error('Caption correction original text does not lexically match the raw transcript.');
+      }
+      originalText = sourceText;
     }
     if (textTokens(originalText).length !== textTokens(replacementText).length) {
       throw new Error('Caption correction must preserve the timed word count.');
