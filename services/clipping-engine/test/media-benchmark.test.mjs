@@ -61,7 +61,7 @@ test('gameplay render plan is conservative, review-only and uses a stable center
   assert.match(filter, /subtitles=/u);
 });
 
-test('multi-speaker fallback preserves the complete frame until tracking is benchmarked', async () => {
+test('multi-speaker fallback fills portrait space while preserving the complete frame', async () => {
   const recipe = await loadClippingMediaRecipe();
   const plan = buildClippingRenderPlan({
     sourceManifest: { ...sourceManifest, composition_strategy: 'multi_speaker' },
@@ -69,9 +69,13 @@ test('multi-speaker fallback preserves the complete frame until tracking is benc
     recipe,
     audioHandling: { mode: 'mute_output' },
   });
-  assert.equal(plan.composition_mode, 'letterbox');
+  assert.equal(plan.composition_mode, 'blurred_background');
   assert.ok(plan.review_reasons.includes('composition_tracking_not_yet_proven'));
-  assert.match(buildClippingVideoFilter(plan, recipe, '/tmp/captions.ass'), /pad=1080:1920/u);
+  const filter = buildClippingVideoFilter(plan, recipe, '/tmp/captions.ass');
+  assert.match(filter, /split=2\[background\]\[foreground\]/u);
+  assert.match(filter, /gblur=sigma=28/u);
+  assert.match(filter, /overlay=\(W-w\)\/2:\(H-h\)\/2/u);
+  assert.doesNotMatch(filter, /pad=1080:1920/u);
 });
 
 test('benchmark cannot run without explicit CLI authorization or an enabled recipe', async () => {

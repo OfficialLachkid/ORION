@@ -219,6 +219,14 @@ test('ASS captions use audio-timed active words and balanced two-to-four-word gr
     sentenceGroups.map((group) => group.map((word) => word.word)),
     [['First', 'sentence.'], ['Second', 'sentence', 'starts', 'cleanly.']],
   );
+
+  const overlapping = buildAssCaptions([
+    { start: 13.36, end: 13.37, word: 'as', probability: 0.99 },
+    { start: 13.36, end: 13.48, word: 'soon', probability: 0.99 },
+  ], { maxWordsPerLine: 4 });
+  const overlappingEvents = overlapping.split('\n').filter((line) => line.startsWith('Dialogue:'));
+  assert.match(overlappingEvents[0], /0:00:13\.36,0:00:13\.37/u);
+  assert.match(overlappingEvents[1], /0:00:13\.37,0:00:13\.48/u);
 });
 
 test('faster-whisper adapter writes validated word and ASS artifacts', async () => {

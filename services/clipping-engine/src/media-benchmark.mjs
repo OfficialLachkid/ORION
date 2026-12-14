@@ -78,7 +78,7 @@ export function buildClippingRenderPlan({ sourceManifest, candidate, recipe, aud
   const captionsMode = constraints.captions === 'prohibited' ? 'none' : 'burned_in';
   const reviewReasons = ['operator_render_approval_required'];
   if (audioHandling.mode === 'preserve_for_review') reviewReasons.push('audio_rights_require_review');
-  if (composition.mode === 'letterbox') reviewReasons.push('composition_tracking_not_yet_proven');
+  if (composition.mode !== 'center_crop') reviewReasons.push('composition_tracking_not_yet_proven');
   if (sourceManifest.composition_strategy === 'gameplay') reviewReasons.push('gameplay_subject_tracking_not_yet_proven');
   if (!constraints.captions || constraints.captions === 'unknown') reviewReasons.push('caption_requirement_unknown');
   if ((constraints.cta || []).length > 0) reviewReasons.push('campaign_cta_not_rendered');
@@ -104,9 +104,19 @@ export function buildClippingRenderPlan({ sourceManifest, candidate, recipe, aud
 
 export function buildClippingVideoFilter(renderPlan, recipe, assPath) {
   const { width, height } = recipe.render;
-  const composition = renderPlan.composition_mode === 'center_crop'
-    ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1`
-    : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1`;
+  let composition;
+  if (renderPlan.composition_mode === 'center_crop') {
+    composition = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1`;
+  } else if (renderPlan.composition_mode === 'blurred_background') {
+    composition = [
+      'split=2[background][foreground]',
+      `[background]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=28,eq=brightness=-0.18,setsar=1[background_ready]`,
+      `[foreground]scale=${width}:${height}:force_original_aspect_ratio=decrease,setsar=1[foreground_ready]`,
+      '[background_ready][foreground_ready]overlay=(W-w)/2:(H-h)/2:shortest=1',
+    ].join(';');
+  } else {
+    composition = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1`;
+  }
   return renderPlan.captions_mode === 'none'
     ? composition
     : `${composition},subtitles=filename='${filterPath(assPath)}'`;
