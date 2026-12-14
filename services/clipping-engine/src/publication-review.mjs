@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { hashJson } from './media-artifacts.mjs';
-import { MediaBenchmarkManifestSchema, Sha256Schema } from './media-contract.mjs';
+import {
+  CaptionCorrectionSummarySchema,
+  MediaBenchmarkManifestSchema,
+  Sha256Schema,
+} from './media-contract.mjs';
 import { normalizePublicationChannelProfile } from '../../product-video-agent/src/publication-channels.mjs';
 
 const PlatformSchema = z.enum(['youtube_shorts', 'instagram_reels', 'tiktok']);
@@ -78,6 +82,14 @@ export const ClippingPublicationReviewManifestSchema = z.object({
     render_sha256: Sha256Schema,
     render_receipt_sha256: Sha256Schema,
     render_path: z.string().min(1),
+    caption_correction: CaptionCorrectionSummarySchema.default({
+      status: 'not_run',
+      selected_word_count: 0,
+      proposed_word_count: 0,
+      proposed_word_ratio: 0,
+      proposals: [],
+      detail: 'Caption correction was not part of this review revision.',
+    }),
   }).strict(),
   route: z.object({
     channel_profile_key: z.string().min(1),
@@ -110,6 +122,9 @@ const OPERATOR_REVIEW_BLOCKERS = new Set([
   'operator_render_approval_required',
   'composition_tracking_not_yet_proven',
   'gameplay_subject_tracking_not_yet_proven',
+  'caption_correction_unavailable',
+  'qa_caption_correction',
+  'caption_corrections_included_in_operator_review',
 ]);
 
 function unique(values) {
@@ -288,6 +303,7 @@ export function buildClippingPublicationReviewManifest({
       render_sha256: benchmark.artifacts.render_sha256,
       render_receipt_sha256: benchmark.artifacts.render_receipt_sha256,
       render_path: benchmark.artifacts.render_path,
+      caption_correction: benchmark.caption_correction,
     },
     route: {
       channel_profile_key: channelProfile.key,
@@ -340,6 +356,17 @@ export function buildClippingPublicationReviewTask(manifestInput) {
       youtube_channel_id: manifest.preview.youtube_channel_id,
       destination_platforms: manifest.destinations.map((item) => item.platform),
       approval_action: manifest.approval.action,
+      caption_correction: {
+        status: manifest.media.caption_correction.status,
+        proposed_word_count: manifest.media.caption_correction.proposed_word_count,
+        proposed_word_ratio: manifest.media.caption_correction.proposed_word_ratio,
+        substitutions: manifest.media.caption_correction.proposals.map((proposal) => ({
+          original_text: proposal.original_text,
+          replacement_text: proposal.replacement_text,
+          confidence: proposal.confidence,
+        })),
+        detail: manifest.media.caption_correction.detail,
+      },
     },
   };
 }

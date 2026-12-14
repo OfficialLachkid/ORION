@@ -164,6 +164,7 @@ test('exact manifest can approve the same YouTube preview as the public upload',
   assert.equal(task.runtime_action, 'clipping_publish_exact_preview');
   assert.equal(task.clipping_publication_review.render_sha256, '6'.repeat(64));
   assert.equal(task.clipping_publication_review.discord_thread_id, '1581993003495587911');
+  assert.equal(task.clipping_publication_review.caption_correction.status, 'not_run');
   assert.equal(task.clipping_publication_review.manifest_sha256, createClippingPublicationReviewHash(manifest));
   assert.equal(createClippingPublicationReviewHash({
     ...manifest,
@@ -195,6 +196,42 @@ test('quality blockers keep a preview review-only and bind a new exact review id
   assert.deepEqual(blocked.approval.publication_blockers, ['caption_semantics_require_correction']);
   assert.notEqual(blocked.review_id, clean.review_id);
   assert.equal(buildClippingPublicationReviewTask(blocked).runtime_action, 'clipping_review_only');
+});
+
+test('caption correction stays inside the single exact-preview approval gate', async () => {
+  const { channelProfile, publicationProfile } = await enabledProfiles();
+  const manifest = buildClippingPublicationReviewManifest({
+    request: request(),
+    benchmarkManifest: benchmark({
+      caption_correction: {
+        status: 'unavailable',
+        selected_word_count: 106,
+        proposed_word_count: 0,
+        proposed_word_ratio: 0,
+        proposals: [],
+        detail: 'Raw captions were rendered after a bounded local correction failure.',
+      },
+      blockers: [
+        'benchmark_output_never_publication_eligible',
+        'operator_render_approval_required',
+        'caption_correction_unavailable',
+        'qa_caption_correction',
+      ],
+    }),
+    campaignRow: campaignRow(),
+    campaignIsLatest: true,
+    channelProfile,
+    publicationProfile,
+    previewCredentialsAvailable: true,
+    engineEnabled: true,
+    mediaProductionEnabled: true,
+    now: NOW,
+  });
+  assert.equal(manifest.status, 'review_ready');
+  assert.equal(manifest.approval.action, 'publish_exact_youtube_preview');
+  assert.deepEqual(manifest.approval.publication_blockers, []);
+  assert.equal(manifest.media.caption_correction.status, 'unavailable');
+  assert.match(manifest.media.caption_correction.detail, /Raw captions/u);
 });
 
 test('disabled routes, missing credentials and stale campaigns fail closed before preview', async () => {

@@ -6,6 +6,11 @@ import { buildAssCaptions } from '../../product-video-agent/src/caption-timing.m
 import { resolveFfmpegExecutable } from '../../product-video-agent/src/runtime-executables.mjs';
 import { acquireRuntimeResourceLock } from '../../../scripts/lib/runtime-resource-lock.mjs';
 import { accountRequirementsWereAssessed } from './campaign-account-requirements.mjs';
+import {
+  prepareBenchmarkCaptionTrack,
+  resolveCaptionCorrectionPaths,
+} from './caption-correction-runtime.mjs';
+import { buildClippingRenderPlan, buildClippingVideoFilter } from './media-render-plan.mjs';
 import { ClippingSourceManifestSchema } from './source-contract.mjs';
 import { inspectClippingWorkspace } from './source-workspace.mjs';
 import {
@@ -14,7 +19,6 @@ import {
   MediaBenchmarkManifestSchema,
   MediaBenchmarkRequestSchema,
   ProxyReceiptSchema,
-  RenderPlanSchema,
   RenderReceiptSchema,
 } from './media-contract.mjs';
 import {
@@ -39,6 +43,8 @@ import {
 
 export { assertRealFileInside } from './media-path-safety.mjs';
 
+export { buildClippingRenderPlan, buildClippingVideoFilter } from './media-render-plan.mjs';
+
 export function resolveClippingTranscriptionExecutable(recipe, projectRoot, options = {}) {
   if (recipe.transcription.executable !== 'auto') {
     return resolveProjectPath(projectRoot, recipe.transcription.executable);
@@ -51,10 +57,6 @@ export function resolveClippingTranscriptionExecutable(recipe, projectRoot, opti
   const candidates = ['.venv-transcription/bin/python', '.venv-product-video/bin/python']
     .map((path) => resolve(projectRoot, path));
   return candidates.find((path) => fileExists(path)) || 'python3';
-}
-
-function filterPath(path) {
-  return resolve(path).replaceAll('\\', '/').replaceAll(':', '\\:').replaceAll("'", "\\'");
 }
 
 function benchmarkId(sourceSha256, recipe, request) {
@@ -70,56 +72,6 @@ function clipWords(words, candidate) {
       start: Number(Math.max(0, word.start - candidate.start_seconds).toFixed(3)),
       end: Number(Math.min(candidate.duration_seconds, word.end - candidate.start_seconds).toFixed(3)),
     }));
-}
-
-export function buildClippingRenderPlan({ sourceManifest, candidate, recipe, audioHandling, campaign }) {
-  const composition = recipe.render.composition[sourceManifest.composition_strategy];
-  const constraints = campaign?.terms_summary?.constraints || {};
-  const captionsMode = constraints.captions === 'prohibited' ? 'none' : 'burned_in';
-  const reviewReasons = ['operator_render_approval_required'];
-  if (audioHandling.mode === 'preserve_for_review') reviewReasons.push('audio_rights_require_review');
-  if (composition.mode !== 'center_crop') reviewReasons.push('composition_tracking_not_yet_proven');
-  if (sourceManifest.composition_strategy === 'gameplay') reviewReasons.push('gameplay_subject_tracking_not_yet_proven');
-  if (!constraints.captions || constraints.captions === 'unknown') reviewReasons.push('caption_requirement_unknown');
-  if ((constraints.cta || []).length > 0) reviewReasons.push('campaign_cta_not_rendered');
-  if ((constraints.attribution || []).length > 0) reviewReasons.push('campaign_attribution_not_rendered');
-  if ((constraints.disclosure || []).length > 0) reviewReasons.push('campaign_disclosure_not_rendered');
-  return RenderPlanSchema.parse({
-    schema: 'orion-clipping-render-plan.v1',
-    source_sha256: sourceManifest.source_sha256,
-    campaign_revision_hash: sourceManifest.revision_hash,
-    candidate_id: candidate.candidate_id,
-    composition_strategy: sourceManifest.composition_strategy,
-    composition_mode: composition.mode,
-    start_seconds: candidate.start_seconds,
-    duration_seconds: candidate.duration_seconds,
-    width: recipe.render.width,
-    height: recipe.render.height,
-    audio_mode: audioHandling.mode,
-    captions_mode: captionsMode,
-    publication_eligible: false,
-    review_reasons: reviewReasons,
-  });
-}
-
-export function buildClippingVideoFilter(renderPlan, recipe, assPath) {
-  const { width, height } = recipe.render;
-  let composition;
-  if (renderPlan.composition_mode === 'center_crop') {
-    composition = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1`;
-  } else if (renderPlan.composition_mode === 'blurred_background') {
-    composition = [
-      'split=2[background][foreground]',
-      `[background]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=28,eq=brightness=-0.18,setsar=1[background_ready]`,
-      `[foreground]scale=${width}:${height}:force_original_aspect_ratio=decrease,setsar=1[foreground_ready]`,
-      '[background_ready][foreground_ready]overlay=(W-w)/2:(H-h)/2:shortest=1',
-    ].join(';');
-  } else {
-    composition = `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1`;
-  }
-  return renderPlan.captions_mode === 'none'
-    ? composition
-    : `${composition},subtitles=filename='${filterPath(assPath)}'`;
 }
 
 async function assertCurrentAcceptedCampaign(store, sourceManifest, now) {
@@ -377,6 +329,10 @@ async function reuseCompletedBenchmark(finalManifestPath, expectedArtifacts, exp
     ['proxy_receipt_path', 'proxy_receipt_sha256'],
     ['transcript_path', 'transcript_sha256'],
     ['decision_path', 'decision_sha256'],
+    ['caption_audio_path', 'caption_audio_sha256'],
+    ['caption_audio_receipt_path', 'caption_audio_receipt_sha256'],
+    ['acoustic_redecode_path', 'acoustic_redecode_sha256'],
+    ['caption_correction_path', 'caption_correction_sha256'],
     ['render_plan_path', 'render_plan_sha256'],
     ['render_path', 'render_sha256'],
     ['render_receipt_path', 'render_receipt_sha256'],
@@ -387,7 +343,8 @@ async function reuseCompletedBenchmark(finalManifestPath, expectedArtifacts, exp
     if (path && resolve(path) !== resolve(expectedArtifacts[pathKey])) {
       throw new Error(`Reusable benchmark artifact escaped its expected path: ${path}`);
     }
-    const root = pathKey.startsWith('proxy_') ? workspace.paths.proxies
+    const root = (pathKey.startsWith('proxy_') || pathKey.startsWith('caption_audio'))
+      ? workspace.paths.proxies
       : pathKey.startsWith('transcript_') ? workspace.paths.transcripts
         : pathKey.startsWith('render_') && pathKey === 'render_path' ? workspace.paths.renders
           : workspace.paths.manifests;
@@ -434,12 +391,14 @@ async function executeClippingMediaBenchmark({ request: rawRequest, config, reci
   const artifactDirectory = resolve(workspace.paths.manifests, sourceManifest.campaign_id,
     sourceManifest.revision_hash, id);
   const decisionPath = resolve(artifactDirectory, 'editorial-decision.json');
+  const captionPaths = resolveCaptionCorrectionPaths({
+    workspace, artifactDirectory, sourceManifest, benchmarkId: id, projectRoot,
+  });
   const renderPlanPath = resolve(artifactDirectory, 'render-plan.json');
   const renderReceiptPath = resolve(artifactDirectory, 'render-receipt.json');
   const finalManifestPath = resolve(artifactDirectory, 'benchmark-manifest.json');
   const outputPath = resolve(workspace.paths.renders, sourceManifest.campaign_id,
     sourceManifest.revision_hash, `${id}.mp4`);
-  const assPath = resolve(artifactDirectory, 'captions.ass');
   const now = options.now || new Date();
   const campaign = await assertCurrentAcceptedCampaign(store, sourceManifest, now);
   const selection = campaignBoundSelection(recipe, campaign);
@@ -451,6 +410,10 @@ async function executeClippingMediaBenchmark({ request: rawRequest, config, reci
     proxy_receipt_path: proxyReceiptPath,
     transcript_path: transcriptPath,
     decision_path: decisionPath,
+    caption_audio_path: captionPaths.audio,
+    caption_audio_receipt_path: captionPaths.audioReceipt,
+    acoustic_redecode_path: captionPaths.acoustic,
+    caption_correction_path: captionPaths.correction,
     render_plan_path: renderPlanPath,
     render_path: outputPath,
     render_receipt_path: renderReceiptPath,
@@ -557,10 +520,24 @@ async function executeClippingMediaBenchmark({ request: rawRequest, config, reci
   let renderSha256 = null;
   let renderReceiptSha256 = null;
   let quality = { hard_checks_passed: false, checks: [] };
+  let captionTrack = null;
   const blockers = ['benchmark_output_never_publication_eligible'];
   if (selected) {
+    captionTrack = await prepareBenchmarkCaptionTrack({
+      sourcePath, sourceManifest, candidate: selected, campaign, transcript, transcriptSha256,
+      recipe, recipeSha256, campaignTermsSha256, modelConfig: config.models.qualification,
+      paths: captionPaths, roots: { proxies: workspace.paths.proxies, manifests: workspace.paths.manifests },
+      ffmpeg, runProcess, projectRoot, acquireLock: options.acquireLock || acquireRuntimeResourceLock,
+      transcriptionExecutable: resolveClippingTranscriptionExecutable(recipe, projectRoot, {
+        environment: options.environment,
+      }),
+      now, fetchImpl: options.fetchImpl, proposeCorrections: options.proposeCaptionCorrections,
+      prepareCorrection: options.prepareCaptionCorrection,
+    });
+    blockers.push(...captionTrack.blockers);
     const expectedRenderPlan = buildClippingRenderPlan({
       sourceManifest, candidate: selected, recipe, audioHandling: request.audio_handling, campaign,
+      captionCorrectionSha256: captionTrack.correctionSha256, captionTextMode: captionTrack.textMode,
     });
     if (existsSync(renderPlanPath)) {
       await assertRealFileInside(workspace.paths.manifests, renderPlanPath, 'Render plan');
@@ -573,7 +550,9 @@ async function executeClippingMediaBenchmark({ request: rawRequest, config, reci
       renderPlan = expectedRenderPlan;
       renderPlanSha256 = await atomicWriteMediaJson(renderPlanPath, renderPlan);
     }
-    const captionWords = clipWords(transcript.words, selected);
+    const captionWords = clipWords(captionTrack.words, selected);
+    const assPath = resolve(artifactDirectory,
+      `captions-${captionTrack.textMode}-${captionTrack.correctionSha256?.slice(0, 12) || 'raw'}.ass`);
     const assCaptions = buildAssCaptions(captionWords, {
       maxWordsPerLine: recipe.render.max_words_per_caption,
       fontName: recipe.render.font_name,
@@ -610,6 +589,7 @@ async function executeClippingMediaBenchmark({ request: rawRequest, config, reci
     quality = await inspectRenderedClip({
       outputPath, renderPlan, recipe, ffmpeg, runProcess, projectRoot,
     });
+    quality.checks.push(captionTrack.qualityCheck);
     if (!quality.hard_checks_passed) blockers.push('deterministic_render_qa_failed');
     for (const check of quality.checks.filter((item) => !item.passed)) blockers.push(`qa_${check.code}`);
     blockers.push(...renderPlan.review_reasons);
@@ -628,6 +608,14 @@ async function executeClippingMediaBenchmark({ request: rawRequest, config, reci
     recipe_sha256: recipeSha256,
     campaign_terms_sha256: campaignTermsSha256,
     recipe_key: recipe.key,
+    caption_correction: captionTrack?.summary || {
+      status: 'not_run',
+      selected_word_count: 0,
+      proposed_word_count: 0,
+      proposed_word_ratio: 0,
+      proposals: [],
+      detail: 'No editorial candidate was selected.',
+    },
     artifacts: {
       proxy_path: proxyPath,
       proxy_sha256: proxySha256,
@@ -637,6 +625,12 @@ async function executeClippingMediaBenchmark({ request: rawRequest, config, reci
       transcript_sha256: transcriptSha256,
       decision_path: decisionPath,
       decision_sha256: decisionSha256,
+      ...(captionTrack?.artifacts || {
+        caption_audio_path: null, caption_audio_sha256: null,
+        caption_audio_receipt_path: null, caption_audio_receipt_sha256: null,
+        acoustic_redecode_path: null, acoustic_redecode_sha256: null,
+        caption_correction_path: null, caption_correction_sha256: null,
+      }),
       render_plan_path: renderPlan ? renderPlanPath : null,
       render_plan_sha256: renderPlanSha256,
       render_path: renderPlan ? outputPath : null,
