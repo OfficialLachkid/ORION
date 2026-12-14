@@ -70,11 +70,17 @@ export const CaptionCorrectionManifestSchema = z.object({
   prompt_revision: z.string().min(1).max(100),
   text_model: z.string().min(1).max(200),
   acoustic_model: z.string().min(1).max(200),
+  caption_audio_sha256: Sha256Schema,
   acoustic_redecode_sha256: Sha256Schema,
   glossary: z.array(z.string().trim().min(1).max(200)).max(100),
   proposals: z.array(CaptionCorrectionProposalSchema).max(30),
   status: z.enum(['no_changes', 'review_required']),
   auto_apply: z.literal(false),
+  metrics: z.object({
+    selected_word_count: z.number().int().positive(),
+    proposed_word_count: z.number().int().nonnegative(),
+    proposed_word_ratio: z.number().min(0).max(1),
+  }).strict(),
   created_at: z.string().datetime({ offset: true }),
 }).strict().superRefine((manifest, context) => {
   if ((manifest.status === 'no_changes') !== (manifest.proposals.length === 0)) {
@@ -82,6 +88,18 @@ export const CaptionCorrectionManifestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ['status'],
       message: 'Caption correction status must reflect whether proposals exist.',
+    });
+  }
+  const proposedWordCount = manifest.proposals.reduce((sum, proposal) => (
+    sum + proposal.word_end_index - proposal.word_start_index + 1
+  ), 0);
+  const expectedRatio = Number((proposedWordCount / manifest.metrics.selected_word_count).toFixed(6));
+  if (manifest.metrics.proposed_word_count !== proposedWordCount
+      || manifest.metrics.proposed_word_ratio !== expectedRatio) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['metrics'],
+      message: 'Caption correction metrics must match the exact proposed word spans.',
     });
   }
   let previousEnd = -1;
@@ -97,6 +115,36 @@ export const CaptionCorrectionManifestSchema = z.object({
     previousEnd = proposal.word_end_index;
   }
 });
+
+export const CaptionAudioReceiptSchema = z.object({
+  schema: z.literal('orion-clipping-caption-audio-receipt.v1'),
+  source_sha256: Sha256Schema,
+  candidate_id: CandidateIdSchema,
+  recipe_sha256: Sha256Schema,
+  start_seconds: z.number().nonnegative(),
+  duration_seconds: z.number().positive(),
+  audio_sha256: Sha256Schema,
+  created_at: z.string().datetime({ offset: true }),
+}).strict();
+
+export const CaptionAcousticRedecodeSchema = z.object({
+  schema: z.literal('orion-clipping-caption-acoustic-redecode.v1'),
+  source_sha256: Sha256Schema,
+  candidate_id: CandidateIdSchema,
+  recipe_sha256: Sha256Schema,
+  caption_audio_sha256: Sha256Schema,
+  initial_prompt_sha256: Sha256Schema,
+  provider: z.literal('faster_whisper'),
+  model: z.string().min(1).max(200),
+  beam_size: z.number().int().min(1).max(10),
+  language: z.string().min(1).max(20),
+  duration_seconds: z.number().nonnegative(),
+  confidence: z.number().min(0).max(1),
+  transcript: z.string().max(20_000),
+  words: z.array(TranscriptWordSchema).max(10_000),
+  warnings: z.array(z.string().max(500)).max(100),
+  created_at: z.string().datetime({ offset: true }),
+}).strict();
 
 export const HighlightCandidateSchema = z.object({
   candidate_id: CandidateIdSchema,
@@ -211,6 +259,9 @@ export const RenderPlanSchema = z.object({
   height: z.literal(1920),
   audio_mode: z.enum(['preserve_for_review', 'verified_allowed', 'mute_output']),
   captions_mode: z.enum(['burned_in', 'none']),
+  caption_text_mode: z.enum(['raw_transcript', 'proposed_corrections', 'none'])
+    .default('raw_transcript'),
+  caption_correction_sha256: Sha256Schema.nullable().default(null),
   publication_eligible: z.literal(false),
   review_reasons: z.array(z.string().min(1).max(500)).min(1).max(20),
 }).strict();
@@ -231,6 +282,15 @@ export const ProxyReceiptSchema = z.object({
   created_at: z.string().datetime({ offset: true }),
 }).strict();
 
+export const CaptionCorrectionSummarySchema = z.object({
+  status: z.enum(['not_run', 'unavailable', 'no_changes', 'review_required']),
+  selected_word_count: z.number().int().nonnegative(),
+  proposed_word_count: z.number().int().nonnegative(),
+  proposed_word_ratio: z.number().min(0).max(1),
+  proposals: z.array(CaptionCorrectionProposalSchema).max(30),
+  detail: z.string().max(500),
+}).strict();
+
 export const MediaBenchmarkManifestSchema = z.object({
   schema: z.literal('orion-clipping-media-benchmark.v1'),
   benchmark_id: z.string().regex(/^benchmark-[a-f0-9]{16}$/u),
@@ -243,6 +303,14 @@ export const MediaBenchmarkManifestSchema = z.object({
   recipe_sha256: Sha256Schema,
   campaign_terms_sha256: Sha256Schema,
   recipe_key: z.string().min(1).max(100),
+  caption_correction: CaptionCorrectionSummarySchema.default({
+    status: 'not_run',
+    selected_word_count: 0,
+    proposed_word_count: 0,
+    proposed_word_ratio: 0,
+    proposals: [],
+    detail: 'Caption correction was not part of this benchmark revision.',
+  }),
   artifacts: z.object({
     proxy_path: z.string().min(1),
     proxy_sha256: Sha256Schema,
@@ -252,6 +320,14 @@ export const MediaBenchmarkManifestSchema = z.object({
     transcript_sha256: Sha256Schema,
     decision_path: z.string().min(1),
     decision_sha256: Sha256Schema,
+    caption_audio_path: z.string().min(1).nullable().default(null),
+    caption_audio_sha256: Sha256Schema.nullable().default(null),
+    caption_audio_receipt_path: z.string().min(1).nullable().default(null),
+    caption_audio_receipt_sha256: Sha256Schema.nullable().default(null),
+    acoustic_redecode_path: z.string().min(1).nullable().default(null),
+    acoustic_redecode_sha256: Sha256Schema.nullable().default(null),
+    caption_correction_path: z.string().min(1).nullable().default(null),
+    caption_correction_sha256: Sha256Schema.nullable().default(null),
     render_plan_path: z.string().min(1).nullable(),
     render_plan_sha256: Sha256Schema.nullable(),
     render_path: z.string().min(1).nullable(),
@@ -272,6 +348,10 @@ export const MediaBenchmarkManifestSchema = z.object({
   completed_at: z.string().datetime({ offset: true }),
 }).strict().superRefine((manifest, context) => {
   for (const [pathKey, hashKey] of [
+    ['caption_audio_path', 'caption_audio_sha256'],
+    ['caption_audio_receipt_path', 'caption_audio_receipt_sha256'],
+    ['acoustic_redecode_path', 'acoustic_redecode_sha256'],
+    ['caption_correction_path', 'caption_correction_sha256'],
     ['render_plan_path', 'render_plan_sha256'],
     ['render_path', 'render_sha256'],
     ['render_receipt_path', 'render_receipt_sha256'],
@@ -290,6 +370,30 @@ export const MediaBenchmarkManifestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ['artifacts'],
       message: 'Rendered benchmark status requires a render and receipt.',
+    });
+  }
+  const correction = manifest.caption_correction;
+  const proposalWordCount = correction.proposals.reduce((sum, proposal) => (
+    sum + proposal.word_end_index - proposal.word_start_index + 1
+  ), 0);
+  const expectedProposalRatio = correction.selected_word_count > 0
+    ? Number((proposalWordCount / correction.selected_word_count).toFixed(6)) : 0;
+  if (proposalWordCount !== correction.proposed_word_count
+      || correction.proposed_word_count > correction.selected_word_count
+      || correction.proposed_word_ratio !== expectedProposalRatio
+      || (correction.status === 'review_required') !== (correction.proposals.length > 0)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['caption_correction'],
+      message: 'Caption correction summary must match its exact proposals.',
+    });
+  }
+  if (['no_changes', 'review_required'].includes(correction.status)
+      && !manifest.artifacts.caption_correction_path) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['artifacts', 'caption_correction_path'],
+      message: 'Completed caption correction requires its immutable artifact.',
     });
   }
 });

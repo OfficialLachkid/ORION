@@ -191,16 +191,20 @@ test('correction manifest is review-only and binds every upstream revision', () 
     prompt_revision: 'caption-correction-v1',
     text_model: 'llama3.1:8b',
     acoustic_model: 'small.en',
+    caption_audio_sha256: HASH,
     acoustic_redecode_sha256: HASH,
     glossary: ['Valuation Lab'],
     proposals,
+    selected_word_count: words.length,
     created_at: '2026-12-14T12:00:00.000Z',
   });
   assert.equal(manifest.status, 'review_required');
   assert.equal(manifest.auto_apply, false);
+  assert.equal(manifest.metrics.proposed_word_ratio, 0.2);
   const unchanged = buildCaptionCorrectionManifest({
     ...manifest,
     proposals: [],
+    selected_word_count: manifest.metrics.selected_word_count,
   });
   assert.equal(unchanged.status, 'no_changes');
 });

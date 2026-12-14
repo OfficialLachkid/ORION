@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { test } from 'node:test';
 import { benchmarkClippingMedia } from '../index.mjs';
 import { MediaBenchmarkRequestSchema } from '../src/media-contract.mjs';
@@ -188,10 +188,11 @@ test('completed benchmark reuses immutable decisions and rendered artifacts on r
         }), stderr: '', code: 0 };
       }
       if (String(executable).includes('python')) {
+        const acousticRedecode = args.includes('--beam-size');
         const words = Array.from({ length: 14 }, (_, index) => ({
           start: index * 0.6,
           end: index * 0.6 + 0.5,
-          word: index === 13 ? 'payoff.' : `word${index}`,
+          word: index === 13 ? 'payoff.' : acousticRedecode && index === 0 ? 'term0' : `word${index}`,
           probability: 0.99,
         }));
         return { stdout: JSON.stringify({
@@ -251,6 +252,16 @@ test('completed benchmark reuses immutable decisions and rendered artifacts on r
     const options = {
       request, config, recipe, store, projectRoot: directory, execute: true, allowNonT7Root: true,
       ffmpegExecutable: 'ffmpeg', runProcess, rankHighlights,
+      proposeCaptionCorrections: async () => [{
+        proposal_id: 'correction-0123456789abcdef',
+        word_start_index: 0,
+        word_end_index: 0,
+        original_text: 'word0',
+        replacement_text: 'term0',
+        confidence: 'high',
+        evidence: ['acoustic_redecode', 'language_model_context'],
+        rationale: 'The bounded acoustic re-decode resolves the first fixture term.',
+      }],
       acquireLock,
       now: new Date('2026-12-12T12:00:00.000Z'),
     };
@@ -260,15 +271,43 @@ test('completed benchmark reuses immutable decisions and rendered artifacts on r
     assert.equal(first.publication_eligible, false);
     assert.equal(second.reused, true);
     assert.equal(rankCalls, 1);
-    assert.equal(renderWrites, 2); // one proxy and one final render
+    assert.equal(renderWrites, 3); // proxy, selected caption audio, and final render
+    assert.ok(first.artifacts.caption_correction_path);
+    assert.equal(first.caption_correction.status, 'review_required');
+    assert.equal(first.caption_correction.proposed_word_count, 1);
+    assert.equal(first.quality.checks.find((check) => check.code === 'caption_correction')?.passed, true);
+    const correctionManifest = JSON.parse(await readFile(first.artifacts.caption_correction_path, 'utf8'));
+    const captionPath = join(dirname(first.artifacts.caption_correction_path),
+      `captions-proposed_corrections-${first.artifacts.caption_correction_sha256.slice(0, 12)}.ass`);
+    assert.equal(correctionManifest.proposals[0].replacement_text, 'term0');
+    assert.match(await readFile(captionPath, 'utf8'), /TERM0/iu);
     assert.deepEqual(finalRenderArgs.slice(finalRenderArgs.indexOf('-pix_fmt'),
       finalRenderArgs.indexOf('-pix_fmt') + 2), ['-pix_fmt', 'yuv420p']);
     assert.match(finalRenderArgs[finalRenderArgs.indexOf('-vf') + 1], /setsar=1/u);
-    assert.equal(acquiredLocks.filter((path) => path.endsWith('ollama.lock')).length, 1);
+    assert.equal(acquiredLocks.filter((path) => path.endsWith('ollama.lock')).length, 2);
     assert.equal(acquiredLocks.filter((path) => path.endsWith('clipping-media.lock')).length, 2);
     assert.equal(acquiredLocks.filter((path) => path.endsWith('t7-heavy.lock')).length, 2);
     assert.equal(acquiredLocks.filter((path) => path.endsWith('video-render.lock')).length, 2);
-    assert.equal(releasedLocks, 7);
+    assert.equal(releasedLocks, 8);
+    const rawFallback = await runClippingMediaBenchmark({
+      ...options,
+      request: { ...request, audio_handling: { mode: 'mute_output' } },
+      prepareCaptionCorrection: async () => { throw new Error('local correction model unavailable'); },
+    });
+    assert.ok(rawFallback.blockers.includes('caption_correction_unavailable'));
+    assert.equal(rawFallback.artifacts.caption_correction_path, null);
+    assert.match(rawFallback.quality.checks.find((check) => check.code === 'caption_correction')?.detail,
+      /Raw captions rendered/u);
+    const integrityFailure = new Error('caption correction receipt changed');
+    integrityFailure.code = 'CLIPPING_CAPTION_INTEGRITY';
+    await assert.rejects(() => runClippingMediaBenchmark({
+      ...options,
+      request: {
+        ...request,
+        audio_handling: { mode: 'verified_allowed', evidence: 'Fixture rights evidence.' },
+      },
+      prepareCaptionCorrection: async () => { throw integrityFailure; },
+    }), /receipt changed/u);
     const manifestText = await readFile(first.manifest_path, 'utf8');
     const wrongIdentity = JSON.parse(manifestText);
     wrongIdentity.recipe_key = 'wrong-recipe';

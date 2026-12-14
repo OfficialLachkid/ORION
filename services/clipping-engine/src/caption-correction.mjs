@@ -264,11 +264,20 @@ export function applyCaptionCorrections(rawWords, proposals) {
 }
 
 export function buildCaptionCorrectionManifest(input) {
+  const { selected_word_count: selectedWordCount, ...manifestInput } = input;
+  const proposedWordCount = input.proposals.reduce((sum, proposal) => (
+    sum + proposal.word_end_index - proposal.word_start_index + 1
+  ), 0);
   return CaptionCorrectionManifestSchema.parse({
-    ...input,
+    ...manifestInput,
     schema: 'orion-clipping-caption-correction.v1',
     status: input.proposals.length === 0 ? 'no_changes' : 'review_required',
     auto_apply: false,
+    metrics: {
+      selected_word_count: selectedWordCount,
+      proposed_word_count: proposedWordCount,
+      proposed_word_ratio: Number((proposedWordCount / selectedWordCount).toFixed(6)),
+    },
   });
 }
 
