@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { loadRuntimeConfig } from '../lib/runtime-config.mjs';
@@ -15,6 +15,15 @@ import {
 } from './src/media-recipe.mjs';
 import { MediaBenchmarkRequestSchema } from './src/media-contract.mjs';
 import { runClippingMediaBenchmark } from './src/media-benchmark.mjs';
+import { hashMediaFile } from './src/media-artifacts.mjs';
+import {
+  buildClippingPublicationReviewManifest,
+  ClippingPublicationReviewRequestSchema,
+} from './src/publication-review.mjs';
+import {
+  findPublicationChannelProfile,
+  loadPublicationChannelProfiles,
+} from '../product-video-agent/src/publication-channels.mjs';
 
 export async function validateClippingEngine(options = {}) {
   const config = await loadClippingEngineConfig(options.configPath, options.projectRoot);
@@ -161,6 +170,84 @@ export async function prepareClippingSource({
   });
 }
 
+export async function prepareClippingPublicationReview({
+  inputPath,
+  benchmarkManifestPath,
+  configPath,
+  channelsPath = 'services/product-video-agent/publication-channels.example.json',
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  store,
+  now = new Date(),
+} = {}) {
+  if (!inputPath) throw new Error('Clipping publication review requires --input <json-file>.');
+  if (!benchmarkManifestPath) {
+    throw new Error('Clipping publication review requires --benchmark-manifest <json-file>.');
+  }
+  const root = projectRoot || process.cwd();
+  const absoluteInputPath = isAbsolute(inputPath) ? inputPath : resolve(root, inputPath);
+  const absoluteBenchmarkPath = isAbsolute(benchmarkManifestPath)
+    ? benchmarkManifestPath
+    : resolve(root, benchmarkManifestPath);
+  const [config, profiles, rawRequest, rawBenchmark, benchmarkManifestSha256] = await Promise.all([
+    loadClippingEngineConfig(configPath, root),
+    loadPublicationChannelProfiles(channelsPath, { projectRoot: root }),
+    readFile(absoluteInputPath, 'utf8'),
+    readFile(absoluteBenchmarkPath, 'utf8'),
+    hashMediaFile(absoluteBenchmarkPath),
+  ]);
+  const request = ClippingPublicationReviewRequestSchema.parse(JSON.parse(rawRequest));
+  if (request.benchmark_manifest_sha256 !== benchmarkManifestSha256) {
+    throw new Error('Publication review request does not match the benchmark manifest hash.');
+  }
+  const benchmarkManifest = JSON.parse(rawBenchmark);
+  const channelProfile = config.channel_profiles.find(
+    (profile) => profile.key === request.channel_profile_key,
+  );
+  if (!channelProfile) throw new Error(`Unknown clipping channel profile: ${request.channel_profile_key}`);
+  const previewAccountKey = String(channelProfile.review.preview.account_key || '').trim();
+  if (!previewAccountKey) {
+    throw new Error(`Channel profile ${channelProfile.key} has no preview account mapping.`);
+  }
+  const publicationProfile = findPublicationChannelProfile(profiles, previewAccountKey);
+  const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig.env);
+  const campaignRow = await campaignStore.getCampaignRevision({
+    campaignId: benchmarkManifest.campaign_id,
+    revisionHash: benchmarkManifest.revision_hash,
+  });
+  if (!campaignRow) throw new Error('Benchmark campaign revision was not found.');
+  const searchProfile = config.search_profiles.find(
+    (profile) => profile.key === campaignRow.search_profile_key,
+  );
+  if (!searchProfile || searchProfile.channel_profile_key !== channelProfile.key) {
+    throw new Error('Campaign search profile does not match the requested channel profile.');
+  }
+  const latestCampaign = await campaignStore.getLatestCampaignRevision({
+    marketplaceKey: campaignRow.marketplace_key,
+    externalCampaignId: campaignRow.external_campaign_id,
+  });
+  const credentialEnv = publicationProfile.youtube.oauth_refresh_token_env;
+  const previewCredentialsAvailable = Boolean(
+    credentialEnv && String(runtimeConfig.env?.[credentialEnv] || '').trim(),
+  );
+  return buildClippingPublicationReviewManifest({
+    request,
+    benchmarkManifest,
+    campaignRow,
+    campaignIsLatest: Boolean(
+      latestCampaign
+      && latestCampaign.id === campaignRow.id
+      && latestCampaign.revision_hash === campaignRow.revision_hash
+    ),
+    channelProfile,
+    publicationProfile,
+    previewCredentialsAvailable,
+    engineEnabled: config.enabled,
+    mediaProductionEnabled: config.media.production_enabled,
+    now,
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const command = process.argv[2] || 'validate';
   const configFlagIndex = process.argv.indexOf('--config');
@@ -173,6 +260,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const recipeFlagIndex = process.argv.indexOf('--recipe');
   const recipePath = recipeFlagIndex >= 0 ? process.argv[recipeFlagIndex + 1] : undefined;
   const executeLocalBenchmark = process.argv.includes('--execute-local-benchmark');
+  const benchmarkManifestFlagIndex = process.argv.indexOf('--benchmark-manifest');
+  const benchmarkManifestPath = benchmarkManifestFlagIndex >= 0
+    ? process.argv[benchmarkManifestFlagIndex + 1]
+    : undefined;
+  const channelsFlagIndex = process.argv.indexOf('--channels');
+  const channelsPath = channelsFlagIndex >= 0 ? process.argv[channelsFlagIndex + 1] : undefined;
   const result = command === 'validate'
     ? await validateClippingEngine({ configPath })
     : command === 'shortlist'
@@ -190,6 +283,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
                 : command === 'benchmark-media'
                   ? await benchmarkClippingMedia({
                     inputPath, configPath, recipePath, execute: executeLocalBenchmark,
+                  })
+                : command === 'prepare-publication-review'
+                  ? await prepareClippingPublicationReview({
+                    inputPath, benchmarkManifestPath, configPath, channelsPath,
                   })
       : (() => { throw new Error(`Unsupported clipping command: ${command}`); })();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

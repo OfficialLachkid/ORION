@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.5",
+  "schema_version": "1.6",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -159,6 +159,18 @@
           "unavailable_reason": "Buffer free-tier connection limit is currently reached."
         }
       ],
+      "review": {
+        "discord_thread_id": "1581992877427269815",
+        "preview": {
+          "transport": "youtube_unlisted",
+          "account_key": null,
+          "enabled": false,
+          "unavailable_reason": "The dedicated Moxvello YouTube channel has not been provisioned.",
+          "require_campaign_destination": true,
+          "reuse_as_publication_if_approved": true,
+          "delete_on_reject": true
+        }
+      },
       "enabled": false
     },
     {
@@ -167,11 +179,24 @@
       "destinations": [
         {
           "platform": "youtube_shorts",
-          "account_key": "test-only",
-          "publication_adapter": "manual",
-          "enabled": false
+          "account_key": "rovlix-youtube",
+          "publication_adapter": "youtube_api",
+          "enabled": false,
+          "unavailable_reason": "Rovlix OAuth and the clipping publication canary have not been verified."
         }
       ],
+      "review": {
+        "discord_thread_id": "1581993003495587911",
+        "preview": {
+          "transport": "youtube_unlisted",
+          "account_key": "rovlix-youtube",
+          "enabled": false,
+          "unavailable_reason": "Rovlix OAuth and the exact-manifest preview canary have not been verified.",
+          "require_campaign_destination": true,
+          "reuse_as_publication_if_approved": true,
+          "delete_on_reject": true
+        }
+      },
       "enabled": false
     }
   ],

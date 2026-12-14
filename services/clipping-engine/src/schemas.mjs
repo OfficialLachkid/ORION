@@ -81,10 +81,39 @@ const DestinationSchema = z.object({
   unavailable_reason: z.string().max(300).optional(),
 }).strict();
 
+const ReviewRouteSchema = z.object({
+  discord_thread_id: z.string().regex(/^\d{17,20}$/u),
+  preview: z.object({
+    transport: z.literal('youtube_unlisted'),
+    account_key: z.string().min(1).nullable(),
+    enabled: z.boolean(),
+    unavailable_reason: z.string().min(1).max(300).optional(),
+    require_campaign_destination: z.literal(true),
+    reuse_as_publication_if_approved: z.literal(true),
+    delete_on_reject: z.literal(true),
+  }).strict(),
+}).strict().superRefine((route, context) => {
+  if (route.preview.enabled && !route.preview.account_key) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'An enabled preview route requires an account key.',
+      path: ['preview', 'account_key'],
+    });
+  }
+  if (!route.preview.enabled && !route.preview.unavailable_reason) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'A disabled preview route requires an unavailable reason.',
+      path: ['preview', 'unavailable_reason'],
+    });
+  }
+});
+
 const ChannelProfileSchema = z.object({
   key: KeySchema,
   category: KeySchema,
   destinations: z.array(DestinationSchema).min(1).max(5),
+  review: ReviewRouteSchema,
   enabled: z.boolean(),
 }).strict();
 
@@ -162,7 +191,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.literal('1.5'),
+  schema_version: z.literal('1.6'),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
