@@ -37,6 +37,67 @@ export const ClippingTranscriptSchema = z.object({
   }
 });
 
+const CaptionCorrectionEvidenceSchema = z.enum([
+  'acoustic_redecode',
+  'campaign_glossary',
+  'low_word_probability',
+  'language_model_context',
+]);
+
+export const CaptionCorrectionProposalSchema = z.object({
+  proposal_id: z.string().regex(/^correction-[a-f0-9]{16}$/u),
+  word_start_index: z.number().int().nonnegative(),
+  word_end_index: z.number().int().nonnegative(),
+  original_text: z.string().trim().min(1).max(500),
+  replacement_text: z.string().trim().min(1).max(500),
+  confidence: z.enum(['low', 'medium', 'high']),
+  evidence: z.array(CaptionCorrectionEvidenceSchema).min(1).max(4),
+  rationale: z.string().trim().min(1).max(500),
+}).strict().refine((proposal) => proposal.word_end_index >= proposal.word_start_index, {
+  message: 'Caption correction word range is invalid.',
+}).refine((proposal) => proposal.original_text !== proposal.replacement_text, {
+  message: 'Caption correction must change the text.',
+});
+
+export const CaptionCorrectionManifestSchema = z.object({
+  schema: z.literal('orion-clipping-caption-correction.v1'),
+  source_sha256: Sha256Schema,
+  campaign_revision_hash: Sha256Schema,
+  campaign_terms_sha256: Sha256Schema,
+  transcript_sha256: Sha256Schema,
+  candidate_id: CandidateIdSchema,
+  recipe_sha256: Sha256Schema,
+  prompt_revision: z.string().min(1).max(100),
+  text_model: z.string().min(1).max(200),
+  acoustic_model: z.string().min(1).max(200),
+  acoustic_redecode_sha256: Sha256Schema,
+  glossary: z.array(z.string().trim().min(1).max(200)).max(100),
+  proposals: z.array(CaptionCorrectionProposalSchema).max(30),
+  status: z.enum(['no_changes', 'review_required']),
+  auto_apply: z.literal(false),
+  created_at: z.string().datetime({ offset: true }),
+}).strict().superRefine((manifest, context) => {
+  if ((manifest.status === 'no_changes') !== (manifest.proposals.length === 0)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['status'],
+      message: 'Caption correction status must reflect whether proposals exist.',
+    });
+  }
+  let previousEnd = -1;
+  for (let index = 0; index < manifest.proposals.length; index += 1) {
+    const proposal = manifest.proposals[index];
+    if (proposal.word_start_index <= previousEnd) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['proposals', index, 'word_start_index'],
+        message: 'Caption correction proposals must be ordered and non-overlapping.',
+      });
+    }
+    previousEnd = proposal.word_end_index;
+  }
+});
+
 export const HighlightCandidateSchema = z.object({
   candidate_id: CandidateIdSchema,
   start_seconds: z.number().nonnegative(),
