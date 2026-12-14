@@ -203,6 +203,35 @@ function assertProposalEvidence(proposal, sourceWords, acousticTranscript, gloss
   }
 }
 
+function anchorProposalToSource(rawProposal, words, candidate) {
+  const echoedOriginal = normalizedWhitespace(rawProposal.original_text);
+  const spanLength = textTokens(echoedOriginal).length;
+  if (spanLength < 1 || spanLength > 8) {
+    throw new Error('Caption correction original text must identify one to eight source words.');
+  }
+  const matches = [];
+  const lastStart = candidate.word_end_index - spanLength + 1;
+  for (let start = candidate.word_start_index; start <= lastStart; start += 1) {
+    const end = start + spanLength - 1;
+    const sourceText = words.slice(start, end + 1).map((word) => word.word).join(' ');
+    if (normalizedComparison(sourceText) === normalizedComparison(echoedOriginal)) {
+      matches.push({ start, end, sourceText });
+    }
+  }
+  if (matches.length === 0) {
+    throw new Error('Caption correction original text does not lexically match the selected transcript.');
+  }
+  const suppliedStart = Number(rawProposal.word_start_index);
+  const suppliedEnd = Number(rawProposal.word_end_index);
+  const suppliedMatch = matches.find((match) => (
+    match.start === suppliedStart && match.end === suppliedEnd
+  ));
+  if (matches.length > 1 && !suppliedMatch) {
+    throw new Error('Caption correction original text is ambiguous within the selected transcript.');
+  }
+  return suppliedMatch || matches[0];
+}
+
 export function parseCaptionCorrectionProposals(value, {
   words,
   candidate,
@@ -219,23 +248,11 @@ export function parseCaptionCorrectionProposals(value, {
     throw new Error('Caption correction response exceeded the proposal limit.');
   }
   const proposals = payload.proposals.map((rawProposal) => {
-    const start = Number(rawProposal.word_start_index);
-    const end = Number(rawProposal.word_end_index);
-    if (!Number.isInteger(start) || !Number.isInteger(end)
-        || start < candidate.word_start_index || end > candidate.word_end_index || end < start) {
-      throw new Error('Caption correction references a word outside the selected candidate.');
-    }
-    if (end - start + 1 > 8) throw new Error('Caption correction span exceeds eight words.');
+    const anchored = anchorProposalToSource(rawProposal, words, candidate);
+    const { start, end, sourceText } = anchored;
     const sourceWords = words.slice(start, end + 1);
-    const sourceText = sourceWords.map((word) => word.word).join(' ');
-    let originalText = normalizedWhitespace(rawProposal.original_text);
+    const originalText = sourceText;
     const replacementText = normalizedWhitespace(rawProposal.replacement_text);
-    if (originalText !== sourceText) {
-      if (normalizedComparison(originalText) !== normalizedComparison(sourceText)) {
-        throw new Error('Caption correction original text does not lexically match the raw transcript.');
-      }
-      originalText = sourceText;
-    }
     if (textTokens(originalText).length !== textTokens(replacementText).length) {
       throw new Error('Caption correction must preserve the timed word count.');
     }
@@ -268,6 +285,33 @@ export function parseCaptionCorrectionProposals(value, {
   return proposals;
 }
 
+export function filterCaptionCorrectionProposals(value, options) {
+  const payload = typeof value === 'string' ? JSON.parse(value) : value;
+  if (!Array.isArray(payload?.proposals)) {
+    throw new Error('Caption correction response omitted proposals.');
+  }
+  if (payload.proposals.length > options.maximumProposals) {
+    throw new Error('Caption correction response exceeded the proposal limit.');
+  }
+  const proposals = [];
+  const rejectionReasons = [];
+  for (const rawProposal of payload.proposals) {
+    try {
+      const [proposal] = parseCaptionCorrectionProposals({ proposals: [rawProposal] }, options);
+      const overlaps = proposals.some((accepted) => (
+        proposal.word_start_index <= accepted.word_end_index
+        && proposal.word_end_index >= accepted.word_start_index
+      ));
+      if (overlaps) throw new Error('Caption correction proposals overlap.');
+      proposals.push(proposal);
+    } catch (error) {
+      rejectionReasons.push(String(error?.message || error).slice(0, 240));
+    }
+  }
+  proposals.sort((left, right) => left.word_start_index - right.word_start_index);
+  return { proposals, rejectionReasons };
+}
+
 export function applyCaptionCorrections(rawWords, proposals) {
   const derivedWords = rawWords.map((word) => ({ ...word }));
   for (const proposal of proposals) {
@@ -293,7 +337,9 @@ export function buildCaptionCorrectionManifest(input) {
       selected_word_count: selectedWordCount,
       proposed_word_count: proposedWordCount,
       proposed_word_ratio: Number((proposedWordCount / selectedWordCount).toFixed(6)),
+      rejected_proposal_count: input.rejection_reasons?.length || 0,
     },
+    rejection_reasons: input.rejection_reasons || [],
   });
 }
 
@@ -352,7 +398,7 @@ export async function proposeCaptionCorrectionsWithOllama({
         throw new Error('Ollama caption correction exhausted its bounded output budget.');
       }
       try {
-        return parseCaptionCorrectionProposals(payload.response, {
+        const filtered = filterCaptionCorrectionProposals(payload.response, {
           words,
           candidate,
           acousticTranscript,
@@ -360,6 +406,10 @@ export async function proposeCaptionCorrectionsWithOllama({
           maximumProposals: correction.maximum_proposals,
           minimumWordProbability: correction.minimum_word_probability ?? 0.25,
         });
+        if (filtered.proposals.length > 0 || filtered.rejectionReasons.length === 0 || attempt === 1) {
+          return filtered;
+        }
+        validationFailure = filtered.rejectionReasons.slice(0, 2).join(' ');
       } catch (error) {
         if (attempt === 1) throw error;
         validationFailure = String(error?.message || error).slice(0, 240);

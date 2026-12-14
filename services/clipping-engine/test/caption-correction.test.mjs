@@ -6,6 +6,7 @@ import {
   buildCaptionCorrectionOutputSchema,
   buildCaptionCorrectionPrompt,
   buildDynamicCaptionGlossary,
+  filterCaptionCorrectionProposals,
   parseCaptionCorrectionProposals,
   proposeCaptionCorrectionsWithOllama,
   resolveCaptionCorrectionOutputTokens,
@@ -118,10 +119,31 @@ test('unsafe meaning changes and stale or overlapping spans are rejected', () =>
 
 test('model-echo punctuation and casing are canonicalized from immutable indexed words', () => {
   const proposals = parseCaptionCorrectionProposals({
-    proposals: [validProposal({ original_text: 'Evaluation!' })],
+    proposals: [validProposal({
+      word_start_index: 4,
+      word_end_index: 4,
+      original_text: 'Evaluation!',
+    })],
   }, parseOptions);
+  assert.equal(proposals[0].word_start_index, 1);
   assert.equal(proposals[0].original_text, 'evaluation');
   assert.equal(proposals[0].replacement_text, 'valuation');
+});
+
+test('invalid model proposals are discarded individually and remain observable', () => {
+  const filtered = filterCaptionCorrectionProposals({ proposals: [
+    validProposal(),
+    validProposal({
+      word_start_index: 4,
+      word_end_index: 4,
+      original_text: '$1.50.',
+      replacement_text: '$2.00.',
+      evidence: ['language_model_context', 'low_word_probability'],
+    }),
+  ] }, parseOptions);
+  assert.equal(filtered.proposals.length, 1);
+  assert.equal(filtered.rejectionReasons.length, 1);
+  assert.match(filtered.rejectionReasons[0], /preserve numeric claims/u);
 });
 
 test('claimed acoustic, glossary, and confidence evidence must be real', () => {
@@ -167,7 +189,7 @@ test('local model adapter enforces its response through deterministic parsing', 
       json: async () => ({ response: JSON.stringify({ proposals: [validProposal()] }) }),
     };
   };
-  const proposals = await proposeCaptionCorrectionsWithOllama({
+  const result = await proposeCaptionCorrectionsWithOllama({
     words,
     candidate,
     acousticTranscript: parseOptions.acousticTranscript,
@@ -186,7 +208,8 @@ test('local model adapter enforces its response through deterministic parsing', 
     },
     fetchImpl,
   });
-  assert.equal(proposals[0].replacement_text, 'valuation');
+  assert.equal(result.proposals[0].replacement_text, 'valuation');
+  assert.deepEqual(result.rejectionReasons, []);
 });
 
 test('caption correction reserves a bounded output budget for every allowed proposal', async () => {
@@ -220,7 +243,7 @@ test('caption correction reserves a bounded output budget for every allowed prop
 
 test('caption correction makes one bounded repair attempt after deterministic validation fails', async () => {
   let calls = 0;
-  const proposals = await proposeCaptionCorrectionsWithOllama({
+  const result = await proposeCaptionCorrectionsWithOllama({
     words,
     candidate,
     acousticTranscript: parseOptions.acousticTranscript,
@@ -257,7 +280,8 @@ test('caption correction makes one bounded repair attempt after deterministic va
     },
   });
   assert.equal(calls, 2);
-  assert.equal(proposals[0].replacement_text, 'valuation');
+  assert.equal(result.proposals[0].replacement_text, 'valuation');
+  assert.deepEqual(result.rejectionReasons, []);
 });
 
 test('correction manifest is review-only and binds every upstream revision', () => {
@@ -276,12 +300,14 @@ test('correction manifest is review-only and binds every upstream revision', () 
     acoustic_redecode_sha256: HASH,
     glossary: ['Valuation Lab'],
     proposals,
+    rejection_reasons: ['A second proposal changed a protected numeric claim.'],
     selected_word_count: words.length,
     created_at: '2026-12-14T12:00:00.000Z',
   });
   assert.equal(manifest.status, 'review_required');
   assert.equal(manifest.auto_apply, false);
   assert.equal(manifest.metrics.proposed_word_ratio, 0.2);
+  assert.equal(manifest.metrics.rejected_proposal_count, 1);
   const unchanged = buildCaptionCorrectionManifest({
     ...manifest,
     proposals: [],
