@@ -21,6 +21,13 @@ export function buildClippingConfigSummary(config) {
     media_production_enabled: config.media.production_enabled,
     marketplace_count: config.marketplaces.length,
     channel_profile_count: config.channel_profiles.length,
+    review_routes: config.channel_profiles.map((profile) => ({
+      channel_profile_key: profile.key,
+      discord_thread_id: profile.review.discord_thread_id,
+      preview_transport: profile.review.preview.transport,
+      preview_account_key: profile.review.preview.account_key,
+      preview_enabled: profile.review.preview.enabled,
+    })),
     search_profiles: config.search_profiles.map((profile) => ({
       key: profile.key,
       channel_profile_key: profile.channel_profile_key,

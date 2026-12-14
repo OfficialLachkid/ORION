@@ -104,6 +104,7 @@
     "clipping:prepare-source": "node services/clipping-engine/index.mjs prepare-source",
     "clipping:validate-media-recipe": "node services/clipping-engine/index.mjs validate-media-recipe",
     "clipping:benchmark-media": "node services/clipping-engine/index.mjs benchmark-media",
+    "clipping:prepare-publication-review": "node services/clipping-engine/index.mjs prepare-publication-review",
     "clipping:test": "node --test services/clipping-engine/test/*.test.mjs",
     "clipping:test:integration": "node --test services/clipping-engine/test/postgres-concurrency.test.mjs",
     "github:open-pr": "node scripts/open-github-pr.mjs",

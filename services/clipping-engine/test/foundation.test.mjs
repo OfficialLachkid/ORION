@@ -24,7 +24,7 @@ const AS_OF = new Date('2026-11-24T12:00:00.000Z');
 test('example config proves profiles are dynamic and disabled by default', async () => {
   const config = await loadClippingEngineConfig();
   assert.equal(config.enabled, false);
-  assert.equal(config.schema_version, '1.5');
+  assert.equal(config.schema_version, '1.6');
   assert.equal(config.media.production_enabled, false);
   assert.deepEqual(
     config.search_profiles.map((profile) => profile.key),
@@ -51,6 +51,16 @@ test('example config proves profiles are dynamic and disabled by default', async
       .map((destination) => destination.platform),
     ['youtube_shorts', 'instagram_reels', 'tiktok'],
   );
+  const gaming = config.channel_profiles.find((profile) => profile.key === 'gaming-pilot');
+  const podcasts = config.channel_profiles.find((profile) => profile.key === 'podcast-fixture');
+  assert.equal(gaming.review.discord_thread_id, '1581992877427269815');
+  assert.equal(gaming.review.preview.account_key, null);
+  assert.equal(gaming.review.preview.enabled, false);
+  assert.equal(podcasts.review.discord_thread_id, '1581993003495587911');
+  assert.equal(podcasts.review.preview.account_key, 'rovlix-youtube');
+  assert.equal(podcasts.review.preview.enabled, false);
+  assert.equal(podcasts.destinations[0].account_key, 'rovlix-youtube');
+  assert.equal(podcasts.destinations[0].publication_adapter, 'youtube_api');
 });
 
 test('campaign inspection forwards the shared runtime environment to the intake adapter', async () => {

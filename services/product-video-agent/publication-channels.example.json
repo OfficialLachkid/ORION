@@ -1276,6 +1276,49 @@
           ]
         }
       }
+    },
+    {
+      "id": "video-channel-rovlix-youtube",
+      "name": "Rovlix",
+      "niche": "business-podcast-clips",
+      "content_lane": "business-podcast-clips",
+      "platform": "youtube_shorts",
+      "account_key": "rovlix-youtube",
+      "language": "en-US",
+      "timezone": "Europe/Amsterdam",
+      "status": "paused",
+      "schedule_slots": [
+        {
+          "hour": 8,
+          "minute": 0
+        }
+      ],
+      "workflow": {
+        "preview_visibility": "unlisted",
+        "publish_visibility": "public",
+        "require_preview_approval": true,
+        "require_publish_approval": true,
+        "delete_preview_on_reject": true
+      },
+      "youtube": {
+        "channel_id": "UCFE_33B2Ea4mnl-_aPfSdIQ",
+        "default_category_id": "22",
+        "oauth_client_secret_path": "config/youtube/client-secret.json",
+        "oauth_refresh_token_env": "YOUTUBE_ROVLIX_REFRESH_TOKEN"
+      },
+      "metadata": {
+        "review_thread_id": "1581993003495587911",
+        "review_parent_channel": "clipping",
+        "preview_transport": "youtube_unlisted",
+        "reuse_preview_as_publication": true,
+        "related_video_enabled": false,
+        "automatic_comments": {
+          "enabled": false,
+          "max_attempts": 3,
+          "recent_history_limit": 3,
+          "default_variants": []
+        }
+      }
     }
   ]
 }
