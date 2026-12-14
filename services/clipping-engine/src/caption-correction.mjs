@@ -12,6 +12,9 @@ const NEGATIONS = new Set([
 const EXTERNAL_EVIDENCE = new Set([
   'acoustic_redecode', 'campaign_glossary', 'low_word_probability',
 ]);
+const MAXIMUM_CAPTION_OUTPUT_TOKENS = 4096;
+const BASE_CAPTION_OUTPUT_TOKENS = 384;
+const OUTPUT_TOKENS_PER_PROPOSAL = 160;
 
 function normalizedWhitespace(value) {
   return String(value || '').replace(/\s+/gu, ' ').trim();
@@ -158,12 +161,22 @@ export function buildCaptionCorrectionOutputSchema(candidate, maximumProposals) 
                 ],
               },
             },
-            rationale: { type: 'string', minLength: 1, maxLength: 500 },
+            rationale: { type: 'string', minLength: 1, maxLength: 240 },
           },
         },
       },
     },
   };
+}
+
+export function resolveCaptionCorrectionOutputTokens(modelConfig, maximumProposals) {
+  const configured = Number(modelConfig?.max_output_tokens || 0);
+  const contractBudget = BASE_CAPTION_OUTPUT_TOKENS
+    + (maximumProposals * OUTPUT_TOKENS_PER_PROPOSAL);
+  return Math.min(
+    MAXIMUM_CAPTION_OUTPUT_TOKENS,
+    Math.max(configured, contractBudget),
+  );
 }
 
 function assertProposalEvidence(proposal, sourceWords, acousticTranscript, glossary, minimumWordProbability) {
@@ -310,12 +323,21 @@ export async function proposeCaptionCorrectionsWithOllama({
         stream: false,
         keep_alive: 0,
         format: buildCaptionCorrectionOutputSchema(candidate, correction.maximum_proposals),
-        options: { temperature: 0, num_predict: modelConfig.max_output_tokens },
+        options: {
+          temperature: 0,
+          num_predict: resolveCaptionCorrectionOutputTokens(
+            modelConfig,
+            correction.maximum_proposals,
+          ),
+        },
       }),
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`Ollama caption correction failed with HTTP ${response.status}.`);
     const payload = await response.json();
+    if (payload.done === false || payload.done_reason === 'length') {
+      throw new Error('Ollama caption correction exhausted its bounded output budget.');
+    }
     return parseCaptionCorrectionProposals(payload.response, {
       words,
       candidate,

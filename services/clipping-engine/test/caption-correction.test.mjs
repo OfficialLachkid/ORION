@@ -8,6 +8,7 @@ import {
   buildDynamicCaptionGlossary,
   parseCaptionCorrectionProposals,
   proposeCaptionCorrectionsWithOllama,
+  resolveCaptionCorrectionOutputTokens,
 } from '../src/caption-correction.mjs';
 
 const HASH = 'a'.repeat(64);
@@ -151,6 +152,7 @@ test('local model adapter enforces its response through deterministic parsing', 
   const fetchImpl = async (_url, request) => {
     const body = JSON.parse(request.body);
     assert.equal(body.options.temperature, 0);
+    assert.equal(body.options.num_predict, 1024);
     assert.equal(body.keep_alive, 0);
     return {
       ok: true,
@@ -177,6 +179,35 @@ test('local model adapter enforces its response through deterministic parsing', 
     fetchImpl,
   });
   assert.equal(proposals[0].replacement_text, 'valuation');
+});
+
+test('caption correction reserves a bounded output budget for every allowed proposal', async () => {
+  assert.equal(resolveCaptionCorrectionOutputTokens({ max_output_tokens: 512 }, 4), 1024);
+  assert.equal(resolveCaptionCorrectionOutputTokens({ max_output_tokens: 768 }, 12), 2304);
+  assert.equal(resolveCaptionCorrectionOutputTokens({ max_output_tokens: 4096 }, 30), 4096);
+
+  await assert.rejects(() => proposeCaptionCorrectionsWithOllama({
+    words,
+    candidate,
+    acousticTranscript: parseOptions.acousticTranscript,
+    glossary: parseOptions.glossary,
+    correction: {
+      prompt_revision: 'caption-correction-v1',
+      maximum_proposals: 4,
+      context_words: 2,
+      minimum_word_probability: 0.25,
+    },
+    modelConfig: {
+      endpoint: 'http://127.0.0.1:11434',
+      model: 'llama3.1:8b',
+      request_timeout_seconds: 30,
+      max_output_tokens: 512,
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ response: '{"proposals":[', done: false, done_reason: 'length' }),
+    }),
+  }), /exhausted its bounded output budget/u);
 });
 
 test('correction manifest is review-only and binds every upstream revision', () => {
