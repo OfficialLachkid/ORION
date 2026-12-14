@@ -19,6 +19,8 @@ def build_parser():
     parser.add_argument("--language", default="")
     parser.add_argument("--word-timestamps", action="store_true")
     parser.add_argument("--disable-vad-filter", action="store_true")
+    parser.add_argument("--beam-size", type=int, default=1)
+    parser.add_argument("--initial-prompt", default="")
     return parser
 
 
@@ -31,14 +33,19 @@ def confidence_from_avg_logprob(avg_logprob):
 
 def main():
     args = build_parser().parse_args()
+    if not 1 <= args.beam_size <= 10:
+        raise ValueError("--beam-size must be between 1 and 10")
+    if len(args.initial_prompt) > 4000:
+        raise ValueError("--initial-prompt must not exceed 4000 characters")
     model = WhisperModel(args.model, device="cpu", compute_type="int8")
     segments, info = model.transcribe(
         args.audio_path,
-        beam_size=1,
+        beam_size=args.beam_size,
         vad_filter=not args.disable_vad_filter,
         word_timestamps=args.word_timestamps,
         language=args.language or None,
         condition_on_previous_text=False,
+        initial_prompt=args.initial_prompt or None,
     )
 
     transcript_parts = []

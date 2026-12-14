@@ -33,6 +33,16 @@ export const ClippingMediaRecipeSchema = z.object({
     timeout_seconds: z.number().int().min(30).max(7200),
     minimum_word_probability: z.number().min(0).max(1),
   }).strict(),
+  caption_correction: z.object({
+    mode: z.literal('supervised_local'),
+    acoustic_model: z.string().min(1).max(200),
+    beam_size: z.number().int().min(1).max(10),
+    maximum_glossary_terms: z.number().int().min(1).max(100),
+    maximum_proposals: z.number().int().min(1).max(30),
+    context_words: z.number().int().min(1).max(50),
+    prompt_revision: KeySchema,
+    auto_apply: z.literal(false),
+  }).strict(),
   selection: z.object({
     minimum_duration_seconds: z.number().min(5).max(300),
     preferred_duration_seconds: z.number().min(5).max(300),
@@ -108,6 +118,11 @@ export function buildClippingMediaRecipeSummary(recipe) {
     enabled: recipe.enabled,
     proxy_dimensions: `${recipe.analysis.proxy.width}x${recipe.analysis.proxy.height}`,
     transcription_model: recipe.transcription.model,
+    caption_correction: {
+      mode: recipe.caption_correction.mode,
+      acoustic_model: recipe.caption_correction.acoustic_model,
+      auto_apply: recipe.caption_correction.auto_apply,
+    },
     clip_duration_seconds: {
       minimum: recipe.selection.minimum_duration_seconds,
       preferred: recipe.selection.preferred_duration_seconds,

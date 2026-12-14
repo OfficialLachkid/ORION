@@ -21,6 +21,16 @@
     "timeout_seconds": 3600,
     "minimum_word_probability": 0.25
   },
+  "caption_correction": {
+    "mode": "supervised_local",
+    "acoustic_model": "small.en",
+    "beam_size": 5,
+    "maximum_glossary_terms": 40,
+    "maximum_proposals": 12,
+    "context_words": 12,
+    "prompt_revision": "caption-correction-v1",
+    "auto_apply": false
+  },
   "selection": {
     "minimum_duration_seconds": 20,
     "preferred_duration_seconds": 35,
