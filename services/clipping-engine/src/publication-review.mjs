@@ -332,14 +332,18 @@ export function buildClippingPublicationReviewManifest({
   });
 }
 
-export function buildClippingPublicationReviewTask(manifestInput) {
+export function buildClippingPublicationReviewTask(manifestInput, runtime = {}) {
   const manifest = ClippingPublicationReviewManifestSchema.parse(manifestInput);
   const manifestSha256 = createClippingPublicationReviewHash(manifest);
+  const taskId = `TASK-ORION-CLIP-PREVIEW-${manifest.review_id.slice(-16).toUpperCase()}`;
   return {
-    task_id: `CLIPREV-${manifest.review_id.slice(-16).toUpperCase()}`,
+    task_id: taskId,
+    status: 'awaiting_approval',
+    approval_required: true,
+    approval_reason: 'The exact unlisted preview is ready. Approval records publication intent but does not publish or submit it.',
     automation_type: 'clipping_publication_review',
     runtime_action: manifest.approval.action === 'publish_exact_youtube_preview'
-      ? 'clipping_publish_exact_preview'
+      ? 'clipping_preview_decision'
       : 'clipping_review_only',
     requires_approval: true,
     domain: 'clipping',
@@ -356,6 +360,14 @@ export function buildClippingPublicationReviewTask(manifestInput) {
       youtube_channel_id: manifest.preview.youtube_channel_id,
       destination_platforms: manifest.destinations.map((item) => item.platform),
       approval_action: manifest.approval.action,
+      publication_id: String(runtime.publicationId || ''),
+      video_id: String(runtime.videoId || ''),
+      preview_url: String(runtime.previewUrl || ''),
+      youtube_video_id: String(runtime.youtubeVideoId || ''),
+      youtube_visibility: String(runtime.youtubeVisibility || ''),
+      upload_receipt_path: String(runtime.uploadReceiptPath || ''),
+      upload_receipt_sha256: String(runtime.uploadReceiptSha256 || ''),
+      discord_message_id: String(runtime.discordMessageId || ''),
       caption_correction: {
         status: manifest.media.caption_correction.status,
         proposed_word_count: manifest.media.caption_correction.proposed_word_count,

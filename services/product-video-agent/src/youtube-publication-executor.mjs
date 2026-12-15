@@ -64,6 +64,7 @@ function normalizeYoutubeVideoStatus(videoId, item = null, payload = {}) {
       publishAt: null,
       publishedAt: null,
       title: '',
+      channelId: '',
       publicUrl: buildYoutubeVideoUrl(videoId),
       payload,
     };
@@ -76,6 +77,7 @@ function normalizeYoutubeVideoStatus(videoId, item = null, payload = {}) {
     publishAt: item.status?.publishAt || null,
     publishedAt: item.snippet?.publishedAt || null,
     title: String(item.snippet?.title || '').trim(),
+    channelId: String(item.snippet?.channelId || '').trim(),
     publicUrl: buildYoutubeVideoUrl(videoId),
     payload,
   };

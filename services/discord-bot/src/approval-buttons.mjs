@@ -103,6 +103,7 @@ export function buildApprovalDecisionModal(decision, taskId) {
   const isPullRequestMerge = taskId.startsWith('TASK-PR-MERGE-');
   const isProductVideo = taskId.startsWith('TASK-ORION-');
   const isPokeQuizzPublicationReview = taskId.startsWith('TASK-ORION-PQ-PUBLISH-');
+  const isClippingPreviewReview = taskId.startsWith('TASK-ORION-CLIP-PREVIEW-');
   if (decision === 'delete') {
     return {
       custom_id: `${APPROVAL_DELETE_MODAL_PREFIX}${taskId}`,
@@ -131,6 +132,8 @@ export function buildApprovalDecisionModal(decision, taskId) {
     custom_id: `${APPROVAL_REJECT_MODAL_PREFIX}${taskId}`,
     title: isPokeQuizzPublicationReview
       ? 'Give Preview Feedback'
+      : isClippingPreviewReview
+        ? 'Give Clip Feedback'
       : isPullRequestMerge
       ? 'Reject PR Merge'
       : isProductVideo
@@ -146,6 +149,8 @@ export function buildApprovalDecisionModal(decision, taskId) {
             style: DISCORD_TEXT_INPUT_STYLE_PARAGRAPH,
             label: isPokeQuizzPublicationReview
               ? 'What should change in the next preview?'
+              : isClippingPreviewReview
+                ? 'What should change in the next clip?'
               : isPullRequestMerge
               ? 'Why should this PR remain open?'
               : isProductVideo
@@ -153,6 +158,8 @@ export function buildApprovalDecisionModal(decision, taskId) {
                 : 'What should be improved before this is sent?',
             placeholder: isPokeQuizzPublicationReview
               ? 'Describe the revision to render next.'
+              : isClippingPreviewReview
+                ? 'Describe timing, captions, crop, pacing, or other changes.'
               : isPullRequestMerge
               ? 'State what must change before merging.'
               : 'State the required revision feedback.',

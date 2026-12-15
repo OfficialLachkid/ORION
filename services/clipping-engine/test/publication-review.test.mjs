@@ -161,7 +161,8 @@ test('exact manifest can approve the same YouTube preview as the public upload',
   assert.equal(manifest.destinations[0].account_key, 'rovlix-youtube');
 
   const task = buildClippingPublicationReviewTask(manifest);
-  assert.equal(task.runtime_action, 'clipping_publish_exact_preview');
+  assert.equal(task.runtime_action, 'clipping_preview_decision');
+  assert.match(task.task_id, /^TASK-ORION-CLIP-PREVIEW-/u);
   assert.equal(task.clipping_publication_review.render_sha256, '6'.repeat(64));
   assert.equal(task.clipping_publication_review.discord_thread_id, '1581993003495587911');
   assert.equal(task.clipping_publication_review.caption_correction.status, 'not_run');

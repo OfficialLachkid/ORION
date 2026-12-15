@@ -54,6 +54,11 @@ import {
   publicClippingDecisionError,
 } from '../../clipping-engine/src/campaign-decision.mjs';
 import {
+  isClippingPreviewDecisionTask,
+  persistClippingPreviewDecision,
+  publicClippingPreviewDecisionError,
+} from '../../clipping-engine/src/preview-decision.mjs';
+import {
   buildPokeQuizzDeleteTask,
   buildPokeQuizzFeedbackRegenerationTask,
   buildPokeQuizzPublicationReviewTask,
@@ -2138,7 +2143,9 @@ export async function runLiveDiscordBot(config) {
               || interactionApprovalOrigin.approvalMessageId
               || '';
             result.decision.interactionId = payload.d.id || '';
-            const isClippingDecision = isClippingCampaignDecisionTask(pendingApprovalTask);
+            const isClippingCampaignDecision = isClippingCampaignDecisionTask(pendingApprovalTask);
+            const isClippingPreviewDecision = isClippingPreviewDecisionTask(pendingApprovalTask);
+            const isClippingDecision = isClippingCampaignDecision || isClippingPreviewDecision;
             if (isClippingDecision) {
               await sendDiscordInteractionCallback(payload.d.id, payload.d.token, {
                 type: DISCORD_INTERACTION_CALLBACK_DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
@@ -2152,9 +2159,18 @@ export async function runLiveDiscordBot(config) {
                 config,
               });
               result.decision.clippingDecisionPersisted = Boolean(domainDecision);
+              const previewDecision = await persistClippingPreviewDecision({
+                task: pendingApprovalTask,
+                decision: result.decision,
+                config,
+              });
+              result.decision.clippingPreviewDecisionPersisted = Boolean(previewDecision);
+              result.decision.clippingPreviewCleanupRequired = previewDecision?.cleanupRequired === true;
             } catch (error) {
               const content = truncateMessage(
-                `Campaign decision was not accepted: ${publicClippingDecisionError(error)}`,
+                isClippingPreviewDecision
+                  ? `Clip decision was not accepted: ${publicClippingPreviewDecisionError(error)}`
+                  : `Campaign decision was not accepted: ${publicClippingDecisionError(error)}`,
               );
               if (isClippingDecision) {
                 await editDiscordInteractionResponse(payload.d.application_id, payload.d.token, { content });
@@ -2210,9 +2226,13 @@ export async function runLiveDiscordBot(config) {
             );
             const { interactionChannelId, approvalMessageId } = interactionApprovalOrigin;
 
-            if (result.decision.clippingDecisionPersisted) {
+            if (result.decision.clippingDecisionPersisted || result.decision.clippingPreviewDecisionPersisted) {
               await editDiscordInteractionResponse(payload.d.application_id, payload.d.token, {
-                content: truncateMessage('Campaign decision recorded in durable state.'),
+                content: truncateMessage(
+                  result.decision.clippingPreviewDecisionPersisted
+                    ? 'Exact clip decision recorded in durable state.'
+                    : 'Campaign decision recorded in durable state.',
+                ),
               });
             } else {
               await sendDiscordInteractionCallback(payload.d.id, payload.d.token, {
@@ -3052,6 +3072,40 @@ export async function runLiveDiscordBot(config) {
     pendingTasks.delete(decision.taskId);
     removePersistedPendingTask(config, decision.taskId);
     const approvalWaitMs = computeElapsedMs(pendingTask?.submitted_at);
+
+    if (isClippingPreviewDecisionTask(pendingTask)) {
+      if (decision.clippingPreviewDecisionPersisted !== true) {
+        throw new Error('Clipping preview decision was not durably persisted.');
+      }
+      const accepted = decision.decision === 'approve';
+      recordTaskStateChange(pendingTask, accepted ? 'approved' : 'rejected', {
+        approvalWaitMs,
+      });
+      await fanOutOutboundEvents(token, config, [{
+        channelKey: 'clipping',
+        type: 'clipping_preview_decision',
+        body: accepted
+          ? `${decision.taskId} was approved for the exact rendered preview. Publication and marketplace submission remain disabled.`
+          : `${decision.taskId} received revision feedback. The preview is not approved; cleanup is required before replacement.`,
+        metadata: {
+          taskId: decision.taskId,
+          status: accepted ? 'preview_approved' : 'revision_requested',
+          publicationId: pendingTask.clipping_publication_review.publication_id,
+          reviewId: pendingTask.clipping_publication_review.review_id,
+          reviewManifestSha256: pendingTask.clipping_publication_review.manifest_sha256,
+          renderSha256: pendingTask.clipping_publication_review.render_sha256,
+          youtubeVideoId: pendingTask.clipping_publication_review.youtube_video_id,
+          previewUrl: pendingTask.clipping_publication_review.preview_url,
+          actor: decision.actor || '',
+          actorId: decision.actorId || '',
+          reason: decision.reason || '',
+          cleanupRequired: decision.clippingPreviewCleanupRequired === true,
+          publicationEnabled: false,
+          marketplaceSubmissionEnabled: false,
+        },
+      }], trackedTaskMessages);
+      return;
+    }
 
     if (isClippingCampaignDecisionTask(pendingTask)) {
       if (decision.clippingDecisionPersisted !== true) {
