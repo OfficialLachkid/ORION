@@ -288,9 +288,9 @@ export async function prepareCaptionCorrection({
     correctionSha256 = await hashMediaFile(paths.correction);
   } else {
     const releaseOllama = acquireLock(paths.ollamaLock, { rejectStale: true });
-    let proposals;
+    let proposalResult;
     try {
-      proposals = await proposeCorrections({
+      proposalResult = await proposeCorrections({
         words: transcript.words,
         candidate,
         acousticTranscript: acoustic.transcript,
@@ -305,10 +305,17 @@ export async function prepareCaptionCorrection({
     } finally {
       releaseOllama();
     }
+    const proposals = Array.isArray(proposalResult)
+      ? proposalResult
+      : proposalResult.proposals;
+    const rejectionReasons = Array.isArray(proposalResult)
+      ? []
+      : proposalResult.rejectionReasons;
     correction = buildCaptionCorrectionManifest({
       ...expectedCorrection,
       glossary,
       proposals,
+      rejection_reasons: rejectionReasons,
       selected_word_count: candidate.word_end_index - candidate.word_start_index + 1,
       created_at: now.toISOString(),
     });
@@ -378,7 +385,8 @@ export async function prepareBenchmarkCaptionTrack({
       },
       summary: {
         status: 'not_run', selected_word_count: 0, proposed_word_count: 0,
-        proposed_word_ratio: 0, proposals: [], detail: 'Campaign terms prohibit captions.',
+        proposed_word_ratio: 0, rejected_proposal_count: 0, rejection_reasons: [],
+        proposals: [], detail: 'Campaign terms prohibit captions.',
       },
     };
   }
@@ -400,13 +408,15 @@ export async function prepareBenchmarkCaptionTrack({
       },
       summary: {
         status: 'unavailable', selected_word_count: selectedWordCount, proposed_word_count: 0,
-        proposed_word_ratio: 0, proposals: [], detail: `Raw captions were rendered: ${detail}`,
+        proposed_word_ratio: 0, rejected_proposal_count: 0, rejection_reasons: [],
+        proposals: [], detail: `Raw captions were rendered: ${detail}`,
       },
     };
   }
   const { correction } = result;
   const proposed = correction.metrics.proposed_word_count;
   const ratio = correction.metrics.proposed_word_ratio;
+  const rejected = correction.metrics.rejected_proposal_count;
   return {
     words: result.correctedWords,
     textMode: correction.proposals.length > 0 ? 'proposed_corrections' : 'raw_transcript',
@@ -415,17 +425,19 @@ export async function prepareBenchmarkCaptionTrack({
     blockers: [],
     qualityCheck: {
       code: 'caption_correction', passed: true,
-      detail: `${proposed} proposed word correction(s); proposal ratio ${(ratio * 100).toFixed(2)}%.`,
+      detail: `${proposed} proposed word correction(s); proposal ratio ${(ratio * 100).toFixed(2)}%; ${rejected} unsafe or invalid proposal(s) discarded.`,
     },
     summary: {
       status: correction.status,
       selected_word_count: correction.metrics.selected_word_count,
       proposed_word_count: proposed,
       proposed_word_ratio: ratio,
+      rejected_proposal_count: rejected,
+      rejection_reasons: correction.rejection_reasons,
       proposals: correction.proposals,
       detail: correction.proposals.length > 0
-        ? 'Proposed corrections are rendered into the exact operator-review preview.'
-        : 'No evidence-supported corrections were proposed for the selected clip.',
+        ? `${rejected} unsafe or invalid proposal(s) were discarded; accepted corrections are rendered into the exact operator-review preview.`
+        : `${rejected} unsafe or invalid proposal(s) were discarded; no evidence-supported corrections remain.`,
     },
   };
 }

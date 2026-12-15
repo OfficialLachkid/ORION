@@ -12,6 +12,9 @@ const NEGATIONS = new Set([
 const EXTERNAL_EVIDENCE = new Set([
   'acoustic_redecode', 'campaign_glossary', 'low_word_probability',
 ]);
+const MAXIMUM_CAPTION_OUTPUT_TOKENS = 4096;
+const BASE_CAPTION_OUTPUT_TOKENS = 384;
+const OUTPUT_TOKENS_PER_PROPOSAL = 160;
 
 function normalizedWhitespace(value) {
   return String(value || '').replace(/\s+/gu, ' ').trim();
@@ -158,12 +161,22 @@ export function buildCaptionCorrectionOutputSchema(candidate, maximumProposals) 
                 ],
               },
             },
-            rationale: { type: 'string', minLength: 1, maxLength: 500 },
+            rationale: { type: 'string', minLength: 1, maxLength: 240 },
           },
         },
       },
     },
   };
+}
+
+export function resolveCaptionCorrectionOutputTokens(modelConfig, maximumProposals) {
+  const configured = Number(modelConfig?.max_output_tokens || 0);
+  const contractBudget = BASE_CAPTION_OUTPUT_TOKENS
+    + (maximumProposals * OUTPUT_TOKENS_PER_PROPOSAL);
+  return Math.min(
+    MAXIMUM_CAPTION_OUTPUT_TOKENS,
+    Math.max(configured, contractBudget),
+  );
 }
 
 function assertProposalEvidence(proposal, sourceWords, acousticTranscript, glossary, minimumWordProbability) {
@@ -190,6 +203,35 @@ function assertProposalEvidence(proposal, sourceWords, acousticTranscript, gloss
   }
 }
 
+function anchorProposalToSource(rawProposal, words, candidate) {
+  const echoedOriginal = normalizedWhitespace(rawProposal.original_text);
+  const spanLength = textTokens(echoedOriginal).length;
+  if (spanLength < 1 || spanLength > 8) {
+    throw new Error('Caption correction original text must identify one to eight source words.');
+  }
+  const matches = [];
+  const lastStart = candidate.word_end_index - spanLength + 1;
+  for (let start = candidate.word_start_index; start <= lastStart; start += 1) {
+    const end = start + spanLength - 1;
+    const sourceText = words.slice(start, end + 1).map((word) => word.word).join(' ');
+    if (normalizedComparison(sourceText) === normalizedComparison(echoedOriginal)) {
+      matches.push({ start, end, sourceText });
+    }
+  }
+  if (matches.length === 0) {
+    throw new Error('Caption correction original text does not lexically match the selected transcript.');
+  }
+  const suppliedStart = Number(rawProposal.word_start_index);
+  const suppliedEnd = Number(rawProposal.word_end_index);
+  const suppliedMatch = matches.find((match) => (
+    match.start === suppliedStart && match.end === suppliedEnd
+  ));
+  if (matches.length > 1 && !suppliedMatch) {
+    throw new Error('Caption correction original text is ambiguous within the selected transcript.');
+  }
+  return suppliedMatch || matches[0];
+}
+
 export function parseCaptionCorrectionProposals(value, {
   words,
   candidate,
@@ -206,20 +248,11 @@ export function parseCaptionCorrectionProposals(value, {
     throw new Error('Caption correction response exceeded the proposal limit.');
   }
   const proposals = payload.proposals.map((rawProposal) => {
-    const start = Number(rawProposal.word_start_index);
-    const end = Number(rawProposal.word_end_index);
-    if (!Number.isInteger(start) || !Number.isInteger(end)
-        || start < candidate.word_start_index || end > candidate.word_end_index || end < start) {
-      throw new Error('Caption correction references a word outside the selected candidate.');
-    }
-    if (end - start + 1 > 8) throw new Error('Caption correction span exceeds eight words.');
+    const anchored = anchorProposalToSource(rawProposal, words, candidate);
+    const { start, end, sourceText } = anchored;
     const sourceWords = words.slice(start, end + 1);
-    const sourceText = sourceWords.map((word) => word.word).join(' ');
-    const originalText = normalizedWhitespace(rawProposal.original_text);
+    const originalText = sourceText;
     const replacementText = normalizedWhitespace(rawProposal.replacement_text);
-    if (originalText !== sourceText) {
-      throw new Error('Caption correction original text does not exactly match the raw transcript.');
-    }
     if (textTokens(originalText).length !== textTokens(replacementText).length) {
       throw new Error('Caption correction must preserve the timed word count.');
     }
@@ -252,6 +285,33 @@ export function parseCaptionCorrectionProposals(value, {
   return proposals;
 }
 
+export function filterCaptionCorrectionProposals(value, options) {
+  const payload = typeof value === 'string' ? JSON.parse(value) : value;
+  if (!Array.isArray(payload?.proposals)) {
+    throw new Error('Caption correction response omitted proposals.');
+  }
+  if (payload.proposals.length > options.maximumProposals) {
+    throw new Error('Caption correction response exceeded the proposal limit.');
+  }
+  const proposals = [];
+  const rejectionReasons = [];
+  for (const rawProposal of payload.proposals) {
+    try {
+      const [proposal] = parseCaptionCorrectionProposals({ proposals: [rawProposal] }, options);
+      const overlaps = proposals.some((accepted) => (
+        proposal.word_start_index <= accepted.word_end_index
+        && proposal.word_end_index >= accepted.word_start_index
+      ));
+      if (overlaps) throw new Error('Caption correction proposals overlap.');
+      proposals.push(proposal);
+    } catch (error) {
+      rejectionReasons.push(String(error?.message || error).slice(0, 240));
+    }
+  }
+  proposals.sort((left, right) => left.word_start_index - right.word_start_index);
+  return { proposals, rejectionReasons };
+}
+
 export function applyCaptionCorrections(rawWords, proposals) {
   const derivedWords = rawWords.map((word) => ({ ...word }));
   for (const proposal of proposals) {
@@ -277,7 +337,9 @@ export function buildCaptionCorrectionManifest(input) {
       selected_word_count: selectedWordCount,
       proposed_word_count: proposedWordCount,
       proposed_word_ratio: Number((proposedWordCount / selectedWordCount).toFixed(6)),
+      rejected_proposal_count: input.rejection_reasons?.length || 0,
     },
+    rejection_reasons: input.rejection_reasons || [],
   });
 }
 
@@ -293,37 +355,67 @@ export async function proposeCaptionCorrectionsWithOllama({
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), modelConfig.request_timeout_seconds * 1000);
   try {
-    const response = await fetchImpl(new URL('/api/generate', modelConfig.endpoint), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: modelConfig.model,
-        prompt: buildCaptionCorrectionPrompt({
-          words,
-          candidate,
-          acousticTranscript,
-          glossary,
-          promptRevision: correction.prompt_revision,
-          maximumProposals: correction.maximum_proposals,
-          contextWords: correction.context_words,
-        }),
-        stream: false,
-        keep_alive: 0,
-        format: buildCaptionCorrectionOutputSchema(candidate, correction.maximum_proposals),
-        options: { temperature: 0, num_predict: modelConfig.max_output_tokens },
-      }),
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`Ollama caption correction failed with HTTP ${response.status}.`);
-    const payload = await response.json();
-    return parseCaptionCorrectionProposals(payload.response, {
+    const basePrompt = buildCaptionCorrectionPrompt({
       words,
       candidate,
       acousticTranscript,
       glossary,
+      promptRevision: correction.prompt_revision,
       maximumProposals: correction.maximum_proposals,
-      minimumWordProbability: correction.minimum_word_probability ?? 0.25,
+      contextWords: correction.context_words,
     });
+    let validationFailure = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const repairInstruction = validationFailure
+        ? [
+          '',
+          `Your prior response failed deterministic validation: ${validationFailure}`,
+          'Return fresh JSON. Omit any proposal that cannot satisfy every contract rule.',
+        ].join('\n')
+        : '';
+      const response = await fetchImpl(new URL('/api/generate', modelConfig.endpoint), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: modelConfig.model,
+          prompt: `${basePrompt}${repairInstruction}`,
+          stream: false,
+          keep_alive: 0,
+          format: buildCaptionCorrectionOutputSchema(candidate, correction.maximum_proposals),
+          options: {
+            temperature: 0,
+            num_predict: resolveCaptionCorrectionOutputTokens(
+              modelConfig,
+              correction.maximum_proposals,
+            ),
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`Ollama caption correction failed with HTTP ${response.status}.`);
+      const payload = await response.json();
+      if (payload.done === false || payload.done_reason === 'length') {
+        throw new Error('Ollama caption correction exhausted its bounded output budget.');
+      }
+      try {
+        const filtered = filterCaptionCorrectionProposals(payload.response, {
+          words,
+          candidate,
+          acousticTranscript,
+          glossary,
+          maximumProposals: correction.maximum_proposals,
+          minimumWordProbability: correction.minimum_word_probability ?? 0.25,
+        });
+        if (filtered.proposals.length > 0 || filtered.rejectionReasons.length === 0 || attempt === 1) {
+          return filtered;
+        }
+        validationFailure = filtered.rejectionReasons.slice(0, 2).join(' ');
+      } catch (error) {
+        if (attempt === 1) throw error;
+        validationFailure = String(error?.message || error).slice(0, 240);
+      }
+    }
+    throw new Error('Ollama caption correction did not produce a valid response.');
   } finally {
     clearTimeout(timeout);
   }

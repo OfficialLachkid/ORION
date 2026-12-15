@@ -74,12 +74,14 @@ export const CaptionCorrectionManifestSchema = z.object({
   acoustic_redecode_sha256: Sha256Schema,
   glossary: z.array(z.string().trim().min(1).max(200)).max(100),
   proposals: z.array(CaptionCorrectionProposalSchema).max(30),
+  rejection_reasons: z.array(z.string().trim().min(1).max(240)).max(30).default([]),
   status: z.enum(['no_changes', 'review_required']),
   auto_apply: z.literal(false),
   metrics: z.object({
     selected_word_count: z.number().int().positive(),
     proposed_word_count: z.number().int().nonnegative(),
     proposed_word_ratio: z.number().min(0).max(1),
+    rejected_proposal_count: z.number().int().nonnegative().default(0),
   }).strict(),
   created_at: z.string().datetime({ offset: true }),
 }).strict().superRefine((manifest, context) => {
@@ -100,6 +102,13 @@ export const CaptionCorrectionManifestSchema = z.object({
       code: z.ZodIssueCode.custom,
       path: ['metrics'],
       message: 'Caption correction metrics must match the exact proposed word spans.',
+    });
+  }
+  if (manifest.metrics.rejected_proposal_count !== manifest.rejection_reasons.length) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['metrics', 'rejected_proposal_count'],
+      message: 'Caption correction rejection metrics must match the recorded reasons.',
     });
   }
   let previousEnd = -1;
@@ -287,6 +296,8 @@ export const CaptionCorrectionSummarySchema = z.object({
   selected_word_count: z.number().int().nonnegative(),
   proposed_word_count: z.number().int().nonnegative(),
   proposed_word_ratio: z.number().min(0).max(1),
+  rejected_proposal_count: z.number().int().nonnegative().default(0),
+  rejection_reasons: z.array(z.string().trim().min(1).max(240)).max(30).default([]),
   proposals: z.array(CaptionCorrectionProposalSchema).max(30),
   detail: z.string().max(500),
 }).strict();
