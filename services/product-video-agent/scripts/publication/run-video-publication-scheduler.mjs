@@ -17,6 +17,7 @@ import {
 import { createHeaders, fetchJson, getRuntimeApiKey } from '../../../../scripts/lib/supabase-bridge-api.mjs';
 import { buildPublicationQueuePlan } from '../../src/publication-queue.mjs';
 import { loadPublicationChannelProfiles } from '../../src/publication-channels.mjs';
+import { maintainInstagramAccessTokens } from '../../src/instagram-token-refresh.mjs';
 import {
   ACTIVE_RUNTIME_EXCLUDED_STATUSES,
   ACTIVE_RUNTIME_PUBLICATION_SELECT,
@@ -357,8 +358,28 @@ export async function runVideoPublicationScheduler(options = {}, dependencies = 
     || loadRuntimePublications;
   const executePhase = dependencies.executePublicationPhase || executePublicationPhase;
   const executeSocialPhase = dependencies.executeSocialPublicationPhase || executeSocialPublicationPhase;
+  const maintainInstagramTokens = dependencies.maintainInstagramAccessTokens
+    || maintainInstagramAccessTokens;
   const profiles = await loadProfiles(channelsPath, { projectRoot });
   const activeProfiles = profiles.filter((profile) => profile.status === 'active');
+  const executionErrors = [];
+  let instagramTokenRefreshResults = [];
+  if (!planOnly) {
+    try {
+      instagramTokenRefreshResults = await maintainInstagramTokens({
+        profiles,
+        runtimeConfig,
+        projectRoot,
+        asOf,
+      });
+    } catch (error) {
+      executionErrors.push({
+        channel: 'instagram',
+        phase: 'token_maintenance',
+        error: String(error?.message || error),
+      });
+    }
+  }
   const publications = await loadPublications(runtimeConfig.env || {}, {
     fetchJson: dependencies.fetchJson || fetchJson,
     channelProfiles: activeProfiles,
@@ -385,7 +406,6 @@ export async function runVideoPublicationScheduler(options = {}, dependencies = 
     preview_upload_error: null,
     schedule_update_error: null,
   }));
-  const executionErrors = [];
   let socialPublicationResults = [];
 
   if (!planOnly) {
@@ -475,6 +495,7 @@ export async function runVideoPublicationScheduler(options = {}, dependencies = 
     queue_plan: queuePlan,
     youtube_api_plan: youtubeApiPlan,
     execution_results: executionResults,
+    instagram_token_refresh_results: instagramTokenRefreshResults,
     social_publication_results: socialPublicationResults,
     execution_errors: executionErrors,
   };

@@ -1,9 +1,13 @@
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
+import { dirname } from 'node:path';
 
 function assertEnvEntry(key, value) {
   if (!/^[A-Z][A-Z0-9_]*$/u.test(key)) {
@@ -41,11 +45,21 @@ export function upsertEnvValues(filePath, values = {}, options = {}) {
     lines.push(`${key}=${value}`);
   }
 
-  writeFileSync(filePath, `${lines.join('\n')}\n`, {
-    encoding: 'utf8',
-    mode: options.mode ?? 0o600,
-  });
-  chmodSync(filePath, options.mode ?? 0o600);
+  const mode = options.mode ?? 0o600;
+  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  mkdirSync(dirname(filePath), { recursive: true });
+  try {
+    writeFileSync(temporaryPath, `${lines.join('\n')}\n`, {
+      encoding: 'utf8',
+      mode,
+    });
+    chmodSync(temporaryPath, mode);
+    renameSync(temporaryPath, filePath);
+    chmodSync(filePath, mode);
+  } catch (error) {
+    rmSync(temporaryPath, { force: true });
+    throw error;
+  }
 
   return {
     filePath,

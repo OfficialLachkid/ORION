@@ -198,6 +198,15 @@ Dashboard labels change periodically. Use the option whose description says it p
 11. A redirect URI is not required for the first dashboard-generated tester token. Do not invent one. Register an exact callback only when ORION implements a reusable OAuth connection flow.
 12. Do not send the App Secret or access token through Discord, GitHub, or chat. Store them in `config/product-video/.env` on the Mac only.
 
+ORION discovers enabled Instagram targets from the channel registry and maintains each token on
+its own timeline. A newly observed token is identity-checked, then refreshed after it is safely
+older than 24 hours. Successful refresh responses supply the exact lifetime used for later
+refreshes, which are scheduled roughly fourteen days before expiry with deterministic per-account
+jitter. The ignored Mac `.env` is replaced atomically only after the refreshed token passes the
+configured user-id and username check. Runtime state stores token fingerprints and timestamps,
+never token values. Successful maintenance is silent; permanent or repeated failures are deduped
+and sent to `#alerts` with the affected environment-variable name and recovery instructions.
+
 Business Login, webhooks, and App Review are not required for the first test-account publication.
 Keep the app in Development mode until the supervised Reel succeeds. The Meta dashboard currently
 directs apps that need hashtag search or Insights to the Facebook Login setup; do not change the
@@ -248,8 +257,9 @@ If the network drops during `media_publish`, ORION does not blindly repeat the r
 - [x] query the authenticated Instagram user id and username;
 - [x] reject target configuration when the authenticated identity differs from the configured account;
 - [x] run the read-only connection diagnostic before any live publication;
-- [ ] implement an interactive OAuth callback, token exchange, and refresh command when scaling
-  beyond tester accounts.
+- [x] automatically identity-check and refresh dashboard-generated long-lived tokens per account;
+- [ ] implement an interactive OAuth callback and token exchange only if ORION later connects
+  accounts that are not managed through the current owned-account dashboard flow.
 
 ### Phase 3: scheduler dispatch
 

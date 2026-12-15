@@ -316,6 +316,39 @@ test('runVideoPublicationScheduler skips execution in plan-only mode', async () 
   assert.equal(result.queue_plan.channels[0].scheduled_publish_queue.length, 1);
 });
 
+test('runVideoPublicationScheduler performs non-blocking Instagram token maintenance before loading work', async () => {
+  const calls = [];
+  const result = await runVideoPublicationScheduler({
+    channels: 'services/product-video-agent/publication-channels.example.json',
+    'as-of': '2026-12-15T12:00:00.000Z',
+  }, {
+    runtimeConfig: { env: {} },
+    loadPublicationChannelProfiles: async () => [activeChannelProfile],
+    maintainInstagramAccessTokens: async ({ asOf, profiles }) => {
+      calls.push({ phase: 'tokens', asOf, profileCount: profiles.length });
+      return [{ account_key: 'poke-quizzz-instagram', action: 'token_fresh' }];
+    },
+    loadQueuedPublications: async () => {
+      calls.push({ phase: 'publications' });
+      return [];
+    },
+    executePublicationPhase: async () => [],
+    executeSocialPublicationPhase: async () => [],
+  });
+
+  assert.deepEqual(calls.slice(0, 2), [
+    {
+      phase: 'tokens',
+      asOf: '2026-12-15T12:00:00.000Z',
+      profileCount: 1,
+    },
+    { phase: 'publications' },
+  ]);
+  assert.deepEqual(result.instagram_token_refresh_results, [
+    { account_key: 'poke-quizzz-instagram', action: 'token_fresh' },
+  ]);
+});
+
 test('runVideoPublicationScheduler isolates each channel and phase while reconciling all channels first', async () => {
   const executionCalls = [];
   const result = await runVideoPublicationScheduler({
