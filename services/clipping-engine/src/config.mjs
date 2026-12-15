@@ -41,6 +41,9 @@ export function buildClippingConfigSummary(config) {
       inspection_join_mode: marketplace.inspection_join?.mode || null,
       inspection_join_policy_revision:
         createMarketplacePermissionRevision(marketplace, 'inspection_join') || null,
+      submission_mode: marketplace.submission.mode,
+      submission_policy_revision:
+        createMarketplacePermissionRevision(marketplace, 'submission') || null,
     })),
     budgets: config.budgets,
   };

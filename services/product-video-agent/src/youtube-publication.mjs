@@ -45,6 +45,20 @@ export function buildYoutubeScheduleUpdatePlan(publication, scheduledFor) {
   };
 }
 
+export function buildYoutubePublishNowUpdatePlan(externalId) {
+  return {
+    action: 'videos.update',
+    scopes: ['https://www.googleapis.com/auth/youtube.force-ssl'],
+    part: ['status'],
+    body: {
+      id: String(externalId || '').trim(),
+      status: {
+        privacyStatus: 'public',
+      },
+    },
+  };
+}
+
 // selfDeclaredMadeForKids answers Studio's mandatory "Made for kids"
 // audience declaration question. When it's undeclared, Studio's edit
 // page shows a red "You need to answer this question" gate that keeps

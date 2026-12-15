@@ -21,6 +21,9 @@ import {
   ClippingPublicationReviewRequestSchema,
 } from './src/publication-review.mjs';
 import { publishClippingPreviewReview as runClippingPreviewReview } from './src/preview-review-runtime.mjs';
+import { createMarketplacePermissionRevision } from './src/automation-policy.mjs';
+import { normalizeMarketplaceSubmissionRequest } from './src/marketplace-submission-contract.mjs';
+import { resolveMarketplaceSubmissionAdapter } from './src/marketplace-submission-registry.mjs';
 import { ensureRealDirectoryInside } from './src/media-path-safety.mjs';
 import {
   findPublicationChannelProfile,
@@ -310,6 +313,42 @@ export async function publishClippingPreviewReview({
   });
 }
 
+export async function preflightClippingMarketplaceSubmission({
+  inputPath,
+  configPath,
+  projectRoot,
+  env = loadRuntimeConfig().env,
+  now = new Date(),
+  fsExists,
+  cliRunner,
+} = {}) {
+  if (!inputPath) throw new Error('Marketplace submission preflight requires --input <json-file>.');
+  const root = projectRoot || process.cwd();
+  const absoluteInputPath = isAbsolute(inputPath) ? inputPath : resolve(root, inputPath);
+  const [config, rawRequest] = await Promise.all([
+    loadClippingEngineConfig(configPath, root),
+    readFile(absoluteInputPath, 'utf8'),
+  ]);
+  const request = normalizeMarketplaceSubmissionRequest(JSON.parse(rawRequest));
+  const marketplace = config.marketplaces.find((item) => item.key === request.marketplace_key);
+  if (!marketplace) throw new Error(`Unknown clipping marketplace: ${request.marketplace_key}`);
+  const permissionRevision = createMarketplacePermissionRevision(marketplace, 'submission');
+  if (!permissionRevision || request.marketplace_permission_revision !== permissionRevision) {
+    throw new Error('Marketplace submission request does not match the current permission revision.');
+  }
+  const adapter = resolveMarketplaceSubmissionAdapter(request.marketplace_key);
+  return adapter.preflight({
+    marketplace,
+    request,
+    expectedRevision: permissionRevision,
+    env,
+    asOf: now,
+    ...(fsExists ? { fsExists } : {}),
+    ...(cliRunner ? { cliRunner } : {}),
+    cwd: root,
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const command = process.argv[2] || 'validate';
   const configFlagIndex = process.argv.indexOf('--config');
@@ -360,6 +399,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
                       execute: executeSupervisedPreview,
                       postToDiscord,
                     })
+                    : command === 'preflight-submission'
+                      ? await preflightClippingMarketplaceSubmission({ inputPath, configPath })
       : (() => { throw new Error(`Unsupported clipping command: ${command}`); })();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

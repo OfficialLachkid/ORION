@@ -24,7 +24,7 @@ const AS_OF = new Date('2026-11-24T12:00:00.000Z');
 test('example config proves profiles are dynamic and disabled by default', async () => {
   const config = await loadClippingEngineConfig();
   assert.equal(config.enabled, false);
-  assert.equal(config.schema_version, '1.6');
+  assert.equal(config.schema_version, '1.7');
   assert.equal(config.media.production_enabled, false);
   assert.deepEqual(
     config.search_profiles.map((profile) => profile.key),

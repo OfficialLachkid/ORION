@@ -71,6 +71,19 @@ const MarketplaceSchema = z.object({
     max_chars_per_page: z.number().int().min(1000).max(30_000),
     max_total_chars: z.number().int().min(5000).max(200_000),
   }).strict().optional(),
+  submission_settings: z.object({
+    campaign_url_template: z.string().url(),
+    submissions_url: z.string().url(),
+    allowed_origins: z.array(z.string().url()).min(1).max(5),
+    profile_dir_env: z.string().regex(/^[A-Z][A-Z0-9_]+$/u),
+    supported_platforms: z.array(z.enum([
+      'youtube_shorts',
+      'instagram_reels',
+      'tiktok',
+    ])).min(1).max(3),
+    recent_post_max_age_minutes: z.number().int().min(1).max(1440),
+    max_runtime_seconds: z.number().int().min(10).max(300),
+  }).strict().optional(),
 }).strict();
 
 const DestinationSchema = z.object({
@@ -191,7 +204,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.literal('1.6'),
+  schema_version: z.enum(['1.6', '1.7']),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
