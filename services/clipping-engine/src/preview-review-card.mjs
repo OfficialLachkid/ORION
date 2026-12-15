@@ -18,6 +18,10 @@ function captionSummary(correction) {
   ].filter(Boolean).join('\n');
 }
 
+function reviewNotesSummary(notes) {
+  return notes.map((note) => `- ${String(note).replaceAll('_', ' ')}`).join('\n');
+}
+
 export function buildClippingPreviewReview({
   manifest: manifestInput,
   publication,
@@ -57,6 +61,11 @@ export function buildClippingPreviewReview({
         { name: 'Open preview', value: `[Watch the unlisted video](${publication.preview_url})`, inline: false },
         { name: 'Campaign destinations', value: truncate(destinations), inline: false },
         { name: 'Caption correction', value: truncate(captionSummary(correction)), inline: false },
+        ...(manifest.approval.operator_review_notes.length > 0 ? [{
+          name: 'Operator review notes',
+          value: truncate(reviewNotesSummary(manifest.approval.operator_review_notes)),
+          inline: false,
+        }] : []),
         {
           name: 'Feedback status',
           value: 'Feedback records an exact revision request and a required preview-cleanup state. Automatic rerender and YouTube cleanup are not active yet.',

@@ -74,6 +74,7 @@ function manifest(renderPath, renderSha256) {
       action: 'publish_exact_youtube_preview',
       exact_manifest_required: true,
       separate_marketplace_submission_required: true,
+      operator_review_notes: ['caption_requirement_unknown'],
       publication_blockers: [],
     },
     preview_blockers: [],

@@ -111,6 +111,7 @@ export const ClippingPublicationReviewManifestSchema = z.object({
     action: z.enum(['publish_exact_youtube_preview', 'review_only']),
     exact_manifest_required: z.literal(true),
     separate_marketplace_submission_required: z.literal(true),
+    operator_review_notes: z.array(z.string().min(1).max(500)).max(50).default([]),
     publication_blockers: z.array(z.string().min(1).max(500)).max(50),
   }).strict(),
   preview_blockers: z.array(z.string().min(1).max(500)).max(50),
@@ -125,6 +126,7 @@ const OPERATOR_REVIEW_BLOCKERS = new Set([
   'caption_correction_unavailable',
   'qa_caption_correction',
   'caption_corrections_included_in_operator_review',
+  'caption_requirement_unknown',
 ]);
 
 function unique(values) {
@@ -266,6 +268,9 @@ export function buildClippingPublicationReviewManifest({
   publicationBlockers.push(...benchmark.blockers.filter(
     (blocker) => !OPERATOR_REVIEW_BLOCKERS.has(blocker),
   ));
+  const operatorReviewNotes = unique(benchmark.blockers.filter(
+    (blocker) => OPERATOR_REVIEW_BLOCKERS.has(blocker),
+  ));
   const normalizedPreviewBlockers = unique(previewBlockers);
   const normalizedPublicationBlockers = unique(publicationBlockers);
   const identity = {
@@ -325,6 +330,7 @@ export function buildClippingPublicationReviewManifest({
       action: canPublishExactPreview ? 'publish_exact_youtube_preview' : 'review_only',
       exact_manifest_required: true,
       separate_marketplace_submission_required: true,
+      operator_review_notes: operatorReviewNotes,
       publication_blockers: normalizedPublicationBlockers,
     },
     preview_blockers: normalizedPreviewBlockers,
@@ -360,6 +366,7 @@ export function buildClippingPublicationReviewTask(manifestInput, runtime = {}) 
       youtube_channel_id: manifest.preview.youtube_channel_id,
       destination_platforms: manifest.destinations.map((item) => item.platform),
       approval_action: manifest.approval.action,
+      operator_review_notes: manifest.approval.operator_review_notes,
       publication_id: String(runtime.publicationId || ''),
       video_id: String(runtime.videoId || ''),
       preview_url: String(runtime.previewUrl || ''),

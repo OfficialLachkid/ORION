@@ -156,6 +156,11 @@ test('exact manifest can approve the same YouTube preview as the public upload',
   assert.equal(manifest.approval.action, 'publish_exact_youtube_preview');
   assert.deepEqual(manifest.preview_blockers, []);
   assert.deepEqual(manifest.approval.publication_blockers, []);
+  assert.deepEqual(manifest.approval.operator_review_notes, [
+    'benchmark_output_never_publication_eligible',
+    'operator_render_approval_required',
+    'composition_tracking_not_yet_proven',
+  ]);
   assert.equal(manifest.route.discord_thread_id, '1581993003495587911');
   assert.equal(manifest.preview.reuse_as_publication_if_approved, true);
   assert.equal(manifest.destinations[0].account_key, 'rovlix-youtube');
@@ -231,8 +236,34 @@ test('caption correction stays inside the single exact-preview approval gate', a
   assert.equal(manifest.status, 'review_ready');
   assert.equal(manifest.approval.action, 'publish_exact_youtube_preview');
   assert.deepEqual(manifest.approval.publication_blockers, []);
+  assert.ok(manifest.approval.operator_review_notes.includes('caption_correction_unavailable'));
   assert.equal(manifest.media.caption_correction.status, 'unavailable');
   assert.match(manifest.media.caption_correction.detail, /Raw captions/u);
+});
+
+test('unknown caption requirement is visible operator review context, not a circular preview blocker', async () => {
+  const { channelProfile, publicationProfile } = await enabledProfiles();
+  const manifest = buildClippingPublicationReviewManifest({
+    request: request(),
+    benchmarkManifest: benchmark({
+      blockers: [
+        'benchmark_output_never_publication_eligible',
+        'operator_render_approval_required',
+        'caption_requirement_unknown',
+      ],
+    }),
+    campaignRow: campaignRow(),
+    campaignIsLatest: true,
+    channelProfile,
+    publicationProfile,
+    previewCredentialsAvailable: true,
+    engineEnabled: true,
+    mediaProductionEnabled: true,
+    now: NOW,
+  });
+  assert.equal(manifest.approval.action, 'publish_exact_youtube_preview');
+  assert.deepEqual(manifest.approval.publication_blockers, []);
+  assert.ok(manifest.approval.operator_review_notes.includes('caption_requirement_unknown'));
 });
 
 test('disabled routes, missing credentials and stale campaigns fail closed before preview', async () => {
