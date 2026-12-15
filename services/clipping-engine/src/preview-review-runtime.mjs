@@ -312,13 +312,16 @@ export async function publishClippingPreviewReview({
   });
   if (!posted?.posted || !posted.messageId) {
     deps.removePendingTask(runtimeConfig, review.task.task_id);
+    const discordError = String(
+      posted?.error || posted?.reason || 'unknown Discord error',
+    ).slice(0, 1200);
     await store.updatePublication(publication.id, {
       metadata: mergeMetadata(publication, {
         workflow_state: 'preview_ready_discord_failed',
-        review_post_error: String(posted?.reason || posted?.error || 'unknown Discord error').slice(0, 1200),
+        review_post_error: discordError,
       }),
     });
-    throw new Error(`Could not post clipping preview review card: ${posted?.reason || 'unknown error'}`);
+    throw new Error(`Could not post clipping preview review card: ${discordError}`);
   }
 
   review = buildClippingPreviewReview({

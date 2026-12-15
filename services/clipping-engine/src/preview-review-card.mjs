@@ -83,7 +83,9 @@ export function buildClippingPreviewReview({
       rejectLabel: 'Give Feedback',
     }),
     allowed_mentions: { parse: [] },
-    nonce: `clip-preview-${manifest.review_id.slice(-16)}`,
+    // Discord limits message nonces to 25 characters. Keep the stable review
+    // suffix while leaving enough room for a recognizable domain prefix.
+    nonce: `clip-${manifest.review_id.slice(-16)}`,
     enforce_nonce: true,
   };
   return { task, payload };
