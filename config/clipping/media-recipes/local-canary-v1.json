@@ -28,7 +28,7 @@
     "maximum_glossary_terms": 40,
     "maximum_proposals": 12,
     "context_words": 12,
-    "prompt_revision": "caption-correction-v1",
+    "prompt_revision": "caption-correction-v2",
     "auto_apply": false
   },
   "selection": {
