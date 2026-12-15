@@ -153,6 +153,7 @@ test('exact clipping render uploads once, verifies readback, and posts a durable
   let uploadCount = 0;
   let discordPostCount = 0;
   let discordEditCount = 0;
+  let postedPayload = null;
   const renderSha256 = await hashMediaFile(work.renderPath);
   const exactManifest = manifest(work.renderPath, renderSha256);
   const runtimeConfig = {
@@ -179,7 +180,11 @@ test('exact clipping render uploads once, verifies readback, and posts a durable
       channelId: exactManifest.preview.youtube_channel_id,
       publicUrl: 'https://youtube.com/shorts/youtube-1',
     }),
-    sendDiscord: async () => { discordPostCount += 1; return { posted: true, messageId: 'message-1' }; },
+    sendDiscord: async (_config, _threadId, payload) => {
+      discordPostCount += 1;
+      postedPayload = structuredClone(payload);
+      return { posted: true, messageId: 'message-1' };
+    },
     editDiscord: async () => { discordEditCount += 1; return { posted: true, messageId: 'message-1' }; },
     persistPendingTask: (_config, task) => pending.set(task.task_id, structuredClone(task)),
     removePendingTask: (_config, taskId) => pending.delete(taskId),
@@ -203,6 +208,14 @@ test('exact clipping render uploads once, verifies readback, and posts a durable
     assert.equal(first.discord_message_id, 'message-1');
     assert.equal(uploadCount, 1);
     assert.equal(discordPostCount, 1);
+    assert.equal(postedPayload.nonce, 'clip-1234567890abcdef');
+    assert.ok(postedPayload.nonce.length <= 25, 'Discord nonce must remain within its API limit');
+    assert.equal(postedPayload.enforce_nonce, true);
+    assert.ok(
+      postedPayload.components.flatMap((row) => row.components)
+        .every((component) => component.custom_id.length <= 100),
+      'Discord button custom ids must remain within their API limit',
+    );
     const task = pending.get(first.task_id);
     assert.equal(task.runtime_action, 'clipping_preview_decision');
     assert.equal(task.clipping_publication_review.discord_message_id, 'message-1');
