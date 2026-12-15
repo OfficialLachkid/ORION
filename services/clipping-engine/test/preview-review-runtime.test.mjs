@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { CLIPPING_WORKSPACE_DIRECTORIES } from '../src/source-workspace.mjs';
+import { hashMediaFile } from '../src/media-artifacts.mjs';
+import { publishClippingPreviewReview } from '../src/preview-review-runtime.mjs';
+import { buildClippingPreviewReview } from '../src/preview-review-card.mjs';
+import { persistClippingPreviewDecision } from '../src/preview-decision.mjs';
+
+const CAMPAIGN_ID = '11111111-1111-4111-8111-111111111111';
+const REVISION = 'a'.repeat(64);
+const NOW = new Date('2026-12-15T12:00:00.000Z');
+
+function manifest(renderPath, renderSha256) {
+  return {
+    schema: 'orion-clipping-publication-review.v1',
+    review_id: 'clipping-review-1234567890abcdef',
+    status: 'review_ready',
+    campaign: {
+      id: CAMPAIGN_ID,
+      revision_hash: REVISION,
+      marketplace_key: 'content-rewards',
+      external_campaign_id: 'campaign-1',
+      title: 'Inside Deal Podcast',
+    },
+    media: {
+      benchmark_id: 'benchmark-1234567890abcdef',
+      benchmark_manifest_sha256: 'b'.repeat(64),
+      source_sha256: 'c'.repeat(64),
+      source_manifest_sha256: 'd'.repeat(64),
+      render_plan_sha256: 'e'.repeat(64),
+      render_sha256: renderSha256,
+      render_receipt_sha256: 'f'.repeat(64),
+      render_path: renderPath,
+      caption_correction: {
+        status: 'no_changes',
+        selected_word_count: 106,
+        proposed_word_count: 0,
+        proposed_word_ratio: 0,
+        proposals: [],
+        detail: 'Seven ungrounded proposals were discarded; raw captions remain.',
+      },
+    },
+    route: {
+      channel_profile_key: 'podcast-fixture',
+      category: 'podcasts',
+      discord_thread_id: '1581993003495587911',
+    },
+    preview: {
+      transport: 'youtube_unlisted',
+      account_key: 'rovlix-youtube',
+      youtube_channel_id: 'UCFE_33B2Ea4mnl-_aPfSdIQ',
+      credential_env: 'YOUTUBE_ROVLIX_REFRESH_TOKEN',
+      credentials_available: true,
+      campaign_destination_authorized: true,
+      reuse_as_publication_if_approved: true,
+      delete_on_reject: true,
+    },
+    destinations: [{
+      platform: 'youtube_shorts',
+      account_key: 'rovlix-youtube',
+      publication_adapter: 'youtube_api',
+      configured_enabled: true,
+      copy: {
+        title: 'A pricing insight founders miss',
+        caption: 'A short business lesson from the accepted campaign source.',
+        tags: ['business', 'podcast'],
+        disclosure: 'Campaign clip',
+      },
+    }],
+    approval: {
+      action: 'publish_exact_youtube_preview',
+      exact_manifest_required: true,
+      separate_marketplace_submission_required: true,
+      operator_review_notes: ['caption_requirement_unknown'],
+      publication_blockers: [],
+    },
+    preview_blockers: [],
+    created_at: NOW.toISOString(),
+  };
+}
+
+function profile() {
+  return {
+    id: 'video-channel-rovlix-youtube',
+    name: 'Rovlix',
+    niche: 'business-podcast-clips',
+    content_lane: 'business-podcast-clips',
+    platform: 'youtube_shorts',
+    account_key: 'rovlix-youtube',
+    language: 'en-US',
+    timezone: 'Europe/Amsterdam',
+    status: 'active',
+    schedule_slots: [{ hour: 8, minute: 0 }],
+    workflow: {
+      preview_visibility: 'unlisted',
+      publish_visibility: 'public',
+      require_preview_approval: true,
+      require_publish_approval: true,
+      delete_preview_on_reject: true,
+    },
+    youtube: {
+      channel_id: 'UCFE_33B2Ea4mnl-_aPfSdIQ',
+      default_category_id: '22',
+      oauth_client_secret_path: 'config/youtube/client-secret.json',
+      oauth_refresh_token_env: 'YOUTUBE_ROVLIX_REFRESH_TOKEN',
+    },
+    metadata: { review_thread_id: '1581993003495587911' },
+  };
+}
+
+function createStore() {
+  const state = { channels: new Map(), videos: new Map(), publications: new Map() };
+  return {
+    state,
+    async upsertChannelProfile(row) { state.channels.set(row.id, structuredClone(row)); return row; },
+    async upsertVideo(row) { state.videos.set(row.id, structuredClone(row)); return structuredClone(row); },
+    async upsertPublication(row) { state.publications.set(row.id, structuredClone(row)); return structuredClone(row); },
+    async fetchPublicationById(id) { return structuredClone(state.publications.get(id) || null); },
+    async updatePublication(id, patch) {
+      const current = state.publications.get(id);
+      const next = { ...current, ...structuredClone(patch) };
+      state.publications.set(id, next);
+      return structuredClone(next);
+    },
+    async decideClippingPreview({ id, externalId, reviewManifestSha256, patch }) {
+      const current = state.publications.get(id);
+      if (!current
+          || current.external_id !== externalId
+          || current.metadata?.workflow_state !== 'preview_ready'
+          || current.metadata?.clipping_review?.manifest_sha256 !== reviewManifestSha256) return null;
+      const next = { ...current, ...structuredClone(patch) };
+      state.publications.set(id, next);
+      return structuredClone(next);
+    },
+  };
+}
+
+async function workspace() {
+  const root = await mkdtemp(join(tmpdir(), 'orion-clip-preview-'));
+  for (const directory of CLIPPING_WORKSPACE_DIRECTORIES) await mkdir(join(root, directory));
+  const renderPath = join(root, 'renders', 'clip.mp4');
+  await writeFile(renderPath, Buffer.from('exact-render-bytes'));
+  return { root, renderPath };
+}
+
+test('exact clipping render uploads once, verifies readback, and posts a durable review card', async () => {
+  const work = await workspace();
+  const store = createStore();
+  const pending = new Map();
+  let uploadCount = 0;
+  let discordPostCount = 0;
+  let discordEditCount = 0;
+  const renderSha256 = await hashMediaFile(work.renderPath);
+  const exactManifest = manifest(work.renderPath, renderSha256);
+  const runtimeConfig = {
+    env: { DISCORD_BOT_TOKEN: 'token', YOUTUBE_ROVLIX_REFRESH_TOKEN: 'refresh' },
+    runtimePaths: { logsDir: work.root },
+  };
+  const dependencies = {
+    loadCredentials: async () => ({ clientId: 'id', clientSecret: 'secret' }),
+    uploadYoutube: async () => {
+      uploadCount += 1;
+      return {
+        externalId: 'youtube-1',
+        previewUrl: 'https://youtube.com/shorts/youtube-1',
+        uploadedAt: NOW.toISOString(),
+        payload: { id: 'youtube-1' },
+        renderPath: work.renderPath,
+      };
+    },
+    fetchYoutube: async () => ({
+      externalId: 'youtube-1',
+      found: true,
+      privacyStatus: 'unlisted',
+      title: exactManifest.destinations[0].copy.title,
+      channelId: exactManifest.preview.youtube_channel_id,
+      publicUrl: 'https://youtube.com/shorts/youtube-1',
+    }),
+    sendDiscord: async () => { discordPostCount += 1; return { posted: true, messageId: 'message-1' }; },
+    editDiscord: async () => { discordEditCount += 1; return { posted: true, messageId: 'message-1' }; },
+    persistPendingTask: (_config, task) => pending.set(task.task_id, structuredClone(task)),
+    removePendingTask: (_config, taskId) => pending.delete(taskId),
+  };
+  const options = {
+    manifest: exactManifest,
+    reviewManifestPath: join(work.root, 'manifests', 'review.json'),
+    config: { archive_root: work.root, media: { minimum_free_bytes: 0 } },
+    publicationProfile: profile(),
+    runtimeConfig,
+    publicationStore: store,
+    now: NOW,
+    workspaceOptions: { allowNonT7Root: true },
+    dependencies,
+  };
+
+  try {
+    const first = await publishClippingPreviewReview(options);
+    assert.equal(first.status, 'preview_ready');
+    assert.equal(first.preview_url, 'https://youtube.com/shorts/youtube-1');
+    assert.equal(first.discord_message_id, 'message-1');
+    assert.equal(uploadCount, 1);
+    assert.equal(discordPostCount, 1);
+    const task = pending.get(first.task_id);
+    assert.equal(task.runtime_action, 'clipping_preview_decision');
+    assert.equal(task.clipping_publication_review.discord_message_id, 'message-1');
+    assert.equal(task.clipping_publication_review.caption_correction.status, 'no_changes');
+    const receipt = JSON.parse(await readFile(first.upload_receipt_path, 'utf8'));
+    assert.equal(receipt.youtube_video_id, 'youtube-1');
+
+    const second = await publishClippingPreviewReview(options);
+    assert.equal(second.publication_id, first.publication_id);
+    assert.equal(uploadCount, 1, 'idempotent rerun must not upload another YouTube video');
+    assert.equal(discordEditCount, 1, 'idempotent rerun updates the same Discord review card');
+  } finally {
+    await rm(work.root, { recursive: true, force: true });
+  }
+});
+
+test('upload ambiguity is persisted and cannot be retried into a duplicate', async () => {
+  const work = await workspace();
+  const store = createStore();
+  const renderSha256 = await hashMediaFile(work.renderPath);
+  const options = {
+    manifest: manifest(work.renderPath, renderSha256),
+    reviewManifestPath: join(work.root, 'manifests', 'review.json'),
+    config: { archive_root: work.root, media: { minimum_free_bytes: 0 } },
+    publicationProfile: profile(),
+    runtimeConfig: {
+      env: { DISCORD_BOT_TOKEN: 'token', YOUTUBE_ROVLIX_REFRESH_TOKEN: 'refresh' },
+      runtimePaths: { logsDir: work.root },
+    },
+    publicationStore: store,
+    now: NOW,
+    workspaceOptions: { allowNonT7Root: true },
+    dependencies: {
+      loadCredentials: async () => ({}),
+      uploadYoutube: async () => { throw new Error('connection reset after request body'); },
+      persistPendingTask() {},
+      removePendingTask() {},
+    },
+  };
+  try {
+    await assert.rejects(() => publishClippingPreviewReview(options), /connection reset/u);
+    const publication = [...store.state.publications.values()][0];
+    assert.equal(publication.metadata.workflow_state, 'preview_upload_uncertain');
+    await assert.rejects(
+      () => publishClippingPreviewReview(options),
+      /no success receipt.*Reconcile it manually/u,
+    );
+  } finally {
+    await rm(work.root, { recursive: true, force: true });
+  }
+});
+
+test('exact Discord decision is atomic and never publishes the approved preview', async () => {
+  const work = await workspace();
+  const renderSha256 = await hashMediaFile(work.renderPath);
+  const exactManifest = manifest(work.renderPath, renderSha256);
+  const publicationStore = createStore();
+  const publication = {
+    id: 'clip-preview-1234567890abcdef',
+    video_id: 'clip-video-id',
+    external_id: 'youtube-1',
+    preview_url: 'https://youtube.com/shorts/youtube-1',
+    status: 'review',
+    visibility: 'unlisted',
+    metadata: {
+      workflow_state: 'preview_ready',
+      clipping_review: {
+        manifest_sha256: '1'.repeat(64),
+        render_sha256: renderSha256,
+      },
+    },
+  };
+  publicationStore.state.publications.set(publication.id, publication);
+  const { task } = buildClippingPreviewReview({
+    manifest: exactManifest,
+    publication,
+    video: { id: 'clip-video-id' },
+    uploadReceiptPath: '/receipt.json',
+    uploadReceiptSha256: '2'.repeat(64),
+    discordMessageId: 'message-1',
+    submittedAt: NOW.toISOString(),
+  });
+  task.clipping_publication_review.manifest_sha256 = '1'.repeat(64);
+  const campaign = {
+    id: CAMPAIGN_ID,
+    revision_hash: REVISION,
+    status: 'accepted',
+    marketplace_key: 'content-rewards',
+    external_campaign_id: 'campaign-1',
+  };
+  const campaignStore = {
+    async getCampaignRevision() { return campaign; },
+    async getLatestCampaignRevision() { return campaign; },
+  };
+  const decision = {
+    decision: 'approve',
+    actor: 'Operator',
+    actorId: 'operator-1',
+    channelId: '1581993003495587911',
+    messageId: 'message-1',
+    interactionId: 'interaction-1',
+  };
+  try {
+    const result = await persistClippingPreviewDecision({
+      task,
+      decision,
+      publicationStore,
+      campaignStore,
+      now: NOW,
+    });
+    assert.equal(result.publication.metadata.workflow_state, 'preview_approved');
+    assert.equal(result.publication.status, 'preview_approved');
+    assert.equal(result.publication.visibility, 'unlisted');
+    assert.equal(result.publication.published_at, undefined);
+    await assert.rejects(
+      () => persistClippingPreviewDecision({ task, decision, publicationStore, campaignStore, now: NOW }),
+      /already approved/u,
+    );
+  } finally {
+    await rm(work.root, { recursive: true, force: true });
+  }
+});

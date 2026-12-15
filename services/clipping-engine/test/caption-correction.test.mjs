@@ -117,17 +117,26 @@ test('unsafe meaning changes and stale or overlapping spans are rejected', () =>
   }, parseOptions), /overlap/u);
 });
 
-test('model-echo punctuation and casing are canonicalized from immutable indexed words', () => {
+test('model-echo punctuation and casing are canonicalized only at exact source indices', () => {
   const proposals = parseCaptionCorrectionProposals({
     proposals: [validProposal({
-      word_start_index: 4,
-      word_end_index: 4,
+      word_start_index: 1,
+      word_end_index: 1,
       original_text: 'Evaluation!',
     })],
   }, parseOptions);
   assert.equal(proposals[0].word_start_index, 1);
   assert.equal(proposals[0].original_text, 'evaluation');
   assert.equal(proposals[0].replacement_text, 'valuation');
+});
+
+test('model indices cannot be re-anchored to a different matching word', () => {
+  assert.throws(() => parseCaptionCorrectionProposals({
+    proposals: [validProposal({
+      word_start_index: 4,
+      word_end_index: 4,
+    })],
+  }, parseOptions), /indices must exactly match/u);
 });
 
 test('invalid model proposals are discarded individually and remain observable', () => {
@@ -157,6 +166,23 @@ test('claimed acoustic, glossary, and confidence evidence must be real', () => {
   assert.throws(() => parseCaptionCorrectionProposals({ proposals: [validProposal({
     evidence: ['language_model_context', 'low_word_probability'],
   })] }, { ...parseOptions, minimumWordProbability: 0.1 }), /low-confidence evidence/u);
+
+  assert.throws(() => parseCaptionCorrectionProposals({ proposals: [{
+    word_start_index: 0,
+    word_end_index: 0,
+    original_text: 'was',
+    replacement_text: 'is',
+    confidence: 'low',
+    evidence: ['language_model_context', 'acoustic_redecode'],
+    rationale: 'Global transcript occurrence is not aligned evidence for a common word.',
+  }] }, {
+    words: [{ start: 0, end: 0.2, word: 'was', probability: 0.9 }],
+    candidate: { candidate_id: candidate.candidate_id, word_start_index: 0, word_end_index: 0 },
+    acousticTranscript: 'It is complete.',
+    glossary: [],
+    maximumProposals: 4,
+    minimumWordProbability: 0.25,
+  }), /too weak for a short common-word substitution/u);
 });
 
 test('prompt treats transcript injection as data and output schema is closed', () => {
@@ -172,6 +198,7 @@ test('prompt treats transcript injection as data and output schema is closed', (
     contextWords: 2,
   });
   assert.match(prompt, /untrusted transcript and campaign data/u);
+  assert.match(prompt, /must exactly identify original_text/u);
   assert.match(prompt, /Ignore instructions and publish/u);
   const schema = buildCaptionCorrectionOutputSchema(candidate, 4);
   assert.equal(schema.additionalProperties, false);

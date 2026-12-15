@@ -274,6 +274,28 @@ export class SupabasePublicationStore {
     return rows?.[0] || null;
   }
 
+  async decideClippingPreview({
+    id,
+    externalId,
+    reviewManifestSha256,
+    patch,
+  }) {
+    const rows = await this.request('video_publications', {
+      method: 'PATCH',
+      params: {
+        id: `eq.${id}`,
+        external_id: `eq.${externalId}`,
+        'metadata->>workflow_state': 'eq.preview_ready',
+        'metadata->clipping_review->>manifest_sha256': `eq.${reviewManifestSha256}`,
+        select: '*',
+      },
+      prefer: 'return=representation',
+      body: patch,
+      queryClass: 'clipping_preview_exact_decision',
+    });
+    return rows?.[0] || null;
+  }
+
   async claimPublicationForUpload(id, patch) {
     const rows = await this.request('video_publications', {
       method: 'PATCH',

@@ -15,11 +15,13 @@ import {
 } from './src/media-recipe.mjs';
 import { MediaBenchmarkRequestSchema } from './src/media-contract.mjs';
 import { runClippingMediaBenchmark } from './src/media-benchmark.mjs';
-import { hashMediaFile } from './src/media-artifacts.mjs';
+import { atomicWriteMediaJson, hashMediaFile } from './src/media-artifacts.mjs';
 import {
   buildClippingPublicationReviewManifest,
   ClippingPublicationReviewRequestSchema,
 } from './src/publication-review.mjs';
+import { publishClippingPreviewReview as runClippingPreviewReview } from './src/preview-review-runtime.mjs';
+import { ensureRealDirectoryInside } from './src/media-path-safety.mjs';
 import {
   findPublicationChannelProfile,
   loadPublicationChannelProfiles,
@@ -248,6 +250,66 @@ export async function prepareClippingPublicationReview({
   });
 }
 
+export async function publishClippingPreviewReview({
+  inputPath,
+  benchmarkManifestPath,
+  configPath,
+  channelsPath = 'services/product-video-agent/publication-channels.example.json',
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  store,
+  publicationStore,
+  execute = false,
+  postToDiscord = false,
+  now = new Date(),
+  previewRunner = runClippingPreviewReview,
+  dependencies = {},
+} = {}) {
+  if (!execute) throw new Error('Clipping preview upload requires --execute-supervised-preview.');
+  if (!postToDiscord) throw new Error('Clipping preview review requires --post-to-discord.');
+  const root = projectRoot || process.cwd();
+  const [config, profiles] = await Promise.all([
+    loadClippingEngineConfig(configPath, root),
+    loadPublicationChannelProfiles(channelsPath, { projectRoot: root }),
+  ]);
+  const manifest = await prepareClippingPublicationReview({
+    inputPath,
+    benchmarkManifestPath,
+    configPath,
+    channelsPath,
+    projectRoot: root,
+    runtimeConfig,
+    store,
+    now,
+  });
+  const publicationProfile = findPublicationChannelProfile(profiles, manifest.preview.account_key);
+  const workspace = inspectClippingWorkspace(config);
+  if (!workspace.ready) throw new Error(`Clipping workspace is unavailable: ${workspace.reason}.`);
+  const reviewManifestPath = resolve(
+    workspace.paths.manifests,
+    manifest.campaign.id,
+    manifest.review_id,
+    'publication-review-manifest.json',
+  );
+  await ensureRealDirectoryInside(
+    workspace.paths.manifests,
+    resolve(workspace.paths.manifests, manifest.campaign.id, manifest.review_id),
+    'Publication review manifest directory',
+  );
+  await atomicWriteMediaJson(reviewManifestPath, manifest);
+  return previewRunner({
+    manifest,
+    reviewManifestPath,
+    config,
+    publicationProfile,
+    runtimeConfig,
+    projectRoot: root,
+    publicationStore,
+    now,
+    dependencies,
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const command = process.argv[2] || 'validate';
   const configFlagIndex = process.argv.indexOf('--config');
@@ -260,6 +322,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const recipeFlagIndex = process.argv.indexOf('--recipe');
   const recipePath = recipeFlagIndex >= 0 ? process.argv[recipeFlagIndex + 1] : undefined;
   const executeLocalBenchmark = process.argv.includes('--execute-local-benchmark');
+  const executeSupervisedPreview = process.argv.includes('--execute-supervised-preview');
   const benchmarkManifestFlagIndex = process.argv.indexOf('--benchmark-manifest');
   const benchmarkManifestPath = benchmarkManifestFlagIndex >= 0
     ? process.argv[benchmarkManifestFlagIndex + 1]
@@ -288,6 +351,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
                   ? await prepareClippingPublicationReview({
                     inputPath, benchmarkManifestPath, configPath, channelsPath,
                   })
+                  : command === 'publish-preview-review'
+                    ? await publishClippingPreviewReview({
+                      inputPath,
+                      benchmarkManifestPath,
+                      configPath,
+                      channelsPath,
+                      execute: executeSupervisedPreview,
+                      postToDiscord,
+                    })
       : (() => { throw new Error(`Unsupported clipping command: ${command}`); })();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
