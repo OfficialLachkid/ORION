@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
+import { loadClippingEngineConfig } from '../src/config.mjs';
+import { runInspectionJoinWorkerOnce } from '../src/inspection-join-worker.mjs';
+
+async function fixture() {
+  const config = await loadClippingEngineConfig();
+  const marketplace = config.marketplaces.find((item) => item.key === 'content-rewards');
+  const policyRevision = createMarketplacePermissionRevision(marketplace, 'inspection_join');
+  return { config, policyRevision };
+}
+
+test('inspection worker claims only join jobs and completes verified readback', async () => {
+  const { config, policyRevision } = await fixture();
+  const calls = [];
+  const job = {
+    id: 'job-id',
+    job_type: 'join_campaign_for_inspection',
+    status: 'running',
+    claim_token: 'claim-token',
+    idempotency_key: 'idempotency-key',
+    input_ref: {
+      marketplace_key: 'content-rewards',
+      campaign_url: 'https://contentrewards.com/c/campaigns/example',
+      access_mode: 'open',
+      policy_revision: policyRevision,
+      search_profile_keys: [],
+    },
+  };
+  const store = {
+    claimClippingJobsByType: async (input) => {
+      calls.push(['claim', input]);
+      return [job];
+    },
+    completeClaimedJob: async (input) => calls.push(['complete', input]),
+    markClaimedJobForReview: async (input) => calls.push(['review', input]),
+  };
+  const result = await runInspectionJoinWorkerOnce({
+    config,
+    runtimeConfig: { env: {} },
+    store,
+    joinCampaign: async ({ intent }) => {
+      assert.equal(intent, job);
+      return { status: 'joined_and_verified', receipt: { readback_status: 'joined_and_verified' } };
+    },
+  });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(calls[0][1].jobTypes, ['join_campaign_for_inspection']);
+  assert.equal(calls[1][0], 'complete');
+  assert.equal(calls.some(([type]) => type === 'review'), false);
+});
+
+test('ambiguous join outcomes enter durable review without retry', async () => {
+  const { config, policyRevision } = await fixture();
+  const calls = [];
+  const store = {
+    claimClippingJobsByType: async () => [{
+      id: 'job-id',
+      status: 'running',
+      claim_token: 'claim-token',
+      input_ref: {
+        marketplace_key: 'content-rewards',
+        campaign_url: 'https://contentrewards.com/c/campaigns/example',
+        access_mode: 'open',
+        policy_revision: policyRevision,
+      },
+    }],
+    completeClaimedJob: async () => calls.push('complete'),
+    markClaimedJobForReview: async (input) => calls.push(input),
+  };
+  const result = await runInspectionJoinWorkerOnce({
+    config,
+    runtimeConfig: { env: {} },
+    store,
+    joinCampaign: async () => ({
+      status: 'ambiguous_after_attempt',
+      receipt: { readback_status: 'ambiguous_after_attempt' },
+    }),
+  });
+  assert.equal(result.status, 'review');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].error, /no automatic retry/u);
+});
+
+test('typed claim migration atomically filters job types and limits service-role execution', async () => {
+  const sql = await readFile(
+    new URL('../../../supabase/migrations/20261216_add_typed_orion_job_claim.sql', import.meta.url),
+    'utf8',
+  );
+  assert.match(sql, /job_type = any\(p_job_types\)/u);
+  assert.match(sql, /for update skip locked/u);
+  assert.match(sql, /revoke all .*from public, anon, authenticated/isv);
+  assert.match(sql, /grant execute .*to service_role/isv);
+});

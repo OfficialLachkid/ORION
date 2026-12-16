@@ -22,6 +22,12 @@ import {
 } from './src/publication-review.mjs';
 import { publishClippingPreviewReview as runClippingPreviewReview } from './src/preview-review-runtime.mjs';
 import { createMarketplacePermissionRevision } from './src/automation-policy.mjs';
+import { runContentRewardsDiscovery } from './src/content-rewards-browser.mjs';
+import {
+  routeDiscoveredCampaigns,
+  scoreDiscoveredCampaignCardPriority,
+} from './src/campaign-discovery.mjs';
+import { runInspectionJoinWorkerOnce } from './src/inspection-join-worker.mjs';
 import { normalizeMarketplaceSubmissionRequest } from './src/marketplace-submission-contract.mjs';
 import { resolveMarketplaceSubmissionAdapter } from './src/marketplace-submission-registry.mjs';
 import { ensureRealDirectoryInside } from './src/media-path-safety.mjs';
@@ -29,6 +35,95 @@ import {
   findPublicationChannelProfile,
   loadPublicationChannelProfiles,
 } from '../product-video-agent/src/publication-channels.mjs';
+
+export async function discoverClippingCampaigns({
+  configPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  marketplaceKey = 'content-rewards',
+  execute = false,
+  includeDisabledProfiles = false,
+  discoveryRunner = runContentRewardsDiscovery,
+} = {}) {
+  if (!execute) {
+    throw new Error('Campaign discovery requires --execute-supervised-discovery.');
+  }
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  const marketplace = config.marketplaces.find((item) => item.key === marketplaceKey);
+  if (!marketplace) throw new Error(`Unknown clipping marketplace: ${marketplaceKey}`);
+  const searchProfiles = config.search_profiles.filter(
+    (profile) => includeDisabledProfiles || profile.enabled,
+  );
+  if (searchProfiles.length === 0) {
+    throw new Error('No clipping search profiles are enabled for discovery.');
+  }
+  const expectedRevision = createMarketplacePermissionRevision(marketplace, 'discovery');
+  const discovery = await discoveryRunner({
+    marketplace,
+    searchProfile: null,
+    expectedRevision,
+    env: runtimeConfig.env,
+    cwd: root,
+    limit: config.budgets.max_candidates_per_run,
+  });
+  if (discovery.status !== 'discovered') {
+    return {
+      schema: 'orion-clipping-campaign-discovery.v1',
+      status: discovery.status,
+      discovered_count: discovery.candidates?.length || 0,
+      candidates: [],
+      scan: discovery.scan || null,
+    };
+  }
+  const deterministic = routeDiscoveredCampaigns({
+    candidates: discovery.candidates,
+    searchProfiles,
+    includeDisabled: true,
+    limit: config.budgets.max_candidates_per_run,
+  });
+  const ranked = deterministic
+    .map((candidate) => ({
+      candidate,
+      priority: scoreDiscoveredCampaignCardPriority(candidate),
+    }))
+    .filter((item) => item.priority.eligible)
+    .sort((left, right) => right.priority.priority_score - left.priority.priority_score
+      || left.candidate.source_url.localeCompare(right.candidate.source_url));
+  return {
+    schema: 'orion-clipping-campaign-discovery.v1',
+    status: 'ranked_for_read_only_inspection',
+    marketplace_key: marketplace.key,
+    discovered_count: discovery.candidates.length,
+    exact_topic_routed_count: deterministic.filter((candidate) => candidate.routes.length > 0).length,
+    ranked_count: ranked.length,
+    model_used: false,
+    model_stage: 'after_read_only_detail_or_joined_evidence',
+    scan: discovery.scan || null,
+    candidates: ranked.map(({ candidate, priority }, index) => ({
+      rank: index + 1,
+      source_url: candidate.source_url,
+      title: candidate.title,
+      access_mode: candidate.access_mode,
+      routes: candidate.routes,
+      priority,
+    })),
+  };
+}
+
+export async function executeClippingInspectionJoin({
+  configPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  execute = false,
+  store,
+  workerRunner = runInspectionJoinWorkerOnce,
+} = {}) {
+  if (!execute) throw new Error('Inspection join worker requires --execute-inspection-join.');
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  return workerRunner({ config, runtimeConfig, store, projectRoot: root });
+}
 
 export async function validateClippingEngine(options = {}) {
   const config = await loadClippingEngineConfig(options.configPath, options.projectRoot);
@@ -362,6 +457,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const recipePath = recipeFlagIndex >= 0 ? process.argv[recipeFlagIndex + 1] : undefined;
   const executeLocalBenchmark = process.argv.includes('--execute-local-benchmark');
   const executeSupervisedPreview = process.argv.includes('--execute-supervised-preview');
+  const executeSupervisedDiscovery = process.argv.includes('--execute-supervised-discovery');
+  const executeInspectionJoin = process.argv.includes('--execute-inspection-join');
+  const includeDisabledProfiles = process.argv.includes('--include-disabled-profiles');
   const benchmarkManifestFlagIndex = process.argv.indexOf('--benchmark-manifest');
   const benchmarkManifestPath = benchmarkManifestFlagIndex >= 0
     ? process.argv[benchmarkManifestFlagIndex + 1]
@@ -370,6 +468,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const channelsPath = channelsFlagIndex >= 0 ? process.argv[channelsFlagIndex + 1] : undefined;
   const result = command === 'validate'
     ? await validateClippingEngine({ configPath })
+    : command === 'discover-campaigns'
+      ? await discoverClippingCampaigns({
+        configPath,
+        execute: executeSupervisedDiscovery,
+        includeDisabledProfiles,
+      })
+    : command === 'inspection-join-once'
+      ? await executeClippingInspectionJoin({
+        configPath,
+        execute: executeInspectionJoin,
+      })
     : command === 'shortlist'
       ? await buildClippingCampaignShortlist({ inputPath, configPath })
       : command === 'inspect-campaign'

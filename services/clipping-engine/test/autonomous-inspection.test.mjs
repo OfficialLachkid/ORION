@@ -432,3 +432,25 @@ test('store enqueues one-attempt inspection joins and moves ambiguous writes to 
     policyRevision: 'policy-revision',
   }), /only be enqueued for open campaigns/u);
 });
+
+test('inspection workers claim only their exact durable job type', async () => {
+  const requests = [];
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) });
+      return { status: 200, ok: true, json: async () => [], text: async () => '' };
+    },
+  });
+  await store.claimClippingJobsByType({
+    workerId: 'inspection-worker',
+    jobTypes: ['join_campaign_for_inspection', 'join_campaign_for_inspection'],
+    limit: 1,
+  });
+  assert.match(requests[0].url, /claim_orion_jobs_by_type/u);
+  assert.deepEqual(requests[0].body.p_job_types, ['join_campaign_for_inspection']);
+  await assert.rejects(() => store.claimClippingJobsByType({
+    workerId: 'inspection-worker', jobTypes: [],
+  }), /at least one job type/u);
+});
