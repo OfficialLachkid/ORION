@@ -105,7 +105,12 @@ export const NICHE_ROTATION = [
   { key: 'plumbing', term: 'loodgieters' },
   { key: 'real_estate', term: 'makelaars' },
   { key: 'recruitment_agencies', term: 'recruitmentbureaus' },
-  { key: 'clinics', term: 'medisch centrum' },
+  // Removed 2026-12-16 (operator ask): 'clinics' / 'medisch centrum'
+  // surfaced huisarts and doktor practices in search results; those are
+  // not an outreach target. Visited-set entries for this key stay in
+  // rotation-state.json (harmless — peekNicheCity only reads keys
+  // currently in NICHE_ROTATION), and the domain-level dedup prevents
+  // re-emailing any clinic already reached.
   { key: 'liquor_stores', term: 'slijterijen' },
   { key: 'dakdekker', term: 'dakdekker' },
   { key: 'stukadoor', term: 'stukadoor' },
