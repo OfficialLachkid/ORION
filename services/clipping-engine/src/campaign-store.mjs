@@ -443,6 +443,29 @@ export class ClippingCampaignStore {
     return rows || [];
   }
 
+  async claimClippingJobsByType({ workerId, jobTypes, limit = 1, leaseSeconds = 900 }) {
+    const normalizedTypes = [...new Set((jobTypes || []).map((value) => String(value || '').trim()))]
+      .filter(Boolean);
+    if (normalizedTypes.length === 0) {
+      throw new Error('Typed clipping claims require at least one job type.');
+    }
+    const boundedLimit = Math.max(1, Math.min(25, Number(limit || 1)));
+    const rows = await this.request(
+      `/rest/v1/rpc/claim_orion_jobs_by_type?select=${CLAIMED_JOB_PROJECTION}`,
+      {
+        method: 'POST',
+        body: {
+          p_namespace: 'clipping',
+          p_worker_id: workerId,
+          p_job_types: normalizedTypes,
+          p_limit: boundedLimit,
+          p_lease_seconds: leaseSeconds,
+        },
+      },
+    );
+    return rows || [];
+  }
+
   async completeClaimedJob({ jobId, claimToken, outputRef = {}, receipt = {} }) {
     return this.request('/rest/v1/rpc/complete_orion_job', {
       method: 'POST',

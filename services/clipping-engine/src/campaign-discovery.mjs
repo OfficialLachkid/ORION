@@ -157,6 +157,109 @@ export function scoreDiscoveredCampaignForInspection(candidate) {
   return { score: Math.min(100, score), signals, eligible: true };
 }
 
+function parseCompactNumber(value) {
+  const match = String(value || '').replace(/,/gu, '').trim().match(/^(\d+(?:\.\d+)?)([km])?$/iu);
+  if (!match) return null;
+  const multiplier = match[2]?.toLowerCase() === 'm'
+    ? 1_000_000
+    : match[2]?.toLowerCase() === 'k' ? 1_000 : 1;
+  return Number(match[1]) * multiplier;
+}
+
+export function extractVisibleCampaignEconomics(candidate) {
+  const text = `${candidate?.title || ''} ${candidate?.observed_text || ''}`
+    .replace(/[\u2066-\u2069]/gu, ' ');
+  const budgetMatch = text.match(/\$\s*([\d,.]+\s*[km]?)\s*\/\s*\$\s*([\d,.]+\s*[km]?)/iu);
+  const rateMatches = [...text.matchAll(/\$\s*([\d,.]+)\s*(?:[–-]\s*\$?\s*([\d,.]+))?\s*\/\s*1k/giu)];
+  const minimumViewsMatch = text.match(/paid\s+from\s+([\d,.]+\s*[km]?)\s+views?/iu);
+  const ageMatch = text.match(/(?:·|\s)(today|\d+\s*(?:d|w|mo))\b/iu);
+  const lastRate = rateMatches.at(-1);
+  const spent = parseCompactNumber(budgetMatch?.[1]);
+  const total = parseCompactNumber(budgetMatch?.[2]);
+  const rateMaximum = lastRate
+    ? Number(String(lastRate[2] || lastRate[1]).replace(/,/gu, ''))
+    : null;
+  return {
+    budget_spent: spent,
+    budget_total: total,
+    budget_remaining: Number.isFinite(spent) && Number.isFinite(total)
+      ? Math.max(0, total - spent)
+      : null,
+    rate_maximum_per_thousand: Number.isFinite(rateMaximum) ? rateMaximum : null,
+    minimum_views: parseCompactNumber(minimumViewsMatch?.[1]),
+    age_label: ageMatch?.[1]?.replace(/\s+/gu, '').toLowerCase() || null,
+  };
+}
+
+function freshnessBoost(ageLabel) {
+  if (ageLabel === 'today') return 10;
+  const match = String(ageLabel || '').match(/^(\d+)(d|w|mo)$/u);
+  if (!match) return 0;
+  const amount = Number(match[1]);
+  if (match[2] === 'd') return amount <= 7 ? 8 : amount <= 14 ? 5 : 2;
+  if (match[2] === 'w') return amount <= 2 ? 5 : amount <= 4 ? 3 : 1;
+  return amount <= 1 ? 2 : 0;
+}
+
+export function scoreDiscoveredCampaignPriority(candidate) {
+  const inspection = scoreDiscoveredCampaignForInspection(candidate);
+  if (!inspection.eligible) return { ...inspection, priority_score: 0, visible_economics: null };
+  const cardPriority = scoreDiscoveredCampaignCardPriority(candidate);
+  return {
+    ...inspection,
+    priority_score: Math.min(100, inspection.score + Math.floor(cardPriority.priority_score / 4)),
+    visible_economics: cardPriority.visible_economics,
+  };
+}
+
+export function scoreDiscoveredCampaignCardPriority(candidate) {
+  const economics = extractVisibleCampaignEconomics(candidate);
+  const signals = [];
+  let score = String(candidate?.title || '').trim() ? 30 : 0;
+  if (score > 0) signals.push('visible_title');
+  const freshness = freshnessBoost(economics.age_label) * 2;
+  if (freshness > 0) {
+    score += freshness;
+    signals.push('recent_campaign');
+  }
+  if (economics.rate_maximum_per_thousand >= 2) {
+    score += 20;
+    signals.push('strong_visible_rate');
+  } else if (economics.rate_maximum_per_thousand >= 1) {
+    score += 10;
+    signals.push('viable_visible_rate');
+  }
+  if (economics.budget_remaining >= 10_000) {
+    score += 20;
+    signals.push('large_visible_remaining_budget');
+  } else if (economics.budget_remaining >= 3_000) {
+    score += 14;
+    signals.push('moderate_visible_remaining_budget');
+  } else if (economics.budget_remaining >= 1_000) {
+    score += 8;
+    signals.push('visible_remaining_budget');
+  }
+  if (economics.minimum_views !== null && economics.minimum_views <= 1_000) {
+    score += 10;
+    signals.push('reachable_visible_view_floor');
+  } else if (economics.minimum_views !== null && economics.minimum_views <= 2_000) {
+    score += 6;
+    signals.push('experimental_visible_view_floor');
+  }
+  if (candidate?.routes?.length > 0) {
+    score += 5;
+    signals.push('exact_configured_topic_match');
+  }
+  const hasEconomicEvidence = economics.rate_maximum_per_thousand !== null
+    && economics.budget_remaining !== null;
+  return {
+    eligible: Boolean(String(candidate?.title || '').trim()) && hasEconomicEvidence,
+    signals,
+    priority_score: Math.min(100, score),
+    visible_economics: economics,
+  };
+}
+
 function modelOrderingBoost(assessment) {
   const fitScore = Number(assessment?.fit_score);
   if (!Number.isFinite(fitScore)) return 0;
