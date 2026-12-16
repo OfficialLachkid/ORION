@@ -59,6 +59,12 @@ import {
   publicClippingPreviewDecisionError,
 } from '../../clipping-engine/src/preview-decision.mjs';
 import {
+  isClippingPublishSubmitDecisionTask,
+  persistClippingPublishSubmitDecision,
+  publicClippingPublishSubmitDecisionError,
+} from '../../clipping-engine/src/publish-submit-decision.mjs';
+import { buildClippingPublishSubmitCard } from '../../clipping-engine/src/publish-submit-review.mjs';
+import {
   buildPokeQuizzDeleteTask,
   buildPokeQuizzFeedbackRegenerationTask,
   buildPokeQuizzPublicationReviewTask,
@@ -2145,7 +2151,10 @@ export async function runLiveDiscordBot(config) {
             result.decision.interactionId = payload.d.id || '';
             const isClippingCampaignDecision = isClippingCampaignDecisionTask(pendingApprovalTask);
             const isClippingPreviewDecision = isClippingPreviewDecisionTask(pendingApprovalTask);
-            const isClippingDecision = isClippingCampaignDecision || isClippingPreviewDecision;
+            const isClippingPublishSubmitDecision = isClippingPublishSubmitDecisionTask(pendingApprovalTask);
+            const isClippingDecision = isClippingCampaignDecision
+              || isClippingPreviewDecision
+              || isClippingPublishSubmitDecision;
             if (isClippingDecision) {
               await sendDiscordInteractionCallback(payload.d.id, payload.d.token, {
                 type: DISCORD_INTERACTION_CALLBACK_DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
@@ -2166,9 +2175,20 @@ export async function runLiveDiscordBot(config) {
               });
               result.decision.clippingPreviewDecisionPersisted = Boolean(previewDecision);
               result.decision.clippingPreviewCleanupRequired = previewDecision?.cleanupRequired === true;
+              const publishSubmitDecision = await persistClippingPublishSubmitDecision({
+                task: pendingApprovalTask,
+                decision: result.decision,
+                config,
+              });
+              result.decision.clippingPublishSubmitDecisionPersisted = Boolean(publishSubmitDecision);
+              result.decision.clippingPublishSubmitCleanupRequired = publishSubmitDecision?.cleanupRequired === true;
+              result.decision.clippingPublishSubmitManifest = publishSubmitDecision?.manifest || null;
+              result.decision.clippingPublishSubmitJobId = publishSubmitDecision?.job?.id || '';
             } catch (error) {
               const content = truncateMessage(
-                isClippingPreviewDecision
+                isClippingPublishSubmitDecision
+                  ? `Publish & Submit decision was not accepted: ${publicClippingPublishSubmitDecisionError(error)}`
+                  : isClippingPreviewDecision
                   ? `Clip decision was not accepted: ${publicClippingPreviewDecisionError(error)}`
                   : `Campaign decision was not accepted: ${publicClippingDecisionError(error)}`,
               );
@@ -2226,10 +2246,14 @@ export async function runLiveDiscordBot(config) {
             );
             const { interactionChannelId, approvalMessageId } = interactionApprovalOrigin;
 
-            if (result.decision.clippingDecisionPersisted || result.decision.clippingPreviewDecisionPersisted) {
+            if (result.decision.clippingDecisionPersisted
+                || result.decision.clippingPreviewDecisionPersisted
+                || result.decision.clippingPublishSubmitDecisionPersisted) {
               await editDiscordInteractionResponse(payload.d.application_id, payload.d.token, {
                 content: truncateMessage(
-                  result.decision.clippingPreviewDecisionPersisted
+                  result.decision.clippingPublishSubmitDecisionPersisted
+                    ? 'Exact Publish & Submit decision recorded; the durable worker is now responsible for execution.'
+                    : result.decision.clippingPreviewDecisionPersisted
                     ? 'Exact clip decision recorded in durable state.'
                     : 'Campaign decision recorded in durable state.',
                 ),
@@ -2249,15 +2273,35 @@ export async function runLiveDiscordBot(config) {
                   'GET'
                 );
 
+                const publishSubmitPayload = result.decision.clippingPublishSubmitDecisionPersisted
+                  ? buildClippingPublishSubmitCard({
+                    manifest: result.decision.clippingPublishSubmitManifest,
+                    status: result.decision.decision === 'approve'
+                      ? 'publish_submit_queued'
+                      : 'revision_requested',
+                    detail: result.decision.decision === 'approve'
+                      ? 'Approval is durable. ORION queued the exact publication and submission job.'
+                      : 'Publication remains unlisted. Operator feedback was recorded for revision.',
+                  })
+                  : null;
                 await sendDiscordApiRequest(
                   token,
                   `/channels/${interactionChannelId}/messages/${approvalMessageId}`,
                   {
-                    content: truncateMessage(
+                    content: publishSubmitPayload?.content ?? truncateMessage(
                       buildResolvedApprovalContent(currentMessage?.content, result.decision.decision, actorName)
                     ),
-                    components: buildResolvedApprovalButtons(result.decision.taskId, result.decision.decision),
-                    embeds: buildResolvedApprovalEmbeds(currentMessage?.embeds, result.decision.decision, result.decision.taskId),
+                    components: publishSubmitPayload?.components
+                      ?? buildResolvedApprovalButtons(result.decision.taskId, result.decision.decision),
+                    embeds: publishSubmitPayload?.embeds
+                      ?? buildResolvedApprovalEmbeds(
+                        currentMessage?.embeds,
+                        result.decision.decision,
+                        result.decision.taskId,
+                      ),
+                    ...(publishSubmitPayload?.allowed_mentions
+                      ? { allowed_mentions: publishSubmitPayload.allowed_mentions }
+                      : {}),
                   },
                   'PATCH'
                 );
@@ -3072,6 +3116,40 @@ export async function runLiveDiscordBot(config) {
     pendingTasks.delete(decision.taskId);
     removePersistedPendingTask(config, decision.taskId);
     const approvalWaitMs = computeElapsedMs(pendingTask?.submitted_at);
+
+    if (isClippingPublishSubmitDecisionTask(pendingTask)) {
+      if (decision.clippingPublishSubmitDecisionPersisted !== true) {
+        throw new Error('Clipping Publish & Submit decision was not durably persisted.');
+      }
+      const accepted = decision.decision === 'approve';
+      recordTaskStateChange(pendingTask, accepted ? 'approved' : 'rejected', {
+        approvalWaitMs,
+      });
+      await fanOutOutboundEvents(token, config, [{
+        channelKey: 'clipping',
+        type: 'clipping_publish_submit_decision',
+        body: accepted
+          ? `${decision.taskId} was approved. The exact Publish & Submit job is durably queued.`
+          : `${decision.taskId} received revision feedback. The YouTube preview remains unlisted.`,
+        metadata: {
+          taskId: decision.taskId,
+          status: accepted ? 'publish_submit_queued' : 'revision_requested',
+          jobId: decision.clippingPublishSubmitJobId || '',
+          campaignId: pendingTask.clipping_publish_submit.campaign_id,
+          revisionHash: pendingTask.clipping_publish_submit.revision_hash,
+          publicationId: pendingTask.clipping_publish_submit.publication_id,
+          youtubeVideoId: pendingTask.clipping_publish_submit.youtube_video_id,
+          approvalManifestSha256: pendingTask.clipping_publish_submit.manifest_sha256,
+          actor: decision.actor || '',
+          actorId: decision.actorId || '',
+          reason: decision.reason || '',
+          cleanupRequired: decision.clippingPublishSubmitCleanupRequired === true,
+          publicationExecuted: false,
+          marketplaceSubmissionExecuted: false,
+        },
+      }], trackedTaskMessages);
+      return;
+    }
 
     if (isClippingPreviewDecisionTask(pendingTask)) {
       if (decision.clippingPreviewDecisionPersisted !== true) {

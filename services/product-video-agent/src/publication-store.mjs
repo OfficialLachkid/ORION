@@ -296,6 +296,28 @@ export class SupabasePublicationStore {
     return rows?.[0] || null;
   }
 
+  async decideClippingPublishSubmit({
+    id,
+    externalId,
+    approvalManifestSha256,
+    patch,
+  }) {
+    const rows = await this.request('video_publications', {
+      method: 'PATCH',
+      params: {
+        id: `eq.${id}`,
+        external_id: `eq.${externalId}`,
+        'metadata->>workflow_state': 'eq.preview_ready',
+        'metadata->clipping_publish_submit->>manifest_sha256': `eq.${approvalManifestSha256}`,
+        select: '*',
+      },
+      prefer: 'return=representation',
+      body: patch,
+      queryClass: 'clipping_publish_submit_exact_decision',
+    });
+    return rows?.[0] || null;
+  }
+
   async claimPublicationForUpload(id, patch) {
     const rows = await this.request('video_publications', {
       method: 'PATCH',

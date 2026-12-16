@@ -341,12 +341,17 @@ test('publish-and-submit enqueue is idempotent and binds exact campaign, publica
     publicationExternalId: '4wGrQmL6QCA',
     submissionRequestSha256: 'd'.repeat(64),
     formFingerprint: 'e'.repeat(64),
+    approvalManifestPath: '/Volumes/T7/ORION/clipping/manifests/approval.json',
     approvalManifestSha256: 'f'.repeat(64),
+    discordThreadId: '1581993003495587911',
+    discordMessageId: 'message-1',
   });
   const body = JSON.parse(requests[0].options.body)[0];
   assert.equal(body.job_type, 'publish_and_submit_clip');
   assert.equal(body.max_attempts, 1);
   assert.equal(body.input_ref.publication_id, 'clip-preview-1370e766e4d9a673');
+  assert.equal(body.input_ref.approval_manifest_path, '/Volumes/T7/ORION/clipping/manifests/approval.json');
+  assert.equal(body.input_ref.discord_message_id, 'message-1');
   assert.match(requests[0].url, /on_conflict=namespace,idempotency_key/u);
 });
 

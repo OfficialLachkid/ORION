@@ -385,7 +385,10 @@ export class ClippingCampaignStore {
     publicationExternalId,
     submissionRequestSha256,
     formFingerprint,
+    approvalManifestPath,
     approvalManifestSha256,
+    discordThreadId,
+    discordMessageId,
     contractRevision = PUBLISH_SUBMIT_CONTRACT_REVISION,
     priority = 100,
   }) {
@@ -396,7 +399,10 @@ export class ClippingCampaignStore {
       publication_external_id: publicationExternalId,
       submission_request_sha256: submissionRequestSha256,
       form_fingerprint: formFingerprint,
+      approval_manifest_path: approvalManifestPath,
       approval_manifest_sha256: approvalManifestSha256,
+      discord_thread_id: discordThreadId,
+      discord_message_id: discordMessageId,
       contract_revision: contractRevision,
     };
     const inputRevision = createJobInputRevision(inputRef);
