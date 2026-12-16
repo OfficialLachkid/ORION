@@ -316,3 +316,92 @@ test('extension approval stays a planning handoff until a versioned recipe is su
   assert.equal(result.generationJobPath, null);
   assert.equal(handoff.generation_enqueued, false);
 });
+
+test('monitor and reject decisions flag deleteMessage so the bot removes the stale card from the channel', async () => {
+  // When the research pipeline re-upserts the same recommendation_id a
+  // week later (new market signals, same concept), a fresh card is
+  // posted. If the old monitor/reject card is still visible, the
+  // operator can click the wrong one. Delete the card on those two
+  // outcomes so only the latest card is ever on screen.
+  const opportunity = JSON.parse(await readFile(
+    resolve(process.cwd(), 'services/digital-asset-engine/fixtures/sci-fi-plasma-rifle.opportunity.json'),
+    'utf8',
+  ));
+  const evidenceHash = 'd'.repeat(64);
+  const baseStore = (decisionCode) => ({
+    async getRecommendation() {
+      return {
+        recommendation_id: 'monitored-pack', evidence_hash: evidenceHash, status: 'awaiting_review',
+        discord_channel_id: 'channel-1', discord_message_id: 'message-1',
+        recommendation: {
+          schema_version: '1.0', recommendation_id: 'monitored-pack', simulation: false,
+          action: 'new_product', existing_product_slug: null,
+          title: 'Monitored Pack', summary: 'Early signals.', rationale: ['Two listings.'],
+          confidence: 55, evidence_ids: ['11111111-1111-4111-8111-111111111111'], opportunity,
+        },
+      };
+    },
+    async insertReview() {}, async updateRecommendation() {},
+  });
+  const baseInteraction = (decisionCode) => ({
+    id: `interaction-${decisionCode}`, type: 3, guild_id: 'guild-1', channel_id: 'channel-1',
+    member: { user: { id: 'operator-1' }, roles: [] }, message: { id: 'message-1' },
+    data: { custom_id: `dar|${decisionCode}|monitored-pack|${evidenceHash.slice(0, 16)}` },
+  });
+  const config = {
+    guildId: 'guild-1', operatorUserIds: ['operator-1'], operatorRoleId: '',
+    env: { DIGITAL_ASSET_RESEARCH_ARCHIVE_ROOT: '/tmp/orion-research-decision-tests' },
+  };
+  const monitored = await recordResearchReviewDecision({
+    store: baseStore('m'), config, interaction: baseInteraction('m'),
+  });
+  assert.equal(monitored.review.decision, 'monitor');
+  assert.equal(monitored.deleteMessage, true);
+  assert.equal(monitored.messagePatch, null);
+  const rejected = await recordResearchReviewDecision({
+    store: baseStore('r'), config, interaction: baseInteraction('r'),
+  });
+  assert.equal(rejected.review.decision, 'reject');
+  assert.equal(rejected.deleteMessage, true);
+  assert.equal(rejected.messagePatch, null);
+});
+
+test('approve decisions keep the card as an audit trail (no deleteMessage, carries status content)', async () => {
+  const root = await mkdtemp(resolve(tmpdir(), 'orion-research-approve-audit-'));
+  const opportunity = JSON.parse(await readFile(
+    resolve(process.cwd(), 'services/digital-asset-engine/fixtures/sci-fi-plasma-rifle.opportunity.json'),
+    'utf8',
+  ));
+  const evidenceHash = 'e'.repeat(64);
+  const store = {
+    async getRecommendation() {
+      return {
+        recommendation_id: 'approved-pack', evidence_hash: evidenceHash, status: 'awaiting_review',
+        discord_channel_id: 'channel-1', discord_message_id: 'message-1',
+        recommendation: {
+          schema_version: '1.0', recommendation_id: 'approved-pack', simulation: false,
+          action: 'new_product', existing_product_slug: null,
+          title: 'Approved Pack', summary: 'Ready.', rationale: ['Two listings.'],
+          confidence: 55, evidence_ids: ['11111111-1111-4111-8111-111111111111'], opportunity,
+        },
+      };
+    },
+    async insertReview() {}, async updateRecommendation() {},
+  };
+  const result = await recordResearchReviewDecision({
+    store,
+    config: {
+      guildId: 'guild-1', operatorUserIds: ['operator-1'], operatorRoleId: '',
+      env: { DIGITAL_ASSET_RESEARCH_ARCHIVE_ROOT: root },
+    },
+    interaction: {
+      id: 'interaction-approve-audit', type: 3, guild_id: 'guild-1', channel_id: 'channel-1',
+      member: { user: { id: 'operator-1' }, roles: [] }, message: { id: 'message-1' },
+      data: { custom_id: `dar|a|approved-pack|${evidenceHash.slice(0, 16)}` },
+    },
+  });
+  assert.equal(result.deleteMessage, false);
+  assert.ok(result.messagePatch, 'approve must still patch the card with status content');
+  assert.deepEqual(result.messagePatch.components, []);
+  assert.match(result.messagePatch.content, /approved/iu);
+});

@@ -1776,15 +1776,35 @@ export async function runLiveDiscordBot(config) {
             if (error) return;
             const workerScheduled = !recorded.generationQueued
               || scheduleResearchGenerationWorker(recorded.generationJobPath);
-            await sendDiscordApiRequest(
-              token,
-              `/channels/${recorded.channelId}/messages/${recorded.messageId}`,
-              workerScheduled ? recorded.messagePatch : {
-                ...recorded.messagePatch,
-                content: 'Generation is durably queued, but the worker could not be started. No marketplace action occurred.',
-              },
-              'PATCH',
-            );
+            // Monitor and reject outcomes delete the original research
+            // card so the operator never confuses it with a later card
+            // that the research pipeline re-posts for the same
+            // recommendation_id. Approve keeps the card patched with
+            // link-only / status content as an audit trail.
+            if (recorded.deleteMessage) {
+              try {
+                await sendDiscordApiRequest(
+                  token,
+                  `/channels/${recorded.channelId}/messages/${recorded.messageId}`,
+                  undefined,
+                  'DELETE',
+                );
+              } catch (deleteError) {
+                process.stderr.write(
+                  `Could not delete resolved research card ${recorded.messageId}: ${deleteError.message}\n`,
+                );
+              }
+            } else {
+              await sendDiscordApiRequest(
+                token,
+                `/channels/${recorded.channelId}/messages/${recorded.messageId}`,
+                workerScheduled ? recorded.messagePatch : {
+                  ...recorded.messagePatch,
+                  content: 'Generation is durably queued, but the worker could not be started. No marketplace action occurred.',
+                },
+                'PATCH',
+              );
+            }
             return;
           }
 

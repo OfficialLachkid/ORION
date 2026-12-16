@@ -27,17 +27,20 @@ test('buildVideoMetricsMap returns empty object when the store lacks fetchAnalyt
   assert.deepEqual(map, {});
 });
 
-test('buildVideoMetricsMap picks the latest snapshot per publication', async () => {
+test('buildVideoMetricsMap selects the metrics jsonb column (not the non-existent views column) and picks the latest snapshot', async () => {
+  // Regression: selecting "views" directly hit Supabase 42703
+  // undefined_column on every poke-quizz publication review because
+  // views lives inside the metrics jsonb. The select now asks for
+  // metrics and the loop reads row.metrics.views.
   const calls = [];
   const store = {
     fetchAnalyticsSnapshotsByPublicationIds: async (ids, options) => {
       calls.push({ ids, options });
-      // Two publications, each with multiple snapshots at different times.
       return [
-        { publication_id: 'pub-a', captured_at: '2026-01-01T00:00:00Z', views: 100 },
-        { publication_id: 'pub-a', captured_at: '2026-02-01T00:00:00Z', views: 500 }, // latest
-        { publication_id: 'pub-b', captured_at: '2026-02-01T00:00:00Z', views: 200 }, // latest
-        { publication_id: 'pub-b', captured_at: '2026-01-15T00:00:00Z', views: 150 },
+        { publication_id: 'pub-a', captured_at: '2026-01-01T00:00:00Z', metrics: { views: 100 } },
+        { publication_id: 'pub-a', captured_at: '2026-02-01T00:00:00Z', metrics: { views: 500 } }, // latest
+        { publication_id: 'pub-b', captured_at: '2026-02-01T00:00:00Z', metrics: { views: 200 } }, // latest
+        { publication_id: 'pub-b', captured_at: '2026-01-15T00:00:00Z', metrics: { views: 150 } },
       ];
     },
   };
@@ -51,16 +54,16 @@ test('buildVideoMetricsMap picks the latest snapshot per publication', async () 
   });
   assert.equal(calls.length, 1, 'single batched fetch, not one per publication');
   assert.deepEqual(calls[0].ids.sort(), ['pub-a', 'pub-b']);
-  assert.equal(calls[0].options.select, 'publication_id,captured_at,views');
+  assert.equal(calls[0].options.select, 'publication_id,captured_at,metrics');
 });
 
 test('buildVideoMetricsMap filters out malformed rows (missing publication_id, negative or non-numeric views)', async () => {
   const store = {
     fetchAnalyticsSnapshotsByPublicationIds: async () => [
-      { publication_id: 'pub-a', captured_at: '2026-02-01T00:00:00Z', views: 500 },
-      { publication_id: '', captured_at: '2026-02-01T00:00:00Z', views: 999 },      // dropped: no id
-      { publication_id: 'pub-b', captured_at: '2026-02-01T00:00:00Z', views: -1 },  // dropped: negative views
-      { publication_id: 'pub-c', captured_at: '2026-02-01T00:00:00Z', views: 'NaN' }, // dropped: non-numeric
+      { publication_id: 'pub-a', captured_at: '2026-02-01T00:00:00Z', metrics: { views: 500 } },
+      { publication_id: '', captured_at: '2026-02-01T00:00:00Z', metrics: { views: 999 } },      // dropped: no id
+      { publication_id: 'pub-b', captured_at: '2026-02-01T00:00:00Z', metrics: { views: -1 } },  // dropped: negative views
+      { publication_id: 'pub-c', captured_at: '2026-02-01T00:00:00Z', metrics: { views: 'NaN' } }, // dropped: non-numeric
     ],
   };
   const map = await buildVideoMetricsMap(store, [
@@ -69,6 +72,18 @@ test('buildVideoMetricsMap filters out malformed rows (missing publication_id, n
     makePublication({ id: 'pub-c' }),
   ]);
   assert.deepEqual(map, { 'pub-a': { views: 500 } });
+});
+
+test('buildVideoMetricsMap still accepts the legacy flat row.views shape for callers that have not migrated yet', async () => {
+  // A defensive back-compat path: if any test fixture or legacy path
+  // still emits row.views directly, it must still work.
+  const store = {
+    fetchAnalyticsSnapshotsByPublicationIds: async () => [
+      { publication_id: 'pub-legacy', captured_at: '2026-02-01T00:00:00Z', views: 77 },
+    ],
+  };
+  const map = await buildVideoMetricsMap(store, [makePublication({ id: 'pub-legacy' })]);
+  assert.deepEqual(map, { 'pub-legacy': { views: 77 } });
 });
 
 test('buildVideoMetricsMap swallows a fetch error and returns {} (graceful degradation)', async () => {

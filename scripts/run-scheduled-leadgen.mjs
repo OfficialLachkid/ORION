@@ -105,7 +105,7 @@ export const NICHE_ROTATION = [
   { key: 'plumbing', term: 'loodgieters' },
   { key: 'real_estate', term: 'makelaars' },
   { key: 'recruitment_agencies', term: 'recruitmentbureaus' },
-  { key: 'clinics', term: 'medisch centrum' },
+  // 2026-12-16 removed: 'clinics' / 'medisch centrum' (surfaced huisarts/doktor).
   { key: 'liquor_stores', term: 'slijterijen' },
   { key: 'dakdekker', term: 'dakdekker' },
   { key: 'stukadoor', term: 'stukadoor' },
@@ -122,21 +122,13 @@ export const NICHE_ROTATION = [
   { key: 'kozijnen', term: 'kozijnen' },
   { key: 'airco_installateur', term: 'airco installateur' },
   { key: 'warmtepomp_installateur', term: 'warmtepomp installateur' },
-  // Removed 2026-09-05 (operator ask): schoonheidssalon,
-  // ongediertebestrijding, administratiekantoor, hypotheekadviseur,
-  // kinderdagverblijf. Existing visited-set entries for these keys stay
-  // in rotation-state.json (harmless — peekNicheCity only reads keys
-  // currently in NICHE_ROTATION). If they come back later, they'll
-  // resume from their preserved position without a fresh cycle.
-  //
-  // 2026-12-06 expansion (operator ask): 12 new niches targeting
-  // offerte-driven Dutch SMBs with likely weak/template-heavy sites.
-  // Each starts at LOCATION_ROTATION[0] on its first sweep because
-  // peekNicheCity falls back to an empty visited-set for unseen keys.
-  // Conceptual overlap with the existing installer/aannemer family is
-  // expected but domain-level dedup (ON CONFLICT (domain)) + the
-  // per-run skip-domains file mean the same business is scraped and
-  // emailed at most once regardless.
+  // 2026-09-05 removed: schoonheidssalon, ongediertebestrijding,
+  // administratiekantoor, hypotheekadviseur, kinderdagverblijf.
+  // Orphan visited-set entries are harmless — peekNicheCity only reads
+  // keys currently in NICHE_ROTATION; a later return resumes cleanly.
+  // 2026-12-06 expansion: 12 offerte-driven Dutch SMB niches. Conceptual
+  // overlap with the installer/aannemer family is fine — domain-level
+  // dedup + the per-run skip-domains file prevent double-scraping.
   { key: 'tegelzetter', term: 'tegelzetter' },
   { key: 'cv_installateur', term: 'cv installateur' },
   { key: 'zonnepanelen_installateur', term: 'zonnepanelen installateur' },
