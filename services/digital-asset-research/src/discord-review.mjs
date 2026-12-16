@@ -350,6 +350,14 @@ export async function recordResearchReviewDecision(options) {
     status: decision === 'approve_handoff' ? 'approved_handoff' : decision,
     decided_at: decidedAt,
   });
+  // Monitor and reject decisions leave the operator looking at a stale
+  // card whose only purpose was the now-resolved question. Worse, the
+  // research pipeline upserts recommendations by id, so a later run can
+  // post a FRESH card for the same recommendation_id and the operator
+  // sees both side-by-side with no clear signal which one to click.
+  // Delete the old card for those two outcomes. Approve keeps the card
+  // as an audit trail that tied the generated pack back to this review.
+  const deleteMessage = decision === 'monitor' || decision === 'reject';
   return {
     review,
     handoffPath,
@@ -357,14 +365,17 @@ export async function recordResearchReviewDecision(options) {
     generationQueued: Boolean(generationJob),
     channelId: row.discord_channel_id,
     messageId: row.discord_message_id,
-    messagePatch: {
-      components: [],
-      content: decision === 'approve_handoff'
-        ? generationJob
-          ? 'Research handoff approved. A durable local generation job was queued; marketplace staging remains blocked.'
-          : 'Extension handoff approved. No generation job was started because versioned extension recipes require a separate guarded workflow.'
-        : decision === 'monitor' ? 'Recommendation kept in monitoring.' : 'Recommendation rejected.',
-    },
+    deleteMessage,
+    messagePatch: deleteMessage
+      ? null
+      : {
+        components: [],
+        content: decision === 'approve_handoff'
+          ? generationJob
+            ? 'Research handoff approved. A durable local generation job was queued; marketplace staging remains blocked.'
+            : 'Extension handoff approved. No generation job was started because versioned extension recipes require a separate guarded workflow.'
+          : 'Recommendation decision recorded.',
+      },
   };
 }
 

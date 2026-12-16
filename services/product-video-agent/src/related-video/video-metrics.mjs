@@ -26,15 +26,26 @@ export async function buildVideoMetricsMap(store, publications = []) {
     return {};
   }
 
+  // `video_analytics` has columns publication_id, captured_at, metrics,
+  // raw_payload — `views` is a jsonb key inside metrics, not a column.
+  // The previous select ('publication_id,captured_at,views') logged a
+  // Supabase 42703 undefined_column every call. The .catch() swallowed
+  // it for the caller, but the server-side error ran 24h/day on every
+  // poke-quizz publication review and may have contributed to the
+  // 2026-12-16 Supabase disk I/O warnings.
   const rows = await store.fetchAnalyticsSnapshotsByPublicationIds(publishedIds, {
-    select: 'publication_id,captured_at,views',
+    select: 'publication_id,captured_at,metrics',
   }).catch(() => []);
 
   const latestByPublicationId = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {
     const publicationId = String(row?.publication_id || '').trim();
     if (!publicationId) continue;
-    const views = Number(row?.views);
+    // Tolerate both the new metrics.views path and the legacy flat
+    // row.views shape in case any caller or test still emits the old
+    // shape. Reject only non-numeric / negative values.
+    const rawViews = row?.metrics?.views ?? row?.views;
+    const views = Number(rawViews);
     if (!Number.isFinite(views) || views < 0) continue;
     const capturedAt = latestCapturedAtMs(row);
     const prior = latestByPublicationId.get(publicationId);

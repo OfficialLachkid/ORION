@@ -70,15 +70,32 @@ export async function enqueueResearchGenerationJob(options) {
   let existing = null;
   try { existing = JSON.parse(await readFile(path, 'utf8')); } catch (error) { if (error?.code !== 'ENOENT') throw error; }
   if (existing) {
-    if (existing.evidence_hash !== payload.evidence_hash
-      || existing.opportunity?.opportunity_id !== opportunity.opportunity_id) {
-      throw new Error('An incompatible generation job already exists for this recommendation.');
+    const sameEvidence = existing.evidence_hash === payload.evidence_hash
+      && existing.opportunity?.opportunity_id === opportunity.opportunity_id;
+    if (sameEvidence) {
+      return { path, job: existing, reused: true, jobHash: existing.job_hash };
     }
-    return { path, job: existing, reused: true, jobHash: existing.job_hash };
+    // Re-approval of the same recommendation_id with different evidence.
+    // The research pipeline upserts recommendations by id, so the second
+    // time the market signals cluster around the same concept, the row
+    // is reused with a new evidence_hash. A prior approval's stored job
+    // becomes stale — the Supabase row is the authoritative source and
+    // the new approval supersedes it. Refuse ONLY when a worker is
+    // actively holding the old job (running / waiting for a resource
+    // slot); otherwise overwrite so the operator is never blocked by
+    // completed, failed, or queued stale history.
+    const activeStatuses = new Set(['running', 'waiting_for_resources']);
+    if (activeStatuses.has(String(existing.status || ''))) {
+      throw new Error(
+        `An incompatible generation job for this recommendation is still ${existing.status}; `
+        + 'wait for it to complete or fail before re-approving.',
+      );
+    }
+    // Fall through to overwrite.
   }
   const job = { ...payload, job_hash: jobHash };
   await writeJsonAtomic(path, job);
-  return { path, job, reused: false, jobHash };
+  return { path, job, reused: Boolean(existing), jobHash };
 }
 
 async function updateResearchMessage(runtimeConfig, job, content, fetchImpl) {

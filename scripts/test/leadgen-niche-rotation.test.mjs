@@ -31,29 +31,35 @@ test('NICHE_ROTATION keys are safe as state-file JSON keys and directory-portabl
   assert.deepEqual(bad, [], `Non-snake_case niche keys: ${JSON.stringify(bad.map((n) => n.key))}`);
 });
 
-test('NICHE_ROTATION preserves the original 6 niches at positions 0-5 (existing state references these)', () => {
+test('NICHE_ROTATION preserves the original 5 niches at positions 0-4 (existing state references these)', () => {
   // Existing rotation-state.json files carry visited-set entries keyed
-  // by these six exact strings — reordering or renaming any of them
-  // would break the visited-set lookup on the next real sweep.
+  // by these exact strings — reordering or renaming any of them would
+  // break the visited-set lookup on the next real sweep. 'clinics' was
+  // the 5th original key (removed 2026-12-16 because 'medisch centrum'
+  // surfaced huisarts/doktor practices); orphaned visited-set entries
+  // for 'clinics' are safe because peekNicheCity only reads keys that
+  // are currently in NICHE_ROTATION.
   const originalKeys = [
     'electricians', 'plumbing', 'real_estate',
-    'recruitment_agencies', 'clinics', 'liquor_stores',
+    'recruitment_agencies', 'liquor_stores',
   ];
-  assert.deepEqual(NICHE_ROTATION.slice(0, 6).map((n) => n.key), originalKeys);
+  assert.deepEqual(NICHE_ROTATION.slice(0, 5).map((n) => n.key), originalKeys);
+  assert.ok(
+    !NICHE_ROTATION.some((n) => n.key === 'clinics'),
+    'clinics must not reappear in the rotation without an operator ask.',
+  );
 });
 
-test('NICHE_ROTATION currently ships 33 niches (post-2026-12-06 expansion)', () => {
+test('NICHE_ROTATION currently ships 32 niches (post-2026-12-16 clinics removal)', () => {
   // Regression guard: 21 after 2026-09-05 prune, +12 on 2026-12-06 for
-  // offerte-driven trades/services (tegelzetter, cv_installateur,
-  // zonnepanelen_installateur, laadpaal_installateur, badkamerspecialist,
-  // keukenspecialist, beveiligingsinstallateur, interieurbouwer,
-  // rolluiken_zonwering, autoschadeherstel, garagebedrijf,
-  // hondentrimsalon). Adjust in tandem with any deliberate
-  // expansion/prune; otherwise the sweep silently narrows or widens
-  // without an obvious diff signal.
+  // offerte-driven trades/services, -1 on 2026-12-16 ('clinics'
+  // removed because 'medisch centrum' surfaced huisarts/doktor
+  // practices which are not an outreach target). Adjust in tandem
+  // with any deliberate expansion/prune; otherwise the sweep silently
+  // narrows or widens without an obvious diff signal.
   assert.equal(
-    NICHE_ROTATION.length, 33,
-    `Expected exactly 33 niches after 2026-12-06 expansion; got ${NICHE_ROTATION.length}`,
+    NICHE_ROTATION.length, 32,
+    `Expected exactly 32 niches after 2026-12-16 clinics removal; got ${NICHE_ROTATION.length}`,
   );
 });
 
