@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.6",
+  "schema_version": "1.7",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -81,8 +81,21 @@
         }
       },
       "submission": {
-        "mode": "manual",
-        "authorization": "unverified"
+        "mode": "operator_authorized_browser",
+        "authorization": "operator_authorized",
+        "permission_evidence": {
+          "source_url": "https://contentrewards.com/terms",
+          "verified_at": "2026-12-15T16:30:00.000Z",
+          "expires_at": "2027-03-15T16:30:00.000Z",
+          "note": "The current Creator Terms describe creator-submitted social post URLs and linked read-only social accounts. No marketplace API is claimed; execution uses narrow operator-authorized browser automation after an exact Discord publication-and-submission approval."
+        },
+        "standing_authorization": {
+          "approved": true,
+          "approved_by": "operator",
+          "approved_at": "2026-12-15T17:30:00.000+01:00",
+          "revision": "content-rewards-submission-v1",
+          "note": "ORION may submit an exact approved public post URL to its exact accepted campaign, record intent before the click, verify the result, and stop for review on ambiguity. This does not authorize publication without the separate final Discord gate."
+        }
       },
       "discovery_settings": {
         "start_url": "https://contentrewards.com/c/discover",
@@ -105,6 +118,22 @@
         "max_depth": 2,
         "max_chars_per_page": 20000,
         "max_total_chars": 80000
+      },
+      "submission_settings": {
+        "campaign_url_template": "https://contentrewards.com/c/campaigns/{external_campaign_id}",
+        "submissions_url": "https://contentrewards.com/c/submissions",
+        "allowed_origins": [
+          "https://contentrewards.com",
+          "https://beta.contentrewards.com"
+        ],
+        "profile_dir_env": "CLIPPING_CONTENT_REWARDS_PROFILE_DIR",
+        "supported_platforms": [
+          "youtube_shorts",
+          "instagram_reels",
+          "tiktok"
+        ],
+        "recent_post_max_age_minutes": 30,
+        "max_runtime_seconds": 120
       }
     },
     {

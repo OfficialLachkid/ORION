@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import {
   buildYoutubeAudienceDeclarationUpdatePlan,
   buildYoutubeCommentInsertPlan,
+  buildYoutubePublishNowUpdatePlan,
   buildYoutubePreviewUploadPlan,
   buildYoutubeScheduleUpdatePlan,
 } from './youtube-publication.mjs';
@@ -213,6 +214,46 @@ export async function scheduleYoutubePublication({
   return {
     externalId: publication.external_id,
     scheduledFor: new Date(scheduledFor).toISOString(),
+    payload,
+  };
+}
+
+export async function publishYoutubeVideoNow({
+  externalId,
+  clientConfig,
+  refreshToken,
+  fetchImpl = globalThis.fetch,
+}) {
+  const videoId = String(externalId || '').trim();
+  if (!videoId) throw new Error('YouTube immediate publication requires a video id.');
+  const accessToken = await refreshYoutubeAccessToken(clientConfig, refreshToken, {
+    fetch: fetchImpl,
+    action: 'video_publish_now',
+  });
+  const requestPlan = buildYoutubePublishNowUpdatePlan(videoId);
+  const response = await fetchImpl(`${YOUTUBE_VIDEOS_ENDPOINT}?part=${requestPlan.part.join(',')}`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken.accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(requestPlan.body),
+  });
+  const { bodyText, payload } = await readJsonResponse(response);
+  if (!response.ok) {
+    if (isYoutubeQuotaExceededPayload(payload)) {
+      throw new YoutubeApiQuotaExceededError(
+        `YouTube API quota exceeded while publishing ${videoId}. Resets at midnight Pacific.`,
+        { status: response.status, bodyText },
+      );
+    }
+    throw new Error(`YouTube immediate publication failed (${response.status}): ${bodyText || 'no body'}`);
+  }
+  return {
+    externalId: videoId,
+    privacyStatus: String(payload?.status?.privacyStatus || 'public').toLowerCase(),
+    publishedAt: new Date().toISOString(),
     payload,
   };
 }

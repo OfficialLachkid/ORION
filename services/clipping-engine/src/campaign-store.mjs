@@ -67,6 +67,7 @@ const CLAIMED_JOB_PROJECTION = [
 
 export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v4';
 export const PRODUCTION_CONTRACT_REVISION = 'clipping-production-v1';
+export const PUBLISH_SUBMIT_CONTRACT_REVISION = 'clipping-publish-submit-v1';
 
 export class SupabaseQuotaError extends Error {
   constructor(message = 'Supabase quota or billing limit reached.') {
@@ -370,6 +371,54 @@ export class ClippingCampaignStore {
           input_revision: inputRevision,
           priority,
           max_attempts: 3,
+          input_ref: inputRef,
+        }],
+      },
+    );
+    return rows?.[0] || this.getJobByIdempotencyKey(idempotencyKey);
+  }
+
+  async enqueuePublishAndSubmit({
+    campaignId,
+    campaignRevisionHash,
+    publicationId,
+    publicationExternalId,
+    submissionRequestSha256,
+    formFingerprint,
+    approvalManifestSha256,
+    contractRevision = PUBLISH_SUBMIT_CONTRACT_REVISION,
+    priority = 100,
+  }) {
+    const inputRef = {
+      campaign_id: campaignId,
+      campaign_revision_hash: campaignRevisionHash,
+      publication_id: publicationId,
+      publication_external_id: publicationExternalId,
+      submission_request_sha256: submissionRequestSha256,
+      form_fingerprint: formFingerprint,
+      approval_manifest_sha256: approvalManifestSha256,
+      contract_revision: contractRevision,
+    };
+    const inputRevision = createJobInputRevision(inputRef);
+    const idempotencyKey = createJobIdempotencyKey({
+      namespace: 'clipping',
+      jobType: 'publish_and_submit_clip',
+      subjectId: publicationId,
+      inputRevision,
+    });
+    const rows = await this.request(
+      `/rest/v1/orion_jobs?on_conflict=namespace,idempotency_key&select=${JOB_PROJECTION}`,
+      {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates,return=representation',
+        body: [{
+          namespace: 'clipping',
+          job_type: 'publish_and_submit_clip',
+          subject_id: publicationId,
+          idempotency_key: idempotencyKey,
+          input_revision: inputRevision,
+          priority,
+          max_attempts: 1,
           input_ref: inputRef,
         }],
       },

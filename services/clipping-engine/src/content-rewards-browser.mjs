@@ -10,7 +10,7 @@ import {
   resolveLinkedEvidenceSettings,
 } from './linked-campaign-evidence.mjs';
 
-function parseJson(value) {
+export function parsePlaywrightCliJson(value) {
   try {
     return JSON.parse(String(value || '').trim());
   } catch {
@@ -18,7 +18,7 @@ function parseJson(value) {
   }
 }
 
-function defaultCliRunner(executable, args, options = {}) {
+export function runPlaywrightCli(executable, args, options = {}) {
   const result = spawnSync(executable, args, {
     encoding: 'utf8',
     timeout: Number(options.timeoutMs || 120_000),
@@ -241,7 +241,7 @@ export async function runContentRewardsInspection({
   expectedRevision,
   env = process.env,
   asOf = new Date(),
-  cliRunner = defaultCliRunner,
+  cliRunner = runPlaywrightCli,
   fsExists,
   cwd = process.cwd(),
 } = {}) {
@@ -281,8 +281,8 @@ export async function runContentRewardsInspection({
     if (!result.ok) {
       return { status: 'browser_run_failed', capability, error: result.stderr || result.stdout || result.error };
     }
-    const outer = parseJson(result.stdout) || {};
-    const payload = typeof outer.result === 'string' ? (parseJson(outer.result) || {}) : outer;
+    const outer = parsePlaywrightCliJson(result.stdout) || {};
+    const payload = typeof outer.result === 'string' ? (parsePlaywrightCliJson(outer.result) || {}) : outer;
     if (payload.status !== 'inspected') return { ...payload, capability };
 
     const linkedEvidenceSettings = resolveLinkedEvidenceSettings(marketplace);
@@ -299,9 +299,9 @@ export async function runContentRewardsInspection({
           '--json',
         ], { cwd, env, timeoutMs: 60_000 });
         if (!evidenceResult.ok) return { status: 'browser_run_failed' };
-        const evidenceOuter = parseJson(evidenceResult.stdout) || {};
+        const evidenceOuter = parsePlaywrightCliJson(evidenceResult.stdout) || {};
         return typeof evidenceOuter.result === 'string'
-          ? (parseJson(evidenceOuter.result) || { status: 'invalid_browser_result' })
+          ? (parsePlaywrightCliJson(evidenceOuter.result) || { status: 'invalid_browser_result' })
           : evidenceOuter;
       },
     });
@@ -347,7 +347,7 @@ export async function runContentRewardsDiscovery({
   expectedRevision,
   env = process.env,
   asOf = new Date(),
-  cliRunner = defaultCliRunner,
+  cliRunner = runPlaywrightCli,
   fsExists,
   cwd = process.cwd(),
   limit = 500,
@@ -404,8 +404,8 @@ export async function runContentRewardsDiscovery({
         error: result.stderr || result.stdout || result.error,
       };
     }
-    const outer = parseJson(result.stdout) || {};
-    const payload = typeof outer.result === 'string' ? (parseJson(outer.result) || {}) : outer;
+    const outer = parsePlaywrightCliJson(result.stdout) || {};
+    const payload = typeof outer.result === 'string' ? (parsePlaywrightCliJson(outer.result) || {}) : outer;
     return {
       status: String(payload.status || 'unknown'),
       candidates: Array.isArray(payload.candidates)
@@ -536,7 +536,7 @@ export async function runContentRewardsInspectionJoin({
   intent,
   env = process.env,
   asOf = new Date(),
-  cliRunner = defaultCliRunner,
+  cliRunner = runPlaywrightCli,
   fsExists = existsSync,
   cwd = process.cwd(),
 } = {}) {
@@ -578,8 +578,8 @@ export async function runContentRewardsInspectionJoin({
     if (!result.ok) {
       return { status: 'browser_run_failed', policy, error: result.stderr || result.stdout || result.error };
     }
-    const outer = parseJson(result.stdout) || {};
-    const payload = typeof outer.result === 'string' ? (parseJson(outer.result) || {}) : outer;
+    const outer = parsePlaywrightCliJson(result.stdout) || {};
+    const payload = typeof outer.result === 'string' ? (parsePlaywrightCliJson(outer.result) || {}) : outer;
     return {
       status: String(payload.status || 'unknown'),
       receipt: {
