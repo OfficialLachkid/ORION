@@ -28,6 +28,8 @@ import {
   scoreDiscoveredCampaignCardPriority,
 } from './src/campaign-discovery.mjs';
 import { runInspectionJoinWorkerOnce } from './src/inspection-join-worker.mjs';
+import { queueRankedCampaignInspections } from './src/discovery-orchestrator.mjs';
+import { runCampaignIntakeWorkerOnce } from './src/campaign-intake-worker.mjs';
 import { normalizeMarketplaceSubmissionRequest } from './src/marketplace-submission-contract.mjs';
 import { resolveMarketplaceSubmissionAdapter } from './src/marketplace-submission-registry.mjs';
 import { ensureRealDirectoryInside } from './src/media-path-safety.mjs';
@@ -121,6 +123,56 @@ export async function executeClippingInspectionJoin({
   workerRunner = runInspectionJoinWorkerOnce,
 } = {}) {
   if (!execute) throw new Error('Inspection join worker requires --execute-inspection-join.');
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  return workerRunner({ config, runtimeConfig, store, projectRoot: root });
+}
+
+export async function discoverAndQueueClippingCampaigns({
+  configPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  marketplaceKey = 'content-rewards',
+  execute = false,
+  includeDisabledProfiles = false,
+  store,
+  discoveryRunner = runContentRewardsDiscovery,
+  inspectCampaign,
+} = {}) {
+  if (!execute) throw new Error('Discovery orchestration requires --execute-supervised-discovery.');
+  const root = projectRoot || process.cwd();
+  const config = await loadClippingEngineConfig(configPath, root);
+  const marketplace = config.marketplaces.find((item) => item.key === marketplaceKey);
+  if (!marketplace) throw new Error(`Unknown clipping marketplace: ${marketplaceKey}`);
+  const discovery = await discoverClippingCampaigns({
+    configPath,
+    projectRoot: root,
+    runtimeConfig,
+    marketplaceKey,
+    execute: true,
+    includeDisabledProfiles,
+    discoveryRunner,
+  });
+  return queueRankedCampaignInspections({
+    discovery,
+    config,
+    runtimeConfig,
+    marketplace,
+    store,
+    ...(inspectCampaign ? { inspectCampaign } : {}),
+    projectRoot: root,
+  });
+}
+
+export async function executeClippingCampaignIntake({
+  configPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  execute = false,
+  store,
+  workerRunner = runCampaignIntakeWorkerOnce,
+} = {}) {
+  if (!execute) throw new Error('Campaign intake worker requires --execute-campaign-intake.');
   const root = projectRoot || process.cwd();
   const config = await loadClippingEngineConfig(configPath, root);
   return workerRunner({ config, runtimeConfig, store, projectRoot: root });
@@ -492,6 +544,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const executeSupervisedPreview = process.argv.includes('--execute-supervised-preview');
   const executeSupervisedDiscovery = process.argv.includes('--execute-supervised-discovery');
   const executeInspectionJoin = process.argv.includes('--execute-inspection-join');
+  const executeCampaignIntake = process.argv.includes('--execute-campaign-intake');
   const executePublishSubmit = process.argv.includes('--execute-publish-submit');
   const includeDisabledProfiles = process.argv.includes('--include-disabled-profiles');
   const benchmarkManifestFlagIndex = process.argv.indexOf('--benchmark-manifest');
@@ -512,6 +565,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       ? await executeClippingInspectionJoin({
         configPath,
         execute: executeInspectionJoin,
+      })
+    : command === 'discover-and-queue'
+      ? await discoverAndQueueClippingCampaigns({
+        configPath,
+        execute: executeSupervisedDiscovery,
+        includeDisabledProfiles,
+      })
+    : command === 'campaign-intake-once'
+      ? await executeClippingCampaignIntake({
+        configPath,
+        execute: executeCampaignIntake,
       })
     : command === 'shortlist'
       ? await buildClippingCampaignShortlist({ inputPath, configPath })

@@ -108,7 +108,8 @@ test('platform URL contracts bind the exact external publication and reject unsa
   assert.equal(assertMarketplaceDestinationUrl({
     platform: 'instagram_reels',
     publicUrl: 'https://www.instagram.com/reel/ig123/',
-    externalId: 'ig123',
+    externalId: '17890000000001',
+    urlIdentity: 'ig123',
   }), 'https://www.instagram.com/reel/ig123/');
   assert.equal(assertMarketplaceDestinationUrl({
     platform: 'tiktok',

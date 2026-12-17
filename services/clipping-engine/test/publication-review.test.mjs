@@ -399,7 +399,49 @@ test('campaign platform terms and cross-post limits gate the exact destination s
   assert.ok(manifest.preview_blockers.includes('campaign_destination_not_allowed:youtube_shorts'));
   assert.ok(manifest.preview_blockers.includes('campaign_destination_count_exceeded'));
   assert.ok(manifest.preview_blockers.includes('cross_posting_not_authorized'));
-  assert.ok(manifest.preview_blockers.includes('youtube_preview_not_authorized_by_campaign_destination'));
+  assert.equal(manifest.preview.operator_risk_accepted, true);
+});
+
+test('operator-accepted YouTube review transport does not reject an Instagram-only campaign', async () => {
+  const { channelProfile, publicationProfile } = await enabledProfiles();
+  channelProfile.destinations.push({
+    platform: 'instagram_reels',
+    account_key: 'rovlix-instagram',
+    publication_adapter: 'instagram_graph_api',
+    enabled: true,
+  });
+  const campaign = campaignRow();
+  campaign.terms_summary.distribution.allowed_platforms = ['instagram_reels'];
+  const manifest = buildClippingPublicationReviewManifest({
+    request: request({
+      destinations: [{
+        platform: 'instagram_reels',
+        copy: {
+          title: 'Pricing insight',
+          caption: 'Business podcast clip',
+          tags: ['business'],
+          disclosure: 'Campaign clip',
+        },
+      }],
+    }),
+    benchmarkManifest: benchmark({ campaign_terms_sha256: hashJson(campaign.terms_summary) }),
+    campaignRow: campaign,
+    campaignIsLatest: true,
+    channelProfile,
+    publicationProfile,
+    previewCredentialsAvailable: true,
+    engineEnabled: true,
+    mediaProductionEnabled: true,
+    now: NOW,
+  });
+  assert.equal(manifest.status, 'review_ready');
+  assert.equal(manifest.approval.action, 'approve_exact_destinations');
+  assert.equal(manifest.preview.campaign_destination_authorized, false);
+  assert.equal(manifest.preview.operator_risk_accepted, true);
+  assert.equal(manifest.preview.operator_risk_revision, 'youtube-review-transport-v1');
+  assert.equal(manifest.preview.reuse_as_publication_if_approved, false);
+  assert.deepEqual(manifest.preview_blockers, []);
+  assert.equal(buildClippingPublicationReviewTask(manifest).runtime_action, 'clipping_preview_decision');
 });
 
 test('supervised preparation verifies the benchmark file and reads OAuth presence without uploading', async () => {

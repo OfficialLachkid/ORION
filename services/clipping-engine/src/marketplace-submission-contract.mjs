@@ -21,6 +21,7 @@ export const MarketplaceSubmissionRequestSchema = z.object({
   publication: z.object({
     id: z.string().trim().min(1).max(500),
     external_id: z.string().trim().min(1).max(500),
+    url_identity: z.string().trim().max(500).default(''),
     public_url: z.string().url(),
     channel_id: z.string().trim().max(500).default(''),
     render_sha256: Sha256Schema,
@@ -88,7 +89,7 @@ function assertUrlIdentity(url, expectedId, matcher, label) {
   }
 }
 
-export function assertMarketplaceDestinationUrl({ platform, publicUrl, externalId }) {
+export function assertMarketplaceDestinationUrl({ platform, publicUrl, externalId, urlIdentity = '' }) {
   const url = new URL(publicUrl);
   if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
     throw new Error('Marketplace submission requires a clean HTTPS publication URL.');
@@ -114,7 +115,8 @@ export function assertMarketplaceDestinationUrl({ platform, publicUrl, externalI
     if (!['instagram.com', 'www.instagram.com'].includes(host)) {
       throw new Error('Instagram submission URL uses an unexpected host.');
     }
-    assertUrlIdentity(url, id, (candidate, value) => (
+    const permalinkIdentity = String(urlIdentity || id).trim();
+    assertUrlIdentity(url, permalinkIdentity, (candidate, value) => (
       candidate.pathname === `/reel/${value}/` || candidate.pathname === `/reel/${value}`
     ), 'Instagram');
     return url.toString();
@@ -135,8 +137,9 @@ export function assertMarketplaceDestinationUrl({ platform, publicUrl, externalI
 
 export function validateMarketplaceSubmissionIntent({ intent, request, requestSha256 }) {
   const normalized = normalizeMarketplaceSubmissionRequest(request);
-  if (intent?.job_type !== 'publish_and_submit_clip' || intent?.status !== 'running') {
-    throw new Error('Marketplace submission requires a claimed running publish_and_submit_clip job.');
+  if (!['publish_and_submit_clip', 'submit_published_clip'].includes(intent?.job_type)
+      || intent?.status !== 'running') {
+    throw new Error('Marketplace submission requires a claimed running publication/submission job.');
   }
   if (!intent.claim_token || !intent.idempotency_key) {
     throw new Error('Marketplace submission requires a claim token and idempotency key.');

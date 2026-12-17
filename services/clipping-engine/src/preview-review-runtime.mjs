@@ -7,6 +7,10 @@ import {
   uploadYoutubePreviewVideo,
 } from '../../product-video-agent/src/youtube-publication-executor.mjs';
 import {
+  INSTAGRAM_GRAPH_DELIVERY_PROVIDER,
+  listConfiguredPlatformPublicationTargets,
+} from '../../product-video-agent/src/social-publication-targets.mjs';
+import {
   editDiscordChannelMessage,
   sendDiscordChannelMessage,
 } from '../../../scripts/lib/discord-post.mjs';
@@ -33,6 +37,7 @@ import { createMarketplacePermissionRevision } from './automation-policy.mjs';
 import { resolveMarketplaceSubmissionAdapter } from './marketplace-submission-registry.mjs';
 import {
   buildClippingMarketplaceSubmissionRequest,
+  createClippingDestinationPublishSubmitManifest,
   createClippingPublishSubmitManifest,
   createClippingPublishSubmitManifestHash,
 } from './publish-submit-review.mjs';
@@ -118,7 +123,8 @@ export async function publishClippingPreviewReview({
 } = {}) {
   const manifest = ClippingPublicationReviewManifestSchema.parse(manifestInput);
   if (manifest.status !== 'review_ready'
-      || manifest.approval.action !== 'publish_exact_youtube_preview'
+      || !['publish_exact_youtube_preview', 'approve_exact_destinations']
+        .includes(manifest.approval.action)
       || manifest.preview_blockers.length > 0
       || manifest.approval.publication_blockers.length > 0) {
     throw new Error('Only an unblocked exact clipping review may upload a YouTube preview.');
@@ -372,6 +378,66 @@ export async function publishClippingPreviewReview({
           },
         }),
       }) || publication;
+    }
+  } else if (marketplace && manifest.campaign.source_url) {
+    const instagramDestinations = manifest.destinations.filter(
+      (item) => item.platform === 'instagram_reels',
+    );
+    if (manifest.destinations.length === 1 && instagramDestinations.length === 1) {
+      const destination = instagramDestinations[0];
+      const target = listConfiguredPlatformPublicationTargets(publicationProfile).find(
+        (item) => item.platform === 'instagram_reels'
+          && item.accountKey === destination.account_key,
+      );
+      if (target?.enabled && target.deliveryProvider === INSTAGRAM_GRAPH_DELIVERY_PROVIDER) {
+        try {
+          const permissionRevision = createMarketplacePermissionRevision(marketplace, 'submission');
+          const approvalManifest = createClippingDestinationPublishSubmitManifest({
+            reviewManifest: manifest,
+            publication,
+            marketplacePermissionRevision: permissionRevision,
+            now,
+          });
+          const approvalManifestPath = resolve(artifactDirectory, 'publish-submit-approval.json');
+          await atomicWriteMediaJson(approvalManifestPath, approvalManifest);
+          const approvalManifestSha256 = createClippingPublishSubmitManifestHash(approvalManifest);
+          publication = await store.updatePublication(publication.id, {
+            metadata: mergeMetadata(publication, {
+              clipping_publish_submit: {
+                manifest_path: approvalManifestPath,
+                manifest_sha256: approvalManifestSha256,
+                request_sha256: approvalManifest.destination_binding_sha256,
+                form_fingerprint: 'pending_after_destination_publication',
+                preflight_checked_at: '',
+              },
+            }),
+          }) || publication;
+          publishSubmit = {
+            manifest: approvalManifest,
+            manifestPath: approvalManifestPath,
+            configPath,
+            channelsPath,
+          };
+        } catch (error) {
+          publication = await store.updatePublication(publication.id, {
+            metadata: mergeMetadata(publication, {
+              publish_submit_preflight_blocked: {
+                reason: `instagram_approval_error: ${String(error?.message || error).slice(0, 900)}`,
+                checked_at: now.toISOString(),
+              },
+            }),
+          }) || publication;
+        }
+      } else {
+        publication = await store.updatePublication(publication.id, {
+          metadata: mergeMetadata(publication, {
+            publish_submit_preflight_blocked: {
+              reason: 'instagram_destination_target_not_enabled',
+              checked_at: now.toISOString(),
+            },
+          }),
+        }) || publication;
+      }
     }
   }
 
