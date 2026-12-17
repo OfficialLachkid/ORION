@@ -8,6 +8,7 @@ import { hashMediaFile } from '../src/media-artifacts.mjs';
 import { publishClippingPreviewReview } from '../src/preview-review-runtime.mjs';
 import { buildClippingPreviewReview } from '../src/preview-review-card.mjs';
 import { persistClippingPreviewDecision } from '../src/preview-decision.mjs';
+import { createMarketplaceSubmissionRequestHash } from '../src/marketplace-submission-contract.mjs';
 
 const CAMPAIGN_ID = '11111111-1111-4111-8111-111111111111';
 const REVISION = 'a'.repeat(64);
@@ -263,6 +264,109 @@ test('upload ambiguity is persisted and cannot be retried into a duplicate', asy
       () => publishClippingPreviewReview(options),
       /no success receipt.*Reconcile it manually/u,
     );
+  } finally {
+    await rm(work.root, { recursive: true, force: true });
+  }
+});
+
+test('ready marketplace preflight upgrades the same preview card to one exact Publish & Submit gate', async () => {
+  const work = await workspace();
+  const store = createStore();
+  const pending = new Map();
+  const renderSha256 = await hashMediaFile(work.renderPath);
+  const exactManifest = manifest(work.renderPath, renderSha256);
+  exactManifest.campaign.source_url = 'https://contentrewards.com/c/campaigns/campaign-1';
+  let postedPayload = null;
+  const marketplace = {
+    key: 'content-rewards',
+    submission: {
+      mode: 'operator_authorized_browser',
+      authorization: 'operator_authorized',
+      permission_evidence: {
+        source_url: 'https://contentrewards.com',
+        verified_at: '2026-12-01T00:00:00.000Z',
+      },
+    },
+  };
+  try {
+    const result = await publishClippingPreviewReview({
+      manifest: exactManifest,
+      reviewManifestPath: join(work.root, 'manifests', 'review.json'),
+      config: {
+        archive_root: work.root,
+        media: { minimum_free_bytes: 0 },
+        marketplaces: [marketplace],
+      },
+      configPath: 'config/clipping-engine.example.json',
+      channelsPath: 'services/product-video-agent/publication-channels.example.json',
+      publicationProfile: profile(),
+      runtimeConfig: {
+        env: { DISCORD_BOT_TOKEN: 'token', YOUTUBE_ROVLIX_REFRESH_TOKEN: 'refresh' },
+        runtimePaths: { logsDir: work.root },
+      },
+      publicationStore: store,
+      now: NOW,
+      workspaceOptions: { allowNonT7Root: true },
+      dependencies: {
+        loadCredentials: async () => ({}),
+        uploadYoutube: async () => ({
+          externalId: 'youtube-1',
+          previewUrl: 'https://youtube.com/shorts/youtube-1',
+          uploadedAt: NOW.toISOString(),
+          payload: { id: 'youtube-1' },
+        }),
+        fetchYoutube: async () => ({
+          externalId: 'youtube-1',
+          found: true,
+          privacyStatus: 'unlisted',
+          title: exactManifest.destinations[0].copy.title,
+          channelId: exactManifest.preview.youtube_channel_id,
+          publicUrl: 'https://youtube.com/shorts/youtube-1',
+        }),
+        resolveSubmissionAdapter: () => ({
+          preflight: async ({ request }) => ({
+            schema: 'orion-marketplace-submission-preflight.v1',
+            status: 'ready',
+            reason: 'ready',
+            request_sha256: createMarketplaceSubmissionRequestHash(request),
+            form_fingerprint: '1'.repeat(64),
+            form_contract: {
+              dialog_heading: 'Submit clip',
+              link_field_label: 'Link to your post',
+              compliance_label: 'I followed the requirements',
+              submit_label: 'Submit',
+            },
+            observed: {
+              campaign_status: 'Open',
+              budget_text: '$10,000 remaining',
+              submit_control_count: 1,
+              link_field_count: 1,
+              compliance_checkbox_count: 1,
+              final_submit_count: 1,
+              recent_post_max_age_minutes: 30,
+              linked_account_validation: 'url_ownership_checked_by_marketplace',
+            },
+            checked_at: NOW.toISOString(),
+          }),
+        }),
+        sendDiscord: async (_runtime, _thread, payload) => {
+          postedPayload = structuredClone(payload);
+          return { posted: true, messageId: 'message-1' };
+        },
+        editDiscord: async () => ({ posted: true, messageId: 'message-1' }),
+        persistPendingTask: (_runtime, task) => pending.set(task.task_id, structuredClone(task)),
+        removePendingTask: (_runtime, taskId) => pending.delete(taskId),
+      },
+    });
+    const task = pending.get(result.task_id);
+    assert.equal(result.status, 'awaiting_publish_submit_approval');
+    assert.equal(task.runtime_action, 'clipping_publish_submit_decision');
+    assert.equal(task.submitted_at, NOW.toISOString());
+    assert.equal(task.source_type, 'clipping_exact_publish_submit');
+    assert.equal(task.clipping_publish_submit.discord_message_id, 'message-1');
+    assert.match(task.clipping_publish_submit.manifest_path, /publish-submit-approval\.json$/u);
+    assert.equal(postedPayload.embeds[0].fields[0].value, '`awaiting_publish_submit_approval`');
+    assert.equal(postedPayload.components[0].components[0].label, 'Publish & Submit');
   } finally {
     await rm(work.root, { recursive: true, force: true });
   }

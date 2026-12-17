@@ -71,6 +71,7 @@ export const ClippingPublicationReviewManifestSchema = z.object({
     revision_hash: Sha256Schema,
     marketplace_key: z.string().min(1),
     external_campaign_id: z.string().min(1),
+    source_url: z.string().url().optional(),
     title: z.string().min(1),
   }).strict(),
   media: z.object({
@@ -297,6 +298,7 @@ export function buildClippingPublicationReviewManifest({
       revision_hash: campaignRow.revision_hash,
       marketplace_key: campaignRow.marketplace_key,
       external_campaign_id: campaignRow.external_campaign_id,
+      source_url: campaignRow.source_url,
       title: terms.title,
     },
     media: {

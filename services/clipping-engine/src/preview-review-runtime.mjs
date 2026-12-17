@@ -29,6 +29,13 @@ import {
   isSameClippingPreview,
 } from './preview-registration.mjs';
 import { buildClippingPreviewReview } from './preview-review-card.mjs';
+import { createMarketplacePermissionRevision } from './automation-policy.mjs';
+import { resolveMarketplaceSubmissionAdapter } from './marketplace-submission-registry.mjs';
+import {
+  buildClippingMarketplaceSubmissionRequest,
+  createClippingPublishSubmitManifest,
+  createClippingPublishSubmitManifestHash,
+} from './publish-submit-review.mjs';
 import {
   assertRealFileInside,
   ensureRealDirectoryInside,
@@ -103,6 +110,8 @@ export async function publishClippingPreviewReview({
   runtimeConfig,
   projectRoot = process.cwd(),
   publicationStore = null,
+  configPath = '',
+  channelsPath = '',
   now = new Date(),
   workspaceOptions = {},
   dependencies = {},
@@ -155,6 +164,7 @@ export async function publishClippingPreviewReview({
     editDiscord: editDiscordChannelMessage,
     persistPendingTask: upsertPersistedPendingTask,
     removePendingTask: removePersistedPendingTask,
+    resolveSubmissionAdapter: resolveMarketplaceSubmissionAdapter,
     ...dependencies,
   };
 
@@ -292,6 +302,79 @@ export async function publishClippingPreviewReview({
     }),
   }) || publication;
 
+  let publishSubmit = null;
+  const marketplace = config.marketplaces?.find(
+    (item) => item.key === manifest.campaign.marketplace_key,
+  );
+  const youtubeDestination = manifest.destinations.find(
+    (item) => item.platform === 'youtube_shorts',
+  );
+  if (marketplace && youtubeDestination && manifest.campaign.source_url) {
+    try {
+      const permissionRevision = createMarketplacePermissionRevision(marketplace, 'submission');
+      const submissionRequest = buildClippingMarketplaceSubmissionRequest({
+        reviewManifest: manifest,
+        publication,
+        marketplacePermissionRevision: permissionRevision,
+      });
+      const adapter = deps.resolveSubmissionAdapter(marketplace.key);
+      const submissionPreflight = await adapter.preflight({
+        marketplace,
+        request: submissionRequest,
+        expectedRevision: permissionRevision,
+        env: runtimeConfig.env,
+        asOf: now,
+        cwd: projectRoot,
+      });
+      if (submissionPreflight.status === 'ready') {
+        const approvalManifest = createClippingPublishSubmitManifest({
+          reviewManifest: manifest,
+          submissionRequest,
+          submissionPreflight,
+          now,
+        });
+        const approvalManifestPath = resolve(artifactDirectory, 'publish-submit-approval.json');
+        await atomicWriteMediaJson(approvalManifestPath, approvalManifest);
+        const approvalManifestSha256 = createClippingPublishSubmitManifestHash(approvalManifest);
+        publication = await store.updatePublication(publication.id, {
+          metadata: mergeMetadata(publication, {
+            clipping_publish_submit: {
+              manifest_path: approvalManifestPath,
+              manifest_sha256: approvalManifestSha256,
+              request_sha256: submissionPreflight.request_sha256,
+              form_fingerprint: submissionPreflight.form_fingerprint,
+              preflight_checked_at: submissionPreflight.checked_at,
+            },
+          }),
+        }) || publication;
+        publishSubmit = {
+          manifest: approvalManifest,
+          manifestPath: approvalManifestPath,
+          configPath,
+          channelsPath,
+        };
+      } else {
+        publication = await store.updatePublication(publication.id, {
+          metadata: mergeMetadata(publication, {
+            publish_submit_preflight_blocked: {
+              reason: submissionPreflight.reason,
+              checked_at: submissionPreflight.checked_at,
+            },
+          }),
+        }) || publication;
+      }
+    } catch (error) {
+      publication = await store.updatePublication(publication.id, {
+        metadata: mergeMetadata(publication, {
+          publish_submit_preflight_blocked: {
+            reason: `preflight_error: ${String(error?.message || error).slice(0, 900)}`,
+            checked_at: now.toISOString(),
+          },
+        }),
+      }) || publication;
+    }
+  }
+
   const receiptSha256 = await hashMediaFile(receiptPath);
   let review = buildClippingPreviewReview({
     manifest,
@@ -301,6 +384,7 @@ export async function publishClippingPreviewReview({
     uploadReceiptSha256: receiptSha256,
     discordMessageId: publication.metadata?.review_message_id || '',
     submittedAt: now.toISOString(),
+    publishSubmit,
   });
   deps.persistPendingTask(runtimeConfig, review.task);
   const posted = await postOrEditReview({
@@ -332,6 +416,7 @@ export async function publishClippingPreviewReview({
     uploadReceiptSha256: receiptSha256,
     discordMessageId: posted.messageId,
     submittedAt: now.toISOString(),
+    publishSubmit,
   });
   deps.persistPendingTask(runtimeConfig, review.task);
   publication = await store.updatePublication(publication.id, {
@@ -346,7 +431,7 @@ export async function publishClippingPreviewReview({
 
   return {
     schema: 'orion-clipping-preview-review-result.v1',
-    status: 'preview_ready',
+    status: publishSubmit ? 'awaiting_publish_submit_approval' : 'preview_ready',
     review_id: manifest.review_id,
     review_manifest_sha256: reviewManifestSha256,
     publication_id: publication.id,

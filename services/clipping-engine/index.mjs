@@ -31,6 +31,7 @@ import { runInspectionJoinWorkerOnce } from './src/inspection-join-worker.mjs';
 import { normalizeMarketplaceSubmissionRequest } from './src/marketplace-submission-contract.mjs';
 import { resolveMarketplaceSubmissionAdapter } from './src/marketplace-submission-registry.mjs';
 import { ensureRealDirectoryInside } from './src/media-path-safety.mjs';
+import { runClippingPublishSubmitWorkerOnce } from './src/publish-submit-worker.mjs';
 import {
   findPublicationChannelProfile,
   loadPublicationChannelProfiles,
@@ -403,8 +404,40 @@ export async function publishClippingPreviewReview({
     runtimeConfig,
     projectRoot: root,
     publicationStore,
+    configPath,
+    channelsPath,
     now,
     dependencies,
+  });
+}
+
+export async function executeClippingPublishSubmitWorker({
+  configPath,
+  channelsPath = 'services/product-video-agent/publication-channels.example.json',
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  store,
+  publicationStore,
+  execute = false,
+  workerRunner = runClippingPublishSubmitWorkerOnce,
+  dependencies = {},
+  now = new Date(),
+} = {}) {
+  if (!execute) throw new Error('Publish & Submit worker requires --execute-publish-submit.');
+  const root = projectRoot || process.cwd();
+  const [config, publicationProfiles] = await Promise.all([
+    loadClippingEngineConfig(configPath, root),
+    loadPublicationChannelProfiles(channelsPath, { projectRoot: root }),
+  ]);
+  return workerRunner({
+    config,
+    runtimeConfig,
+    publicationProfiles,
+    projectRoot: root,
+    store,
+    publicationStore,
+    dependencies,
+    now,
   });
 }
 
@@ -459,6 +492,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const executeSupervisedPreview = process.argv.includes('--execute-supervised-preview');
   const executeSupervisedDiscovery = process.argv.includes('--execute-supervised-discovery');
   const executeInspectionJoin = process.argv.includes('--execute-inspection-join');
+  const executePublishSubmit = process.argv.includes('--execute-publish-submit');
   const includeDisabledProfiles = process.argv.includes('--include-disabled-profiles');
   const benchmarkManifestFlagIndex = process.argv.indexOf('--benchmark-manifest');
   const benchmarkManifestPath = benchmarkManifestFlagIndex >= 0
@@ -510,6 +544,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
                     })
                     : command === 'preflight-submission'
                       ? await preflightClippingMarketplaceSubmission({ inputPath, configPath })
+                    : command === 'publish-submit-once'
+                      ? await executeClippingPublishSubmitWorker({
+                        configPath,
+                        channelsPath,
+                        execute: executePublishSubmit,
+                      })
       : (() => { throw new Error(`Unsupported clipping command: ${command}`); })();
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

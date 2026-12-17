@@ -3,6 +3,10 @@ import {
   buildClippingPublicationReviewTask,
   ClippingPublicationReviewManifestSchema,
 } from './publication-review.mjs';
+import {
+  buildClippingPublishSubmitCard,
+  buildClippingPublishSubmitTask,
+} from './publish-submit-review.mjs';
 
 function truncate(value, limit = 1024) {
   const text = String(value || '').replace(/\s+/gu, ' ').trim();
@@ -30,8 +34,26 @@ export function buildClippingPreviewReview({
   uploadReceiptSha256,
   discordMessageId = '',
   submittedAt = new Date().toISOString(),
+  publishSubmit = null,
 } = {}) {
   const manifest = ClippingPublicationReviewManifestSchema.parse(manifestInput);
+  if (publishSubmit?.manifest) {
+    const task = buildClippingPublishSubmitTask(publishSubmit.manifest, {
+      manifestPath: publishSubmit.manifestPath,
+      discordMessageId,
+      configPath: publishSubmit.configPath,
+      channelsPath: publishSubmit.channelsPath,
+    });
+    task.submitted_at = submittedAt;
+    task.submitted_by = 'clipping-engine';
+    task.source_type = 'clipping_exact_publish_submit';
+    const payload = {
+      ...buildClippingPublishSubmitCard({ manifest: publishSubmit.manifest, task }),
+      nonce: `clip-${manifest.review_id.slice(-16)}`,
+      enforce_nonce: true,
+    };
+    return { task, payload };
+  }
   const task = buildClippingPublicationReviewTask(manifest, {
     publicationId: publication?.id,
     videoId: video?.id,
