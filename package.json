@@ -111,6 +111,8 @@
     "clipping:test:integration": "node --test services/clipping-engine/test/postgres-concurrency.test.mjs",
     "github:open-pr": "node scripts/open-github-pr.mjs",
     "supabase:check": "node scripts/check-supabase-connection.mjs",
+    "supabase:egress-summary": "node scripts/summarize-supabase-egress.mjs",
+    "test:supabase-resource-protection": "node --test scripts/test/supabase-request-policy.test.mjs scripts/test/supabase-egress-ledger.test.mjs scripts/test/supabase-resource-health.test.mjs scripts/test/summarize-supabase-egress.test.mjs services/product-video-agent/test/incremental-row-cache.test.mjs",
     "supabase:merge-bridge": "node scripts/supabase-merge-bridge.mjs",
     "supabase:sync-bridge": "node scripts/supabase-sync-bridge.mjs",
     "discord:configure-qualified-call-leads": "node scripts/configure-qualified-call-leads.mjs",

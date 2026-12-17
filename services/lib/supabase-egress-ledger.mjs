@@ -42,6 +42,11 @@ export async function recordSupabaseEgress(event, dependencies = {}) {
       || event.response?.headers?.get?.('x-cache')
       || '',
     ),
+    duration_ms: Number.isFinite(Number(event.durationMs)) ? Number(event.durationMs) : null,
+    attempt: Number.isFinite(Number(event.attempt)) ? Number(event.attempt) : 1,
+    outcome: String(event.outcome || (Number(event.response?.status || 0) >= 400 ? 'error' : 'success')),
+    error_code: String(event.errorCode || ''),
+    circuit_state: String(event.circuitState || ''),
   };
 
   try {

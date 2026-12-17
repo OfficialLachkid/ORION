@@ -361,7 +361,7 @@ export async function executeDueInstagramPublications(options = {}, dependencies
         publication,
         asOf,
         maxLatenessHours,
-      ));
+      ), { currentPublication: publication, returnRepresentation: false });
       results.push({
         publication_id: publication.id,
         platform: INSTAGRAM_REEL_PLATFORM,

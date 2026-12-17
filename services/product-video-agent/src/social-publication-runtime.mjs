@@ -1,4 +1,5 @@
 import { SupabasePublicationStore } from './publication-store.mjs';
+import { dirname, join } from 'node:path';
 import {
   SOCIAL_ALERT_CANDIDATE_SELECT,
   SOCIAL_COMMENT_CANDIDATE_SELECT,
@@ -101,11 +102,18 @@ export function nextSocialStatusPollAt(asOf, delayMinutes = 4) {
 }
 
 export function createSocialPublicationStore(config, telemetryService = '') {
+  const ledgerDir = config?.runtimePaths?.supabaseEgressLedgerDir || '';
+  const cacheRoot = ledgerDir
+    ? dirname(ledgerDir)
+    : config?.runtimePaths?.logDir || '';
   return new SupabasePublicationStore({
     supabaseUrl: config?.env?.SUPABASE_URL || '',
     apiKey: config?.env?.SUPABASE_SECRET_KEY || config?.env?.SUPABASE_PUBLISHABLE_KEY || '',
-    egressLedgerDir: config?.runtimePaths?.supabaseEgressLedgerDir,
+    egressLedgerDir: ledgerDir,
     telemetryService: telemetryService || undefined,
+    candidateCacheDir: cacheRoot ? join(cacheRoot, 'product-video-cache', 'social-candidates') : '',
+    resourceStateDir: config?.runtimePaths?.supabaseResourceStateDir,
+    ...(config?.supabaseRequestPolicy || {}),
   });
 }
 

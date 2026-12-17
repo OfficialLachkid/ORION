@@ -215,3 +215,49 @@ test('Instagram wrapper discovers enabled accounts dynamically and isolates a fa
     await rm(statePath, { force: true });
   }
 });
+
+test('shared social analytics batches idempotent snapshot writes and persists resume state after success', async () => {
+  const statePath = resolve(tmpdir(), `orion-social-analytics-batch-${Date.now()}.json`);
+  const batches = [];
+  const store = {
+    async fetchPublicationsByChannel() {
+      return ['one', 'two'].map((suffix) => ({
+        id: `publication-${suffix}`,
+        platform: 'instagram_reels',
+        account_key: 'poke-quizzz-instagram',
+        status: 'published',
+        external_id: `media-${suffix}`,
+        published_at: '2026-11-13T10:00:00.000Z',
+      }));
+    },
+    async fetchAnalyticsSnapshotsByPublicationIds() {
+      return [];
+    },
+    async upsertVideoAnalyticsSnapshots(rows, options) {
+      batches.push({ rows, options });
+      return [];
+    },
+  };
+  try {
+    const result = await runSocialAnalyticsSweep({
+      platform: 'instagram_reels',
+      targets: [buildTarget('poke-quizzz-instagram')],
+      store,
+      statePath,
+      capturedAt: '2026-11-14T09:00:00.000Z',
+      sleepMs: 0,
+      retrySleep: async () => {},
+      force: true,
+      captureMetrics: async () => ({ metrics: { views: 1 }, raw_payload: { source: 'instagram' } }),
+    });
+    assert.equal(result.captured_count, 2);
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0].rows.length, 2);
+    assert.equal(batches[0].options.returnRepresentation, false);
+    assert.equal(batches[0].options.retrySafe, true);
+    const state = JSON.parse(await readFile(statePath, 'utf8'));
+    assert.equal(Object.keys(state.platforms.instagram_reels.latest_snapshots).length, 2);
+  } finally {
+    await rm(statePath, { force: true });
+  }
+});

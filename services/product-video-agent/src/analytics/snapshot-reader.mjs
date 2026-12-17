@@ -1,4 +1,5 @@
 import { indexLatestAnalyticsSnapshotsByPublicationId } from '../video-analytics.mjs';
+import { isTransientSupabaseFailure } from '../../../lib/supabase-request-policy.mjs';
 
 const DEFAULT_BATCH_SIZE = 25;
 const DEFAULT_BATCH_RESULT_LIMIT = 1000;
@@ -23,12 +24,9 @@ function sleep(delayMs) {
 }
 
 export function isRetryableAnalyticsError(error) {
-  const message = String(error?.message || error || '');
-  const status = Number(message.match(/failed \((\d{3})\)/iu)?.[1]);
-  if (status === 408 || status === 425 || status === 429 || status >= 500) {
-    return true;
-  }
-  return /\b(?:ECONNRESET|ECONNREFUSED|ENETUNREACH|ENOTFOUND|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT)\b|fetch failed|network error|socket hang up/iu.test(message);
+  return isTransientSupabaseFailure(error)
+    || /\b(?:ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)\b|socket hang up/iu
+      .test(String(error?.message || error || ''));
 }
 
 export async function retryAnalyticsOperation(operation, options = {}) {

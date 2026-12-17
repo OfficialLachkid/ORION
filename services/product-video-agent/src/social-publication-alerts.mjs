@@ -201,6 +201,10 @@ export async function deliverPublicationFailureAlerts({
           }
           : {}),
       },
+    }, {
+      currentPublication: publication,
+      returnRepresentation: false,
+      queryClass: 'social_publication_failure_alert_update',
     }) || publication;
     updatedPublications.push(updated);
     results.push(alertResult(updated, posted
@@ -247,6 +251,10 @@ export async function persistAndDeliverPublicationFailureAlert({
     : await store.updatePublication(publication.id, {
       ...patch,
       metadata: candidate.metadata,
+    }, {
+      currentPublication: publication,
+      returnRepresentation: false,
+      queryClass: 'social_publication_failure_record',
     }) || candidate;
   const delivered = await deliverPublicationFailureAlerts({
     store,
@@ -390,6 +398,10 @@ export async function deliverSocialPublicationLifecycleAlerts({
           }
           : {}),
       },
+    }, {
+      currentPublication: publication,
+      returnRepresentation: false,
+      queryClass: 'social_publication_lifecycle_alert_update',
     }) || publication;
     updatedPublications.push(updated);
     results.push(alertResult(updated, delivery?.posted === true
@@ -441,6 +453,10 @@ export async function resolveSocialPublicationLifecycleAction({
       source_lifecycle_resolved_by: normalizeText(resolvedBy),
       source_lifecycle_resolved_at: asOf,
     },
+  }, {
+    currentPublication: publication,
+    returnRepresentation: false,
+    queryClass: 'social_publication_lifecycle_resolution',
   }) || publication;
   return {
     publication_id: normalizedPublicationId,

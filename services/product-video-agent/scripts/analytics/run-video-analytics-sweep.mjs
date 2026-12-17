@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { loadRuntimeConfig } from '../../../lib/runtime-config.mjs';
@@ -41,6 +41,13 @@ import {
   listSocialDigestAccounts,
 } from '../../src/analytics/social-digest.mjs';
 import { sendDiscordChannelMessage } from '../../../../scripts/lib/discord-post.mjs';
+import { writeJsonFileAtomic } from '../../../lib/atomic-json-file.mjs';
+import {
+  loadCachedChannelPublications,
+  loadCachedRowsByIds,
+  publicationCatalogCachePath,
+  resolveProductVideoCacheRoot,
+} from '../../src/publication-catalog-cache.mjs';
 import {
   getBooleanOption,
   getStringOption,
@@ -76,6 +83,7 @@ const ANALYTICS_PUBLICATION_SELECT = [
   'published_at',
   'uploaded_at',
   'created_at',
+  'updated_at',
   'template_id:metadata->>template_id',
   'type_pair:metadata->type_pair',
   'background_path:metadata->>background_path',
@@ -557,8 +565,7 @@ async function loadState(statePath) {
 }
 
 async function saveState(statePath, state) {
-  await mkdir(dirname(statePath), { recursive: true });
-  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  await writeJsonFileAtomic(statePath, state);
 }
 
 async function loadAnalyticsSnapshotCache(cachePath) {
@@ -574,8 +581,7 @@ async function loadAnalyticsSnapshotCache(cachePath) {
 }
 
 async function saveAnalyticsSnapshotCache(cachePath, cache) {
-  await mkdir(dirname(cachePath), { recursive: true });
-  await writeFile(cachePath, `${JSON.stringify(cache)}\n`, 'utf8');
+  await writeJsonFileAtomic(cachePath, cache, { pretty: false });
 }
 
 function toTimestamp(value) {
@@ -699,7 +705,7 @@ async function ensureAnalyticsThread({
   return state.analytics_threads[channelProfile.id].thread_id;
 }
 
-async function fetchVideoRowsById(store, publications = []) {
+async function fetchVideoRowsById(store, publications = [], options = {}) {
   const videoIds = [...new Set(
     (Array.isArray(publications) ? publications : [])
       .map((publication) => String(publication?.video_id || '').trim())
@@ -711,9 +717,22 @@ async function fetchVideoRowsById(store, publications = []) {
 
   let videoRows = [];
   if (typeof store.fetchVideosByIds === 'function') {
-    videoRows = await store.fetchVideosByIds(videoIds, {
-      select: ANALYTICS_VIDEO_SELECT,
-    });
+    if (options.cachePath) {
+      const cached = await loadCachedRowsByIds({
+        cachePath: options.cachePath,
+        scope: JSON.stringify({ select: ANALYTICS_VIDEO_SELECT, channelId: options.channelId || '' }),
+        ids: videoIds,
+        asOf: options.asOf,
+        fetchRows: (ids) => store.fetchVideosByIds(ids, { select: ANALYTICS_VIDEO_SELECT }),
+        onStale: options.onStale,
+        onCacheWriteError: options.onCacheWriteError,
+      });
+      videoRows = cached.rows;
+    } else {
+      videoRows = await store.fetchVideosByIds(videoIds, {
+        select: ANALYTICS_VIDEO_SELECT,
+      });
+    }
   } else if (typeof store.fetchVideoById === 'function') {
     videoRows = await Promise.all(videoIds.map(async (videoId) => {
       try {
@@ -943,6 +962,10 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
     projectRoot,
     getStringOption(options, 'snapshot-cache-path', DEFAULT_SNAPSHOT_CACHE_PATH),
   );
+  const publicationCacheRoot = dependencies.publicationCacheRoot || resolveProductVideoCacheRoot(
+    runtimeConfig,
+    projectRoot,
+  );
   const analyticsChannelId = getStringOption(options, 'analytics-channel-id', '')
     || String(runtimeConfig?.channelIds?.orionAnalytics || '').trim();
   const windowDays = getNumberOption(options, 'digest-window-days', DEFAULT_DIGEST_WINDOW_DAYS);
@@ -981,6 +1004,8 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
     fetchImpl,
     egressLedgerDir: runtimeConfig.runtimePaths?.supabaseEgressLedgerDir,
     telemetryService: 'video_analytics',
+    resourceStateDir: runtimeConfig.runtimePaths?.supabaseResourceStateDir,
+    ...(runtimeConfig.supabaseRequestPolicy || {}),
   });
 
   const state = await loadState(statePath);
@@ -1031,20 +1056,51 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
     }
 
     try {
-      const publications = await runWithRetry(
-        () => store.fetchPublishedPublicationsByChannel({
+      const publications = await runWithRetry(async () => {
+        if (typeof store.fetchPublicationsByChannel !== 'function') {
+          return store.fetchPublishedPublicationsByChannel({
+            platform: channelProfile.platform,
+            accountKey: channelProfile.account_key,
+            select: ANALYTICS_PUBLICATION_SELECT,
+          });
+        }
+        const cached = await loadCachedChannelPublications({
+          store,
+          cachePath: publicationCatalogCachePath(
+            publicationCacheRoot,
+            'youtube-analytics-publications',
+            channelProfile.platform,
+            channelProfile.account_key,
+          ),
+          purpose: 'youtube_analytics',
           platform: channelProfile.platform,
           accountKey: channelProfile.account_key,
           select: ANALYTICS_PUBLICATION_SELECT,
-        }),
-        'published-publication lookup',
-        channelProfile,
-      );
+          fullStatus: 'eq.published',
+          queryClass: 'youtube_analytics_publication_catalog',
+          asOf,
+          includeRow: (row) => String(row?.status || '').toLowerCase() === 'published',
+          onStale: (error) => printWarn(`Using stale publication catalog for ${channelProfile.account_key}: ${error.message}`),
+          onCacheWriteError: (error) => printWarn(`Could not save publication catalog for ${channelProfile.account_key}: ${error.message}`),
+        });
+        return cached.rows;
+      }, 'published-publication lookup', channelProfile);
       publicationsByChannelId.set(channelProfile.id, publications || []);
       videoRowsByChannelId.set(
         channelProfile.id,
         await runWithRetry(
-          () => fetchVideoRowsById(store, publications || []),
+          () => fetchVideoRowsById(store, publications || [], {
+            cachePath: publicationCatalogCachePath(
+              publicationCacheRoot,
+              'youtube-analytics-videos',
+              channelProfile.platform,
+              channelProfile.account_key,
+            ),
+            channelId: channelProfile.id,
+            asOf,
+            onStale: (error) => printWarn(`Using stale video catalog for ${channelProfile.account_key}: ${error.message}`),
+            onCacheWriteError: (error) => printWarn(`Could not save video catalog for ${channelProfile.account_key}: ${error.message}`),
+          }),
           'video metadata lookup',
           channelProfile,
         ),
@@ -1154,6 +1210,7 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
       );
 
       let captureFailureCount = 0;
+      const capturedSnapshots = [];
       for (const entry of duePublications) {
         try {
           const analyticsSnapshot = await runWithRetry(
@@ -1173,22 +1230,7 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
             metrics: analyticsSnapshot.metrics,
             raw_payload: analyticsSnapshot.raw_payload,
           };
-          const savedSnapshot = await runWithRetry(
-            () => store.upsertVideoAnalyticsSnapshot(snapshotCandidate),
-            `analytics snapshot write for ${entry.publication.external_id}`,
-            channelProfile,
-          );
-          const effectiveSnapshot = savedSnapshot || snapshotCandidate;
-          latestSnapshotsByPublicationId.set(entry.publication.id, effectiveSnapshot);
-          appendAnalyticsSnapshot(analyticsSnapshotsByPublicationId, effectiveSnapshot);
-          sweepResults.push({
-            channel_id: channelProfile.id,
-            account_key: channelProfile.account_key,
-            publication_id: entry.publication.id,
-            external_id: entry.publication.external_id,
-            action: 'captured',
-            cadence_hours: entry.cadence_hours,
-          });
+          capturedSnapshots.push({ entry, snapshotCandidate });
         } catch (error) {
           captureFailureCount += 1;
           sweepResults.push({
@@ -1199,6 +1241,79 @@ export async function runVideoAnalyticsSweep(options = {}, dependencies = {}) {
             action: 'failed',
             error: error.message,
           });
+        }
+      }
+      const recordSavedSnapshot = ({ entry, snapshotCandidate }, savedSnapshot = null) => {
+        const effectiveSnapshot = savedSnapshot || snapshotCandidate;
+        latestSnapshotsByPublicationId.set(entry.publication.id, effectiveSnapshot);
+        appendAnalyticsSnapshot(analyticsSnapshotsByPublicationId, effectiveSnapshot);
+        sweepResults.push({
+          channel_id: channelProfile.id,
+          account_key: channelProfile.account_key,
+          publication_id: entry.publication.id,
+          external_id: entry.publication.external_id,
+          action: 'captured',
+          cadence_hours: entry.cadence_hours,
+        });
+      };
+      if (capturedSnapshots.length > 0 && typeof store.upsertVideoAnalyticsSnapshots === 'function') {
+        try {
+          await runWithRetry(
+            () => store.upsertVideoAnalyticsSnapshots(
+              capturedSnapshots.map((item) => item.snapshotCandidate),
+              {
+                returnRepresentation: false,
+                queryClass: 'youtube_analytics_snapshot_batch_upsert',
+                retrySafe: true,
+              },
+            ),
+            `analytics snapshot batch write (${capturedSnapshots.length} rows)`,
+            channelProfile,
+          );
+          capturedSnapshots.forEach((item) => recordSavedSnapshot(item));
+        } catch (batchError) {
+          printWarn(`Analytics batch write failed for ${channelProfile.account_key}; isolating rows: ${batchError.message}`);
+          for (const item of capturedSnapshots) {
+            try {
+              const savedSnapshot = await runWithRetry(
+                () => store.upsertVideoAnalyticsSnapshot(item.snapshotCandidate),
+                `analytics snapshot write for ${item.entry.publication.external_id}`,
+                channelProfile,
+              );
+              recordSavedSnapshot(item, savedSnapshot);
+            } catch (error) {
+              captureFailureCount += 1;
+              sweepResults.push({
+                channel_id: channelProfile.id,
+                account_key: channelProfile.account_key,
+                publication_id: item.entry.publication.id,
+                external_id: item.entry.publication.external_id,
+                action: 'failed',
+                error: error.message,
+              });
+            }
+          }
+        }
+      } else {
+        for (const item of capturedSnapshots) {
+          try {
+            const savedSnapshot = await runWithRetry(
+              () => store.upsertVideoAnalyticsSnapshot(item.snapshotCandidate),
+              `analytics snapshot write for ${item.entry.publication.external_id}`,
+              channelProfile,
+            );
+            recordSavedSnapshot(item, savedSnapshot);
+          } catch (error) {
+            captureFailureCount += 1;
+            sweepResults.push({
+              channel_id: channelProfile.id,
+              account_key: channelProfile.account_key,
+              publication_id: item.entry.publication.id,
+              external_id: item.entry.publication.external_id,
+              action: 'failed',
+              error: error.message,
+            });
+          }
         }
       }
       if (captureFailureCount > 0) {

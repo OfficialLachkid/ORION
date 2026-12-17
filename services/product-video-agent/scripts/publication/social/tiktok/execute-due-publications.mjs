@@ -422,7 +422,7 @@ export async function executeDueSocialPublications(options = {}, dependencies = 
         publication,
         asOf,
         maxLatenessHours,
-      ));
+      ), { currentPublication: publication, returnRepresentation: false });
       results.push({
         publication_id: publication.id,
         platform: TIKTOK_VIDEO_PLATFORM,

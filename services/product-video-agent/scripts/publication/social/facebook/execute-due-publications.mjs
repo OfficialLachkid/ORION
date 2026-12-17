@@ -247,7 +247,7 @@ export async function executeDueFacebookPublications(options = {}, dependencies 
         publication,
         asOf,
         maxLatenessHours,
-      ));
+      ), { currentPublication: publication, returnRepresentation: false });
       results.push({
         publication_id: publication.id,
         platform: FACEBOOK_REEL_PLATFORM,

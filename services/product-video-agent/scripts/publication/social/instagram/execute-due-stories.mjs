@@ -189,7 +189,7 @@ export async function executeDueInstagramStories(options = {}, dependencies = {}
             : 'missed_delivery_window',
           instagram_story_terminal_at: asOf,
         }),
-      });
+      }, { currentPublication: publication, returnRepresentation: false });
       results.push({
         publication_id: publication.id,
         platform: INSTAGRAM_STORY_PLATFORM,

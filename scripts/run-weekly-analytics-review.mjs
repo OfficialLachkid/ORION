@@ -15,6 +15,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadRuntimeConfig, projectRoot } from '../services/lib/runtime-config.mjs';
 import { createSupabaseApiHeaders } from '../services/lib/supabase-api-headers.mjs';
+import { fetchJson } from './lib/supabase-bridge-api.mjs';
 import { sendDiscordChannelMessage } from './lib/discord-post.mjs';
 import {
   POKE_CHANNELS_INSTAGRAM,
@@ -48,21 +49,23 @@ const BOTTOM_VIDEOS_TO_INCLUDE = 5;
 
 // ─── Supabase helpers ──────────────────────────────────────────────
 
-function supabaseFetch(config, path) {
+function supabaseFetch(config, path, queryClass = '') {
   const url = new URL(`/rest/v1/${path}`, config.env.SUPABASE_URL);
   const apiKey = config.env.SUPABASE_SECRET_KEY || config.env.SUPABASE_PUBLISHABLE_KEY;
   if (!config.env.SUPABASE_URL || !apiKey) {
     throw new Error('Weekly analytics review requires SUPABASE_URL and a Supabase API key.');
   }
-  return fetch(url, {
+  return fetchJson(url.toString(), {
     headers: createSupabaseApiHeaders(apiKey, {
       'Content-Type': 'application/json',
     }),
-  }).then(async (response) => {
-    if (!response.ok) {
-      throw new Error(`Supabase ${path} failed (${response.status}): ${await response.text()}`);
-    }
-    return response.json();
+    backgroundRead: true,
+    automaticRetry: true,
+    egressTelemetry: {
+      ledgerDir: config.runtimePaths?.supabaseEgressLedgerDir,
+      service: 'weekly_analytics_review',
+      queryClass: queryClass || `weekly_${String(path).split('?')[0] || 'query'}`,
+    },
   });
 }
 
@@ -100,6 +103,7 @@ async function fetchPokemonPublications(config, sinceIso) {
   const rows = await supabaseFetch(
     config,
     `video_publications?platform=eq.youtube_shorts&status=eq.published&external_id=not.is.null&select=${WEEKLY_REVIEW_PUBLICATION_SELECT}&published_at=gte.${encodeURIComponent(sinceIso)}&order=published_at.asc&limit=2000`,
+    'weekly_youtube_publications',
   );
   return (Array.isArray(rows) ? rows : []).filter((row) => POKE_CHANNELS.has(row.account_key));
 }
@@ -114,6 +118,7 @@ async function fetchLatestAnalyticsByPub(config, publicationIds = []) {
     const rows = await supabaseFetch(
       config,
       `video_analytics?publication_id=in.(${idsFilter})&order=captured_at.desc&limit=10000&select=publication_id,captured_at,metrics`,
+      'weekly_youtube_latest_analytics',
     );
     for (const row of Array.isArray(rows) ? rows : []) {
       // rows come back captured_at DESC, so first entry per pub is the freshest

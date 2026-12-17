@@ -5,6 +5,7 @@ import { recordOpsMetric } from '../../lib/metrics-store.mjs';
 import { inspectLocalModelStorage } from '../../lib/local-model-storage.mjs';
 import { buildHealthNotificationDiscordPayload } from './message-formatting.mjs';
 import { recoverOutboundReceipts } from './outbound-receipt-recovery.mjs';
+import { inspectSupabaseResourceHealth } from '../../lib/supabase-resource-health.mjs';
 
 const DISCORD_API_BASE_URL = 'https://discord.com/api/v10';
 
@@ -508,6 +509,23 @@ export async function runHealthMonitor(config, options = {}) {
       state: check.state,
     });
   }
+
+  const supabaseCheck = await (options.inspectSupabaseResourceHealth || inspectSupabaseResourceHealth)({
+    stateDir: config.runtimePaths?.supabaseResourceStateDir,
+    ledgerDir: config.runtimePaths?.supabaseEgressLedgerDir,
+    now: options.now,
+  });
+  supabaseCheck.thresholds = {
+    alertConsecutiveUnhealthy: config.healthThresholds.alertConsecutiveUnhealthy,
+    recoveryConsecutiveHealthy: config.healthThresholds.recoveryConsecutiveHealthy,
+  };
+  checks.push(supabaseCheck);
+  recordOpsMetric(config, 'health_monitor_check', {
+    action: supabaseCheck.action,
+    severity: supabaseCheck.severity,
+    state: supabaseCheck.state,
+    ...supabaseCheck.metrics,
+  });
 
   const { notifications, nextChecksState } = planHealthNotifications(checks, previousState.checks || {});
   const nextState = buildStateSnapshotFromMonitor(nextChecksState);

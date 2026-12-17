@@ -73,6 +73,8 @@ export async function runInstagramAnalyticsSweep(argsInput = {}, dependencies = 
     apiKey: runtimeConfig.env.SUPABASE_SECRET_KEY || runtimeConfig.env.SUPABASE_PUBLISHABLE_KEY,
     egressLedgerDir: runtimeConfig.runtimePaths?.supabaseEgressLedgerDir,
     telemetryService: 'social_analytics_instagram',
+    resourceStateDir: runtimeConfig.runtimePaths?.supabaseResourceStateDir,
+    ...(runtimeConfig.supabaseRequestPolicy || {}),
   });
   const targets = listEnabledInstagramAnalyticsTargets(profiles);
 

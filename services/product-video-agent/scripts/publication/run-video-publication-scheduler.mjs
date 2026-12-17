@@ -98,6 +98,7 @@ export async function loadQueuedPublications(runtimeEnv, options = {}) {
       queryClass: 'queued_publications',
     },
     method: 'GET',
+    automaticRetry: true,
     headers: createHeaders(apiKey),
   });
 }
@@ -148,6 +149,7 @@ export async function loadRuntimePublications(runtimeEnv, options = {}) {
           queryClass,
         },
         method: 'GET',
+        automaticRetry: true,
         headers: createHeaders(apiKey),
       });
       rows.push(...page);

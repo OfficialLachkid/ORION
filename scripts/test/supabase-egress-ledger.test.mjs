@@ -21,6 +21,10 @@ test('Supabase egress ledger records response size without query values', async 
     response,
     responseText: '[{"id":"lead-1"}]',
     body: [{ id: 'lead-1' }],
+    durationMs: 42,
+    attempt: 2,
+    outcome: 'success',
+    circuitState: 'closed',
   }, { now: () => new Date('2026-11-04T12:00:00.000Z') });
 
   assert.equal(recorded, true);
@@ -31,6 +35,9 @@ test('Supabase egress ledger records response size without query values', async 
   assert.equal(event.rows_returned, 1);
   assert.equal(event.response_bytes, 17);
   assert.equal(event.wire_bytes, 21);
+  assert.equal(event.duration_ms, 42);
+  assert.equal(event.attempt, 2);
+  assert.equal(event.circuit_state, 'closed');
   assert.equal(line.includes('secret@example.com'), false);
 });
 

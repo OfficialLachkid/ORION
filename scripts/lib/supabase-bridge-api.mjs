@@ -1,6 +1,11 @@
 import { getStringOption } from './ruflo-wrapper-utils.mjs';
+import { dirname, join } from 'node:path';
 import { createSupabaseApiHeaders } from '../../services/lib/supabase-api-headers.mjs';
 import { recordSupabaseEgress } from '../../services/lib/supabase-egress-ledger.mjs';
+import {
+  getSharedSupabaseRequestPolicy,
+  isTransientSupabaseFailure,
+} from '../../services/lib/supabase-request-policy.mjs';
 
 export const DEFAULT_MEMORY_TABLE = 'orion_memory_records';
 export const DEFAULT_SYNC_RUNS_TABLE = 'orion_memory_sync_runs';
@@ -25,8 +30,7 @@ export function getSourceDevice(env, options = {}) {
 }
 
 export function isTransientSupabaseError(error) {
-  const message = String(error?.message || error || '');
-  return /fetch failed|network|socket|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|Supabase request failed \((?:408|425|429|5\d\d)\)/iu.test(message);
+  return isTransientSupabaseFailure(error);
 }
 
 export async function retryTransientSupabaseOperation(operation, options = {}) {
@@ -54,34 +58,77 @@ export async function fetchJson(url, options = {}) {
   const {
     egressTelemetry = null,
     fetchImpl = globalThis.fetch,
+    backgroundRead = false,
+    requestPolicy = null,
+    requestTimeoutMs = 30_000,
+    automaticRetry = false,
     ...fetchOptions
   } = options;
-  const response = await fetchImpl(url, fetchOptions);
-  const text = await response.text();
-  let body = null;
-
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
-    }
-  }
-
-  await recordSupabaseEgress({
-    ...egressTelemetry,
-    url,
-    method: fetchOptions.method || 'GET',
-    response,
-    responseText: text,
-    body,
+  const method = String(fetchOptions.method || 'GET').toUpperCase();
+  const policy = requestPolicy || getSharedSupabaseRequestPolicy(new URL(url).origin, {
+    stateDir: egressTelemetry?.ledgerDir
+      ? join(dirname(egressTelemetry.ledgerDir), 'supabase-resource-guard')
+      : '',
   });
-
-  if (!response.ok) {
-    throw new Error(`Supabase request failed (${response.status}): ${text}`);
-  }
-
-  return body;
+  return policy.run(async ({ attempt }) => {
+    const startedAt = Date.now();
+    let response;
+    let text = '';
+    let body = null;
+    try {
+      response = await fetchImpl(url, {
+        ...fetchOptions,
+        signal: fetchOptions.signal || AbortSignal.timeout(requestTimeoutMs),
+      });
+      text = await response.text();
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = text;
+        }
+      }
+      await recordSupabaseEgress({
+        ...egressTelemetry,
+        url,
+        method,
+        response,
+        responseText: text,
+        body,
+        durationMs: Date.now() - startedAt,
+        attempt,
+        outcome: response.ok ? 'success' : 'error',
+        circuitState: policy.state().circuit_state,
+      });
+    } catch (error) {
+      await recordSupabaseEgress({
+        ...egressTelemetry,
+        url,
+        method,
+        response: null,
+        responseText: '',
+        body: null,
+        durationMs: Date.now() - startedAt,
+        attempt,
+        outcome: 'network_error',
+        errorCode: error?.code || error?.name || 'network_error',
+        circuitState: policy.state().circuit_state,
+      });
+      throw error;
+    }
+    if (!response.ok) {
+      const error = new Error(`Supabase request failed (${response.status}): ${text}`);
+      error.status = response.status;
+      const retryAfter = Number(response.headers?.get?.('retry-after'));
+      error.retryAfterMs = Number.isFinite(retryAfter) ? retryAfter * 1000 : 0;
+      throw error;
+    }
+    return body;
+  }, {
+    method,
+    circuitEligible: backgroundRead === true,
+    disableAutomaticRetry: automaticRetry !== true,
+  });
 }
 
 export async function fetchBridgeRecords(supabaseUrl, tableName, apiKey, options = {}) {
