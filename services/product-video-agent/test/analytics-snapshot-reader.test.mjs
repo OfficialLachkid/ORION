@@ -165,6 +165,52 @@ test('SupabasePublicationStore can write analytics snapshots without returning l
   );
 });
 
+test('SupabasePublicationStore batches analytics snapshots with minimal responses', async () => {
+  const requestBodies = [];
+  const store = new SupabasePublicationStore({
+    supabaseUrl: 'https://batch.example.supabase.co',
+    apiKey: 'service-key',
+    fetchImpl: async (_url, init) => {
+      requestBodies.push(JSON.parse(init.body));
+      return new Response(null, { status: 204 });
+    },
+  });
+  const snapshots = Array.from({ length: 51 }, (_value, index) => ({
+    publication_id: `publication-${index}`,
+    captured_at: '2026-11-14T09:00:00.000Z',
+    metrics: { views: index },
+  }));
+  await store.upsertVideoAnalyticsSnapshots(snapshots, {
+    returnRepresentation: false,
+    chunkSize: 25,
+    retrySafe: true,
+  });
+  assert.deepEqual(requestBodies.map((rows) => rows.length), [25, 25, 1]);
+});
+
+test('SupabasePublicationStore skips exact no-op publication updates and supports minimal local merge', async () => {
+  let requests = 0;
+  const store = new SupabasePublicationStore({
+    supabaseUrl: 'https://updates.example.supabase.co',
+    apiKey: 'service-key',
+    fetchImpl: async () => {
+      requests += 1;
+      return new Response(null, { status: 204 });
+    },
+  });
+  const current = { id: 'publication-1', status: 'published', metadata: { workflow_state: 'published' } };
+  assert.equal(await store.updatePublication('publication-1', {
+    status: 'published',
+    metadata: { workflow_state: 'published' },
+  }, { currentPublication: current, returnRepresentation: false }), current);
+  assert.equal(requests, 0);
+  const updated = await store.updatePublication('publication-1', {
+    status: 'withdrawn',
+  }, { currentPublication: current, returnRepresentation: false });
+  assert.equal(requests, 1);
+  assert.equal(updated.status, 'withdrawn');
+});
+
 test('SupabasePublicationStore hydrates publication ids in bounded projected batches', async () => {
   const requestUrls = [];
   const store = new SupabasePublicationStore({

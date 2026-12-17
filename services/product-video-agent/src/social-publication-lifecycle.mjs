@@ -161,7 +161,11 @@ export async function reconcileAdditionalPlatformPublicationLifecycles({
         ...lifecycle.patch,
         metadata: lifecycle.patch.metadata || lifecyclePublication.metadata || {},
       }
-      : await store.updatePublication(publication.id, lifecycle.patch) || lifecyclePublication;
+      : await store.updatePublication(publication.id, lifecycle.patch, {
+        currentPublication: publication,
+        returnRepresentation: false,
+        queryClass: 'social_publication_lifecycle_update',
+      }) || lifecyclePublication;
     reconciledPublications.push(updatedPublication);
     results.push({
       publication_id: publication.id,

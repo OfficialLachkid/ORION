@@ -229,6 +229,8 @@ export function loadRuntimeConfig(options = {}) {
     env.HEALTH_MONITOR_STATE_PATH || resolve(resolvedLogDir, 'health-monitor-state.json');
   const resolvedSupabaseEgressLedgerDir =
     env.SUPABASE_EGRESS_LEDGER_DIR || resolve(resolvedLogDir, 'supabase-egress');
+  const resolvedSupabaseResourceStateDir = env.SUPABASE_RESOURCE_STATE_DIR
+    || resolve(dirname(resolvedSupabaseEgressLedgerDir), 'supabase-resource-guard');
   const publicationReviewThreads = loadPublicationReviewThreads();
 
   return {
@@ -247,6 +249,14 @@ export function loadRuntimeConfig(options = {}) {
       metricsEventsFile: resolvedMetricsEventsFile,
       healthMonitorStateFile: resolvedHealthMonitorStateFile,
       supabaseEgressLedgerDir: resolvedSupabaseEgressLedgerDir,
+      supabaseResourceStateDir: resolvedSupabaseResourceStateDir,
+    },
+    supabaseRequestPolicy: {
+      maxConcurrency: getPositiveInteger(env.SUPABASE_MAX_CONCURRENCY, 3),
+      maxReadAttempts: getPositiveInteger(env.SUPABASE_MAX_READ_ATTEMPTS, 3),
+      waitTimeoutMs: getPositiveInteger(env.SUPABASE_WAIT_TIMEOUT_MS, 30000),
+      failureThreshold: getPositiveInteger(env.SUPABASE_CIRCUIT_FAILURE_THRESHOLD, 5),
+      cooldownMs: getPositiveInteger(env.SUPABASE_CIRCUIT_COOLDOWN_MS, 60000),
     },
     localModels: resolveLocalModelStorageConfig({ env, projectRoot }),
     transcription: {

@@ -72,6 +72,8 @@ export async function runFacebookAnalyticsSweep(argsInput = {}, dependencies = {
     apiKey: runtimeConfig.env.SUPABASE_SECRET_KEY || runtimeConfig.env.SUPABASE_PUBLISHABLE_KEY,
     egressLedgerDir: runtimeConfig.runtimePaths?.supabaseEgressLedgerDir,
     telemetryService: 'social_analytics_facebook',
+    resourceStateDir: runtimeConfig.runtimePaths?.supabaseResourceStateDir,
+    ...(runtimeConfig.supabaseRequestPolicy || {}),
   });
 
   return runSocialAnalyticsSweep({

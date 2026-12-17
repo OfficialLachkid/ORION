@@ -18,6 +18,11 @@ import { findPublicationChannelProfile, loadPublicationChannelProfiles } from '.
 import { syncPokeQuizzQueueStatusMessage } from '../../src/poke-quizz-queue-status.mjs';
 import { SupabasePublicationStore } from '../../src/publication-store.mjs';
 import {
+  loadCachedChannelPublications,
+  publicationCatalogCachePath,
+  resolveProductVideoCacheRoot,
+} from '../../src/publication-catalog-cache.mjs';
+import {
   ACTIVE_RUNTIME_EXCLUDED_STATUSES,
   ACTIVE_RUNTIME_PUBLICATION_SELECT,
   hydratePublication,
@@ -1539,6 +1544,7 @@ async function main() {
   );
 
   const runtimeConfig = loadRuntimeConfig();
+  const publicationCacheRoot = resolveProductVideoCacheRoot(runtimeConfig, projectRoot);
   const profiles = await loadPublicationChannelProfiles(channelsPath, { projectRoot });
   const channelProfile = findPublicationChannelProfile(profiles, channelSelector);
   const refreshToken = runtimeConfig.env[channelProfile.youtube.oauth_refresh_token_env] || '';
@@ -1549,6 +1555,10 @@ async function main() {
   const store = new SupabasePublicationStore({
     supabaseUrl: runtimeConfig.env.SUPABASE_URL,
     apiKey: runtimeConfig.env.SUPABASE_SECRET_KEY || runtimeConfig.env.SUPABASE_PUBLISHABLE_KEY,
+    egressLedgerDir: runtimeConfig.runtimePaths?.supabaseEgressLedgerDir,
+    telemetryService: 'youtube_publication',
+    resourceStateDir: runtimeConfig.runtimePaths?.supabaseResourceStateDir,
+    ...(runtimeConfig.supabaseRequestPolicy || {}),
   });
   const snapshotPublications = refreshRelatedVideosOnly
     ? null
@@ -1561,14 +1571,27 @@ async function main() {
       ));
     }
     if (refreshRelatedVideosOnly) {
-      const rows = await store.fetchPublicationsByChannel({
+      const cached = await loadCachedChannelPublications({
+        store,
+        cachePath: publicationCatalogCachePath(
+          publicationCacheRoot,
+          'youtube-related-video-publications',
+          channelProfile.platform,
+          channelProfile.account_key,
+        ),
+        purpose: 'youtube_related_video',
         platform: channelProfile.platform,
         accountKey: channelProfile.account_key,
-        status: 'not.in.(withdrawn,deleted,failed,blocked)',
         select: RELATED_VIDEO_RUNTIME_PUBLICATION_SELECT,
+        fullStatus: 'not.in.(withdrawn,deleted,failed,blocked)',
         queryClass: 'youtube_related_video_candidates',
+        asOf,
+        includeRow: (row) => !['withdrawn', 'deleted', 'failed', 'blocked']
+          .includes(String(row?.status || '').toLowerCase()),
+        onStale: (error) => printWarn(`Using stale related-video catalog for ${channelProfile.account_key}: ${error.message}`),
+        onCacheWriteError: (error) => printWarn(`Could not save related-video catalog for ${channelProfile.account_key}: ${error.message}`),
       });
-      return rows.map(normalizeRuntimePublication);
+      return cached.rows.map(normalizeRuntimePublication);
     }
     const [activeRows, reconciliationRows] = await Promise.all([
       store.fetchPublicationsByChannel({

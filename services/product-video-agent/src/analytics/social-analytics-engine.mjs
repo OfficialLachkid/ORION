@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { writeJsonFileAtomic } from '../../../lib/atomic-json-file.mjs';
 
 import {
   indexLatestAnalyticsSnapshotsByPublicationId,
@@ -68,8 +68,7 @@ export async function loadSocialAnalyticsState(statePath) {
 }
 
 export async function saveSocialAnalyticsState(statePath, state) {
-  await mkdir(dirname(statePath), { recursive: true });
-  await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  await writeJsonFileAtomic(statePath, state);
 }
 
 function resolvePlatformState(state, platform) {
@@ -278,6 +277,7 @@ export async function runSocialAnalyticsSweep(options = {}) {
     capturedAt,
   });
   const dueEntries = capturePlan.filter((entry) => options.force === true || entry.due);
+  const pendingBatch = [];
 
   for (const [index, entry] of dueEntries.entries()) {
     const publication = entry.publication;
@@ -303,16 +303,20 @@ export async function runSocialAnalyticsSweep(options = {}) {
         metrics: snapshot.metrics,
         raw_payload: snapshot.raw_payload,
       };
-      await retryAnalyticsOperation(
-        () => options.store.upsertVideoAnalyticsSnapshot(snapshotRow, {
-          returnRepresentation: false,
-          queryClass: `${platform}_analytics_snapshot_upsert`,
-        }),
-        retryOptions,
-      );
-      platformState.latest_snapshots[publicationId] = { captured_at: capturedAt };
-      delete platformState.failures[publicationId];
-      results.push({ publication_id: publicationId, account_key: accountKey, action: 'captured' });
+      if (typeof options.store.upsertVideoAnalyticsSnapshots === 'function') {
+        pendingBatch.push({ publicationId, accountKey, snapshotRow });
+      } else {
+        await retryAnalyticsOperation(
+          () => options.store.upsertVideoAnalyticsSnapshot(snapshotRow, {
+            returnRepresentation: false,
+            queryClass: `${platform}_analytics_snapshot_upsert`,
+          }),
+          retryOptions,
+        );
+        platformState.latest_snapshots[publicationId] = { captured_at: capturedAt };
+        delete platformState.failures[publicationId];
+        results.push({ publication_id: publicationId, account_key: accountKey, action: 'captured' });
+      }
     } catch (error) {
       const failure = {
         phase: 'capture',
@@ -326,7 +330,9 @@ export async function runSocialAnalyticsSweep(options = {}) {
     }
 
     platformState.last_run_at = capturedAt;
-    await saveSocialAnalyticsState(options.statePath, state);
+    if (typeof options.store.upsertVideoAnalyticsSnapshots !== 'function') {
+      await saveSocialAnalyticsState(options.statePath, state);
+    }
     options.onProgress?.({
       processed: index + 1,
       due: dueEntries.length,
@@ -335,6 +341,52 @@ export async function runSocialAnalyticsSweep(options = {}) {
     });
     if (delayMs > 0 && index < dueEntries.length - 1) {
       await (options.sleep || sleep)(delayMs);
+    }
+  }
+
+  if (pendingBatch.length > 0) {
+    try {
+      await retryAnalyticsOperation(
+        () => options.store.upsertVideoAnalyticsSnapshots(
+          pendingBatch.map((item) => item.snapshotRow),
+          {
+            returnRepresentation: false,
+            queryClass: `${platform}_analytics_snapshot_batch_upsert`,
+            retrySafe: true,
+          },
+        ),
+        retryOptions,
+      );
+      for (const item of pendingBatch) {
+        platformState.latest_snapshots[item.publicationId] = { captured_at: capturedAt };
+        delete platformState.failures[item.publicationId];
+        results.push({ publication_id: item.publicationId, account_key: item.accountKey, action: 'captured' });
+      }
+    } catch (batchError) {
+      for (const item of pendingBatch) {
+        try {
+          await retryAnalyticsOperation(
+            () => options.store.upsertVideoAnalyticsSnapshot(item.snapshotRow, {
+              returnRepresentation: false,
+              queryClass: `${platform}_analytics_snapshot_upsert`,
+            }),
+            retryOptions,
+          );
+          platformState.latest_snapshots[item.publicationId] = { captured_at: capturedAt };
+          delete platformState.failures[item.publicationId];
+          results.push({ publication_id: item.publicationId, account_key: item.accountKey, action: 'captured' });
+        } catch (error) {
+          const failure = {
+            phase: 'snapshot_write',
+            publication_id: item.publicationId,
+            account_key: item.accountKey,
+            reason: error?.message || String(error),
+          };
+          failures.push(failure);
+          platformState.failures[item.publicationId] = { ...failure, failed_at: capturedAt };
+          results.push({ publication_id: item.publicationId, account_key: item.accountKey, action: 'failed' });
+        }
+      }
     }
   }
 
