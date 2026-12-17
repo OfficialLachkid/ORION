@@ -66,6 +66,45 @@ function manifest() {
   };
 }
 
+function instagramManifest() {
+  return {
+    schema: 'orion-clipping-destination-publish-submit-review.v1',
+    approval_id: 'clipping-publish-submit-fedcba0987654321',
+    review_id: 'clipping-review-fedcba0987654321',
+    review_manifest_sha256: '1'.repeat(64),
+    destination_binding_sha256: '2'.repeat(64),
+    campaign_title: 'Instagram campaign',
+    discord_thread_id: '1581993003495587911',
+    marketplace_key: 'content-rewards',
+    marketplace_permission_revision: '3'.repeat(64),
+    campaign: {
+      id: CAMPAIGN_ID,
+      revision_hash: REVISION,
+      external_campaign_id: 'campaign-1',
+      url: 'https://contentrewards.com/c/campaigns/campaign-1',
+    },
+    preview: {
+      publication_id: 'clip-preview-instagram',
+      account_key: 'rovlix-youtube',
+      youtube_video_id: 'youtube-review-1',
+      preview_url: 'https://youtube.com/shorts/youtube-review-1',
+      render_sha256: '4'.repeat(64),
+    },
+    destination: {
+      platform: 'instagram_reels',
+      account_key: 'rovlix-instagram',
+      publication_adapter: 'instagram_graph_api',
+      copy: {
+        title: 'Instagram title',
+        caption: 'Instagram caption',
+        tags: [],
+        disclosure: 'Campaign clip',
+      },
+    },
+    created_at: NOW.toISOString(),
+  };
+}
+
 function campaignStore() {
   const jobs = [];
   const campaign = {
@@ -88,16 +127,21 @@ function campaignStore() {
 
 function publicationStore(exactManifest) {
   const manifestSha256 = createClippingPublishSubmitManifestHash(exactManifest);
+  const deferred = exactManifest.schema === 'orion-clipping-destination-publish-submit-review.v1';
   const state = {
-    id: exactManifest.submission_request.publication.id,
-    external_id: exactManifest.submission_request.publication.external_id,
+    id: deferred ? exactManifest.preview.publication_id : exactManifest.submission_request.publication.id,
+    external_id: deferred ? exactManifest.preview.youtube_video_id : exactManifest.submission_request.publication.external_id,
     status: 'review',
     metadata: {
       workflow_state: 'preview_ready',
       clipping_publish_submit: {
         manifest_sha256: manifestSha256,
-        request_sha256: exactManifest.submission_preflight.request_sha256,
-        form_fingerprint: exactManifest.submission_preflight.form_fingerprint,
+        request_sha256: deferred
+          ? exactManifest.destination_binding_sha256
+          : exactManifest.submission_preflight.request_sha256,
+        form_fingerprint: deferred
+          ? 'pending_after_destination_publication'
+          : exactManifest.submission_preflight.form_fingerprint,
       },
     },
   };
@@ -191,4 +235,30 @@ test('Publish & Submit feedback keeps publication disabled and does not enqueue'
   assert.equal(result.cleanupRequired, true);
   assert.equal(publications.state.metadata.workflow_state, 'revision_requested');
   assert.equal(campaigns.jobs.length, 0);
+});
+
+test('one Discord approval queues Instagram publication and later exact submission while preview stays unlisted', async () => {
+  const exactManifest = instagramManifest();
+  const campaigns = campaignStore();
+  const publications = publicationStore(exactManifest);
+  publications.state.account_key = 'rovlix-youtube';
+  publications.state.visibility = 'unlisted';
+  const task = buildClippingPublishSubmitTask(exactManifest, {
+    manifestPath: '/Volumes/T7/ORION/clipping/manifests/instagram-approval.json',
+    discordMessageId: 'message-1',
+  });
+  const result = await persistClippingPublishSubmitDecision({
+    task,
+    decision: approvalDecision(),
+    config: {},
+    publicationStore: publications,
+    campaignStore: campaigns,
+    manifestLoader: async () => exactManifest,
+    now: NOW,
+  });
+  assert.equal(result.job.id, 'publish-job-1');
+  assert.equal(publications.state.visibility, 'unlisted');
+  assert.equal(campaigns.jobs[0].destinationPlatform, 'instagram_reels');
+  assert.equal(campaigns.jobs[0].maxAttempts, 12);
+  assert.equal(campaigns.jobs[0].submissionRequestSha256, exactManifest.destination_binding_sha256);
 });

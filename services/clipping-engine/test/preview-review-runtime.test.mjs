@@ -359,7 +359,11 @@ test('ready marketplace preflight upgrades the same preview card to one exact Pu
       },
     });
     const task = pending.get(result.task_id);
-    assert.equal(result.status, 'awaiting_publish_submit_approval');
+    assert.equal(
+      result.status,
+      'awaiting_publish_submit_approval',
+      JSON.stringify(store.state.publications.get(result.publication_id)?.metadata || {}),
+    );
     assert.equal(task.runtime_action, 'clipping_publish_submit_decision');
     assert.equal(task.submitted_at, NOW.toISOString());
     assert.equal(task.source_type, 'clipping_exact_publish_submit');
@@ -367,6 +371,118 @@ test('ready marketplace preflight upgrades the same preview card to one exact Pu
     assert.match(task.clipping_publish_submit.manifest_path, /publish-submit-approval\.json$/u);
     assert.equal(postedPayload.embeds[0].fields[0].value, '`awaiting_publish_submit_approval`');
     assert.equal(postedPayload.components[0].components[0].label, 'Publish & Submit');
+  } finally {
+    await rm(work.root, { recursive: true, force: true });
+  }
+});
+
+test('Instagram-only campaign uses YouTube only for review and binds Instagram Publish & Submit', async () => {
+  const work = await workspace();
+  const store = createStore();
+  const pending = new Map();
+  const renderSha256 = await hashMediaFile(work.renderPath);
+  const exactManifest = manifest(work.renderPath, renderSha256);
+  exactManifest.campaign.source_url = 'https://contentrewards.com/c/campaigns/campaign-1';
+  exactManifest.preview.campaign_destination_authorized = false;
+  exactManifest.preview.operator_risk_accepted = true;
+  exactManifest.preview.operator_risk_revision = 'youtube-review-transport-v1';
+  exactManifest.preview.reuse_as_publication_if_approved = false;
+  exactManifest.destinations = [{
+    platform: 'instagram_reels',
+    account_key: 'rovlix-instagram',
+    publication_adapter: 'instagram_graph_api',
+    configured_enabled: true,
+    copy: {
+      title: 'Instagram campaign clip',
+      caption: 'Exact Instagram caption',
+      tags: ['campaign'],
+      disclosure: 'Campaign clip',
+    },
+  }];
+  exactManifest.approval.action = 'approve_exact_destinations';
+  const publicationProfile = profile();
+  publicationProfile.metadata.publisher = {
+    targets: [{
+      platform: 'instagram_reels',
+      account_key: 'rovlix-instagram',
+      enabled: true,
+      schedule_mode: 'immediate',
+      delivery_provider: 'instagram_graph',
+      visibility: 'public',
+      instagram: {
+        user_id: 'ig-user-1',
+        expected_username: 'rovlix',
+        access_token_env: 'INSTAGRAM_ROVLIX_ACCESS_TOKEN',
+        share_to_feed: true,
+      },
+    }],
+  };
+  const marketplace = {
+    key: 'content-rewards',
+    submission: {
+      mode: 'operator_authorized_browser',
+      authorization: 'operator_authorized',
+      permission_evidence: {
+        source_url: 'https://contentrewards.com',
+        verified_at: '2026-12-01T00:00:00.000Z',
+      },
+    },
+  };
+  let postedPayload = null;
+  try {
+    const result = await publishClippingPreviewReview({
+      manifest: exactManifest,
+      reviewManifestPath: join(work.root, 'manifests', 'review.json'),
+      config: {
+        archive_root: work.root,
+        media: { minimum_free_bytes: 0 },
+        marketplaces: [marketplace],
+      },
+      configPath: 'config/clipping/engine.example.json',
+      channelsPath: 'services/product-video-agent/publication-channels.example.json',
+      publicationProfile,
+      runtimeConfig: {
+        env: { DISCORD_BOT_TOKEN: 'token', YOUTUBE_ROVLIX_REFRESH_TOKEN: 'refresh' },
+        runtimePaths: { logsDir: work.root },
+      },
+      publicationStore: store,
+      now: NOW,
+      workspaceOptions: { allowNonT7Root: true },
+      dependencies: {
+        loadCredentials: async () => ({}),
+        uploadYoutube: async () => ({
+          externalId: 'youtube-review-1',
+          previewUrl: 'https://youtube.com/shorts/youtube-review-1',
+          uploadedAt: NOW.toISOString(),
+          payload: { id: 'youtube-review-1' },
+        }),
+        fetchYoutube: async () => ({
+          externalId: 'youtube-review-1',
+          found: true,
+          privacyStatus: 'unlisted',
+          title: exactManifest.destinations[0].copy.title,
+          channelId: exactManifest.preview.youtube_channel_id,
+          publicUrl: 'https://youtube.com/shorts/youtube-review-1',
+        }),
+        sendDiscord: async (_runtime, _thread, payload) => {
+          postedPayload = structuredClone(payload);
+          return { posted: true, messageId: 'message-instagram' };
+        },
+        editDiscord: async () => ({ posted: true, messageId: 'message-instagram' }),
+        persistPendingTask: (_runtime, task) => pending.set(task.task_id, structuredClone(task)),
+        removePendingTask: (_runtime, taskId) => pending.delete(taskId),
+      },
+    });
+    const task = pending.get(result.task_id);
+    assert.equal(
+      result.status,
+      'awaiting_publish_submit_approval',
+      JSON.stringify(store.state.publications.get(result.publication_id)?.metadata || {}),
+    );
+    assert.equal(task.clipping_publish_submit.destination_platform, 'instagram_reels');
+    assert.equal(task.clipping_publish_submit.form_fingerprint, 'pending_after_destination_publication');
+    assert.match(postedPayload.embeds[0].description, /YouTube preview stays unlisted/u);
+    assert.equal(store.state.publications.get(result.publication_id).visibility, 'unlisted');
   } finally {
     await rm(work.root, { recursive: true, force: true });
   }

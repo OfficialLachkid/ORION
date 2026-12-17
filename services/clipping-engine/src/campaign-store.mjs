@@ -315,7 +315,50 @@ export class ClippingCampaignStore {
         }],
       },
     );
-    return rows?.[0] || null;
+    return rows?.[0] || this.getJobByIdempotencyKey(idempotencyKey);
+  }
+
+  async enqueueCampaignIntake({
+    marketplaceKey,
+    externalCampaignId,
+    campaignUrl,
+    searchProfileKey,
+    discoveryPolicyRevision,
+    priority = 0,
+  }) {
+    const inputRef = {
+      marketplace_key: marketplaceKey,
+      external_campaign_id: externalCampaignId,
+      campaign_url: campaignUrl,
+      search_profile_key: searchProfileKey,
+      discovery_policy_revision: discoveryPolicyRevision,
+    };
+    const inputRevision = createJobInputRevision(inputRef);
+    const subjectId = `${marketplaceKey}:${externalCampaignId}:${searchProfileKey}`;
+    const idempotencyKey = createJobIdempotencyKey({
+      namespace: 'clipping',
+      jobType: 'inspect_campaign_revision',
+      subjectId,
+      inputRevision,
+    });
+    const rows = await this.request(
+      `/rest/v1/orion_jobs?on_conflict=namespace,idempotency_key&select=${JOB_PROJECTION}`,
+      {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates,return=representation',
+        body: [{
+          namespace: 'clipping',
+          job_type: 'inspect_campaign_revision',
+          subject_id: subjectId,
+          idempotency_key: idempotencyKey,
+          input_revision: inputRevision,
+          priority,
+          max_attempts: 3,
+          input_ref: inputRef,
+        }],
+      },
+    );
+    return rows?.[0] || this.getJobByIdempotencyKey(idempotencyKey);
   }
 
   async enqueueClipProduction({
@@ -389,6 +432,8 @@ export class ClippingCampaignStore {
     approvalManifestSha256,
     discordThreadId,
     discordMessageId,
+    destinationPlatform = 'youtube_shorts',
+    maxAttempts = 1,
     contractRevision = PUBLISH_SUBMIT_CONTRACT_REVISION,
     priority = 100,
   }) {
@@ -403,6 +448,7 @@ export class ClippingCampaignStore {
       approval_manifest_sha256: approvalManifestSha256,
       discord_thread_id: discordThreadId,
       discord_message_id: discordMessageId,
+      destination_platform: destinationPlatform,
       contract_revision: contractRevision,
     };
     const inputRevision = createJobInputRevision(inputRef);
@@ -420,6 +466,62 @@ export class ClippingCampaignStore {
         body: [{
           namespace: 'clipping',
           job_type: 'publish_and_submit_clip',
+          subject_id: publicationId,
+          idempotency_key: idempotencyKey,
+          input_revision: inputRevision,
+          priority,
+          max_attempts: Math.max(1, Math.min(20, Number(maxAttempts || 1))),
+          input_ref: inputRef,
+        }],
+      },
+    );
+    return rows?.[0] || this.getJobByIdempotencyKey(idempotencyKey);
+  }
+
+  async enqueueMarketplaceSubmission({
+    campaignId,
+    campaignRevisionHash,
+    publicationId,
+    publicationExternalId,
+    submissionRequestSha256,
+    formFingerprint,
+    approvalManifestPath,
+    approvalManifestSha256,
+    discordThreadId,
+    discordMessageId,
+    parentJobId,
+    priority = 100,
+  }) {
+    const inputRef = {
+      campaign_id: campaignId,
+      campaign_revision_hash: campaignRevisionHash,
+      publication_id: publicationId,
+      publication_external_id: publicationExternalId,
+      submission_request_sha256: submissionRequestSha256,
+      form_fingerprint: formFingerprint,
+      approval_manifest_path: approvalManifestPath,
+      approval_manifest_sha256: approvalManifestSha256,
+      discord_thread_id: discordThreadId,
+      discord_message_id: discordMessageId,
+      parent_job_id: parentJobId,
+      destination_platform: 'instagram_reels',
+      contract_revision: PUBLISH_SUBMIT_CONTRACT_REVISION,
+    };
+    const inputRevision = createJobInputRevision(inputRef);
+    const idempotencyKey = createJobIdempotencyKey({
+      namespace: 'clipping',
+      jobType: 'submit_published_clip',
+      subjectId: publicationId,
+      inputRevision,
+    });
+    const rows = await this.request(
+      `/rest/v1/orion_jobs?on_conflict=namespace,idempotency_key&select=${JOB_PROJECTION}`,
+      {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates,return=representation',
+        body: [{
+          namespace: 'clipping',
+          job_type: 'submit_published_clip',
           subject_id: publicationId,
           idempotency_key: idempotencyKey,
           input_revision: inputRevision,

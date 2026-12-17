@@ -17,10 +17,11 @@ import { assertMarketplaceDestinationUrl } from './marketplace-submission-contra
 import { resolveMarketplaceSubmissionAdapter } from './marketplace-submission-registry.mjs';
 import { assertRealFileInside } from './media-path-safety.mjs';
 import {
-  ClippingPublishSubmitManifestSchema,
+  ClippingPublishSubmitApprovalManifestSchema,
   buildClippingPublishSubmitCard,
   createClippingPublishSubmitManifestHash,
 } from './publish-submit-review.mjs';
+import { runInstagramPublishSubmitJob } from './instagram-publish-submit-worker.mjs';
 import { inspectClippingWorkspace } from './source-workspace.mjs';
 
 const JOB_TYPE = 'publish_and_submit_clip';
@@ -117,7 +118,7 @@ export async function runClippingPublishSubmitWorkerOnce({
   const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig?.env);
   const [job] = await campaignStore.claimClippingJobsByType({
     workerId,
-    jobTypes: [JOB_TYPE],
+    jobTypes: [JOB_TYPE, 'submit_published_clip'],
     limit: 1,
     leaseSeconds: 900,
   });
@@ -143,11 +144,28 @@ export async function runClippingPublishSubmitWorkerOnce({
     const manifestPath = String(job.input_ref?.approval_manifest_path || '').trim();
     if (!manifestPath) throw new Error('Publish & Submit job has no approval manifest path.');
     await assertRealFileInside(workspace.paths.manifests, manifestPath, 'Publish & Submit approval manifest');
-    manifest = ClippingPublishSubmitManifestSchema.parse(
+    manifest = ClippingPublishSubmitApprovalManifestSchema.parse(
       JSON.parse(await readFile(manifestPath, 'utf8')),
     );
-    const manifestSha256 = assertJobBinding(job, manifest);
     artifactDirectory = dirname(resolve(manifestPath));
+    if (manifest.schema === 'orion-clipping-destination-publish-submit-review.v1') {
+      return await runInstagramPublishSubmitJob({
+        job,
+        manifest,
+        config,
+        runtimeConfig,
+        publicationProfiles,
+        projectRoot,
+        campaignStore,
+        publicationStore: publications,
+        artifactDirectory,
+        resolveSubmissionAdapter: deps.resolveSubmissionAdapter,
+        editDiscord: deps.editDiscord,
+        now,
+        dependencies,
+      });
+    }
+    const manifestSha256 = assertJobBinding(job, manifest);
     const request = manifest.submission_request;
 
     const campaign = await campaignStore.getCampaignRevision({
@@ -167,12 +185,128 @@ export async function runClippingPublishSubmitWorkerOnce({
 
     publication = await publications.fetchPublicationById(request.publication.id);
     const decision = publication?.metadata?.clipping_publish_submit_decision || {};
+    const execution = publication?.metadata?.clipping_publish_submit || {};
+    const decisionMatchesManifest = job.job_type === 'submit_published_clip'
+      ? Boolean(execution.parent_approval_manifest_sha256)
+        && execution.parent_approval_manifest_sha256 === decision.approval_manifest_sha256
+      : decision.approval_manifest_sha256 === manifestSha256;
     if (!publication
         || publication.external_id !== request.publication.external_id
-        || publication.metadata?.clipping_publish_submit?.manifest_sha256 !== manifestSha256
+        || execution.manifest_sha256 !== manifestSha256
         || decision.decision !== 'approved'
-        || decision.approval_manifest_sha256 !== manifestSha256) {
+        || !decisionMatchesManifest) {
       throw new Error('Publish & Submit job is not bound to the exact approved publication.');
+    }
+
+    if (job.job_type === 'submit_published_clip') {
+      assertMarketplaceDestinationUrl({
+        platform: request.destination.platform,
+        publicUrl: request.publication.public_url,
+        externalId: request.publication.external_id,
+        urlIdentity: request.publication.url_identity,
+      });
+      const marketplace = config.marketplaces.find((item) => item.key === request.marketplace_key);
+      if (!marketplace) throw new Error(`Unknown clipping marketplace: ${request.marketplace_key}`);
+      const permissionRevision = createMarketplacePermissionRevision(marketplace, 'submission');
+      const adapter = deps.resolveSubmissionAdapter(marketplace.key);
+      const submission = await adapter.execute({
+        marketplace,
+        request,
+        preflight: manifest.submission_preflight,
+        expectedRevision: permissionRevision,
+        intent: job,
+        env: runtimeConfig?.env,
+        asOf: now,
+        cwd: projectRoot,
+      });
+      if (submission.status !== 'submitted_and_verified') {
+        const state = submission.submit_attempted
+          ? 'marketplace_submission_uncertain'
+          : 'marketplace_submission_blocked';
+        const failureReceipt = {
+          schema: 'orion-clipping-marketplace-submission-review.v1',
+          approval_manifest_sha256: manifestSha256,
+          state,
+          submission,
+          retry_without_reconciliation: false,
+          recorded_at: now.toISOString(),
+        };
+        await atomicWriteMediaJson(
+          resolve(artifactDirectory, 'publish-submit-marketplace-review.json'),
+          failureReceipt,
+        );
+        publication = await publications.updatePublication(publication.id, {
+          status: 'published',
+          metadata: mergeMetadata(publication, {
+            workflow_state: state,
+            clipping_marketplace_submission: failureReceipt,
+          }),
+        }) || publication;
+        await campaignStore.markClaimedJobForReview({
+          jobId: job.id,
+          claimToken: job.claim_token,
+          receipt: failureReceipt,
+          error: `Marketplace submission ended in ${submission.status}; automatic retry is disabled.`,
+        });
+        await updateDiscordState({
+          runtimeConfig,
+          manifest,
+          job,
+          status: state,
+          detail: `Instagram is public, but marketplace submission ended in ${submission.status}. Manual reconciliation is required.`,
+          editDiscord: deps.editDiscord,
+        });
+        return { status: 'review', job_id: job.id, workflow_state: state };
+      }
+      const submissionReceipt = {
+        schema: 'orion-clipping-marketplace-submission-receipt.v1',
+        approval_manifest_sha256: manifestSha256,
+        ...submission,
+      };
+      await atomicWriteMediaJson(
+        resolve(artifactDirectory, 'publish-submit-marketplace-receipt.json'),
+        submissionReceipt,
+      );
+      publication = await publications.updatePublication(publication.id, {
+        status: 'published',
+        visibility: 'public',
+        public_url: request.publication.public_url,
+        metadata: mergeMetadata(publication, {
+          workflow_state: 'published_and_submitted',
+          clipping_marketplace_submission: submissionReceipt,
+        }),
+      }) || publication;
+      const discordUpdateError = await updateDiscordState({
+        runtimeConfig,
+        manifest,
+        job,
+        status: 'published_and_submitted',
+        detail: 'The exact Instagram Reel is public and its URL was submitted and read back from Content Rewards. The YouTube review transport remains unlisted.',
+        editDiscord: deps.editDiscord,
+      });
+      await campaignStore.completeClaimedJob({
+        jobId: job.id,
+        claimToken: job.claim_token,
+        outputRef: {
+          publication_id: request.publication.id,
+          instagram_media_id: request.publication.external_id,
+          public_url: request.publication.public_url,
+          marketplace_key: request.marketplace_key,
+          submission_status: submission.status,
+        },
+        receipt: {
+          marketplace: submissionReceipt,
+          ...(discordUpdateError ? { discord_update_error: discordUpdateError } : {}),
+        },
+      });
+      return {
+        status: 'completed',
+        job_id: job.id,
+        publication_id: request.publication.id,
+        public_url: request.publication.public_url,
+        submission_status: submission.status,
+        discord_update_error: discordUpdateError,
+      };
     }
 
     const profile = findPublicationChannelProfile(

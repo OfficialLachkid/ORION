@@ -101,9 +101,16 @@ const ReviewRouteSchema = z.object({
     account_key: z.string().min(1).nullable(),
     enabled: z.boolean(),
     unavailable_reason: z.string().min(1).max(300).optional(),
-    require_campaign_destination: z.literal(true),
+    require_campaign_destination: z.boolean(),
     reuse_as_publication_if_approved: z.literal(true),
     delete_on_reject: z.literal(true),
+    operator_risk_acceptance: z.object({
+      approved: z.literal(true),
+      accepted_by: z.string().min(1).max(200),
+      accepted_at: z.string().datetime({ offset: true }),
+      revision: z.string().min(1).max(200),
+      rationale: z.string().min(1).max(1000),
+    }).strict().optional(),
   }).strict(),
 }).strict().superRefine((route, context) => {
   if (route.preview.enabled && !route.preview.account_key) {
@@ -118,6 +125,14 @@ const ReviewRouteSchema = z.object({
       code: z.ZodIssueCode.custom,
       message: 'A disabled preview route requires an unavailable reason.',
       path: ['preview', 'unavailable_reason'],
+    });
+  }
+  if (!route.preview.require_campaign_destination
+      && !route.preview.operator_risk_acceptance?.approved) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'A review-only YouTube transport outside campaign destinations requires explicit operator risk acceptance.',
+      path: ['preview', 'operator_risk_acceptance'],
     });
   }
 });
@@ -204,7 +219,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.enum(['1.6', '1.7']),
+  schema_version: z.enum(['1.6', '1.7', '1.8']),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),

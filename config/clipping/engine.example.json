@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.7",
+  "schema_version": "1.8",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -195,9 +195,16 @@
           "account_key": null,
           "enabled": false,
           "unavailable_reason": "The dedicated Moxvello YouTube channel has not been provisioned.",
-          "require_campaign_destination": true,
+          "require_campaign_destination": false,
           "reuse_as_publication_if_approved": true,
-          "delete_on_reject": true
+          "delete_on_reject": true,
+          "operator_risk_acceptance": {
+            "approved": true,
+            "accepted_by": "operator",
+            "accepted_at": "2026-12-18T00:00:00.000+01:00",
+            "revision": "youtube-review-transport-v1",
+            "rationale": "The operator accepts an unlisted YouTube upload solely as the clipping review transport when YouTube is not a campaign destination. It remains unlisted and is never submitted as the campaign post in that case."
+          }
         }
       },
       "enabled": false
@@ -212,6 +219,13 @@
           "publication_adapter": "youtube_api",
           "enabled": false,
           "unavailable_reason": "Rovlix OAuth and the clipping publication canary have not been verified."
+        },
+        {
+          "platform": "instagram_reels",
+          "account_key": "rovlix-instagram-unassigned",
+          "publication_adapter": "instagram_graph_api",
+          "enabled": false,
+          "unavailable_reason": "Dedicated Rovlix Instagram Professional or Creator account has not been provisioned and verified."
         }
       ],
       "review": {
@@ -221,9 +235,16 @@
           "account_key": "rovlix-youtube",
           "enabled": false,
           "unavailable_reason": "Rovlix OAuth and the exact-manifest preview canary have not been verified.",
-          "require_campaign_destination": true,
+          "require_campaign_destination": false,
           "reuse_as_publication_if_approved": true,
-          "delete_on_reject": true
+          "delete_on_reject": true,
+          "operator_risk_acceptance": {
+            "approved": true,
+            "accepted_by": "operator",
+            "accepted_at": "2026-12-18T00:00:00.000+01:00",
+            "revision": "youtube-review-transport-v1",
+            "rationale": "The operator accepts an unlisted YouTube upload solely as the clipping review transport when YouTube is not a campaign destination. It remains unlisted and is never submitted as the campaign post in that case."
+          }
         }
       },
       "enabled": false

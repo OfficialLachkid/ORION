@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { SupabasePublicationStore } from '../../product-video-agent/src/publication-store.mjs';
 import { ClippingCampaignStore } from './campaign-store.mjs';
 import {
-  ClippingPublishSubmitManifestSchema,
+  ClippingPublishSubmitApprovalManifestSchema,
   createClippingPublishSubmitManifestHash,
 } from './publish-submit-review.mjs';
 
@@ -40,23 +40,40 @@ async function loadManifest(path) {
 }
 
 function assertTaskManifest(binding, manifest) {
-  const request = manifest.submission_request;
   const manifestSha256 = createClippingPublishSubmitManifestHash(manifest);
   if (manifestSha256 !== binding.manifest_sha256
       || manifest.approval_id !== binding.approval_id
-      || request.campaign.id !== binding.campaign_id
+      || manifest.review_manifest_sha256 !== binding.review_manifest_sha256
+      || manifest.discord_thread_id !== binding.discord_thread_id) {
+    throw new Error('Clipping Publish & Submit decision is stale because its exact approval binding changed.');
+  }
+  if (manifest.schema === 'orion-clipping-destination-publish-submit-review.v1') {
+    if (manifest.campaign.id !== binding.campaign_id
+        || manifest.campaign.revision_hash !== binding.revision_hash
+        || manifest.preview.publication_id !== binding.publication_id
+        || manifest.preview.youtube_video_id !== binding.youtube_video_id
+        || manifest.preview.render_sha256 !== binding.render_sha256
+        || manifest.destination_binding_sha256 !== binding.submission_request_sha256
+        || binding.form_fingerprint !== 'pending_after_destination_publication'
+        || manifest.marketplace_key !== binding.marketplace_key
+        || manifest.destination.platform !== binding.destination_platform
+        || manifest.destination.account_key !== binding.destination_account_key) {
+      throw new Error('Clipping Publish & Submit decision is stale because its destination binding changed.');
+    }
+    return manifestSha256;
+  }
+  const request = manifest.submission_request;
+  if (request.campaign.id !== binding.campaign_id
       || request.campaign.revision_hash !== binding.revision_hash
       || request.publication.id !== binding.publication_id
       || request.publication.external_id !== binding.youtube_video_id
       || request.publication.render_sha256 !== binding.render_sha256
-      || manifest.review_manifest_sha256 !== binding.review_manifest_sha256
       || manifest.submission_preflight.request_sha256 !== binding.submission_request_sha256
       || manifest.submission_preflight.form_fingerprint !== binding.form_fingerprint
       || request.marketplace_key !== binding.marketplace_key
       || request.destination.platform !== binding.destination_platform
-      || request.destination.account_key !== binding.destination_account_key
-      || manifest.discord_thread_id !== binding.discord_thread_id) {
-    throw new Error('Clipping Publish & Submit decision is stale because its exact approval binding changed.');
+      || request.destination.account_key !== binding.destination_account_key) {
+    throw new Error('Clipping Publish & Submit decision is stale because its exact request changed.');
   }
   return manifestSha256;
 }
@@ -73,6 +90,8 @@ async function enqueueApprovedJob({ campaigns, binding, manifestSha256 }) {
     approvalManifestSha256: manifestSha256,
     discordThreadId: binding.discord_thread_id,
     discordMessageId: binding.discord_message_id,
+    destinationPlatform: binding.destination_platform,
+    maxAttempts: binding.destination_platform === 'instagram_reels' ? 12 : 1,
   });
 }
 
@@ -103,7 +122,7 @@ export async function persistClippingPublishSubmitDecision({
   }
 
   const manifestPath = required(binding.manifest_path, 'the approval manifest path');
-  const manifest = ClippingPublishSubmitManifestSchema.parse(await manifestLoader(manifestPath));
+  const manifest = ClippingPublishSubmitApprovalManifestSchema.parse(await manifestLoader(manifestPath));
   const manifestSha256 = assertTaskManifest(binding, manifest);
   const campaigns = campaignStore || ClippingCampaignStore.fromEnv(config?.env);
   const campaign = await campaigns.getCampaignRevision({
