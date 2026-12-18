@@ -23,6 +23,13 @@ export const ACTIVE_RUNTIME_PUBLICATION_SELECT = [
   'created_at',
   'updated_at',
   'workflow_state:metadata->>workflow_state',
+  'youtube_missing_external_id:metadata->>youtube_missing_external_id',
+  'youtube_missing_public_url:metadata->>youtube_missing_public_url',
+  'youtube_missing_first_observed_at:metadata->>youtube_missing_first_observed_at',
+  'youtube_missing_last_observed_at:metadata->>youtube_missing_last_observed_at',
+  'youtube_missing_observation_count:metadata->youtube_missing_observation_count',
+  'youtube_missing_observation_state:metadata->>youtube_missing_observation_state',
+  'youtube_missing_confirmed_at:metadata->>youtube_missing_confirmed_at',
 ].join(',');
 
 export const RECONCILIATION_RUNTIME_PUBLICATION_SELECT = [
@@ -56,6 +63,13 @@ export const RECONCILIATION_RUNTIME_PUBLICATION_SELECT = [
   'youtube_playlist_backfill_template_key:metadata->youtube_playlists->backfill_classification->>template_key',
   'youtube_playlist_backfill_template_title:metadata->youtube_playlists->backfill_classification->>template_title',
   'youtube_playlist_backfill_difficulty_key:metadata->youtube_playlists->backfill_classification->>difficulty_key',
+  'youtube_missing_external_id:metadata->>youtube_missing_external_id',
+  'youtube_missing_public_url:metadata->>youtube_missing_public_url',
+  'youtube_missing_first_observed_at:metadata->>youtube_missing_first_observed_at',
+  'youtube_missing_last_observed_at:metadata->>youtube_missing_last_observed_at',
+  'youtube_missing_observation_count:metadata->youtube_missing_observation_count',
+  'youtube_missing_observation_state:metadata->>youtube_missing_observation_state',
+  'youtube_missing_confirmed_at:metadata->>youtube_missing_confirmed_at',
 ].join(',');
 
 export const POKE_QUIZZ_RUNTIME_PUBLICATION_SELECT = [
@@ -248,6 +262,13 @@ const PROJECTED_METADATA_FIELDS = Object.freeze([
   'type_pair',
   'selected_subjects',
   'related_video',
+  'youtube_missing_external_id',
+  'youtube_missing_public_url',
+  'youtube_missing_first_observed_at',
+  'youtube_missing_last_observed_at',
+  'youtube_missing_observation_count',
+  'youtube_missing_observation_state',
+  'youtube_missing_confirmed_at',
   'instagram_staging_object_path',
   'instagram_staging_removed_at',
   'instagram_story_staging_object_path',

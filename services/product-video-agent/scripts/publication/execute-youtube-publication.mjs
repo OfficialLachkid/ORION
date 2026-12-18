@@ -58,6 +58,10 @@ import {
   uploadYoutubePreviewVideo,
 } from '../../src/youtube-publication-executor.mjs';
 import {
+  clearMissingYoutubeObservation,
+  observeMissingYoutubePublication,
+} from '../../src/youtube-missing-reconciliation.mjs';
+import {
   getBooleanOption,
   getStringOption,
   parseArgs,
@@ -319,6 +323,64 @@ async function persistPublicationState({
   return updatedPublication;
 }
 
+async function clearPendingYoutubeMissingObservation({
+  store,
+  runtimeConfig,
+  publication,
+  channelProfile,
+  channelSelector,
+  asOf,
+}) {
+  const cleared = clearMissingYoutubeObservation(publication, { asOf });
+  if (!cleared.changed) {
+    return { publication, changed: false };
+  }
+  const updatedPublication = await persistPublicationState({
+    store,
+    runtimeConfig,
+    publication,
+    patch: { metadata: cleared.metadata },
+    channelProfile,
+    channelSelector,
+  });
+  return { publication: updatedPublication, changed: true };
+}
+
+async function recordYoutubeMissingObservation({
+  store,
+  runtimeConfig,
+  publication,
+  channelProfile,
+  channelSelector,
+  asOf,
+  reconciledAtField,
+  reconciledReasonField,
+}) {
+  const observation = observeMissingYoutubePublication(publication, {
+    asOf,
+    externalId: publication.external_id,
+    publicUrl: publication.public_url || publication.preview_url,
+  });
+  if (observation.confirmed || !observation.changed) {
+    return { ...observation, publication };
+  }
+  const updatedPublication = await persistPublicationState({
+    store,
+    runtimeConfig,
+    publication,
+    patch: {
+      metadata: {
+        ...observation.metadata,
+        [reconciledAtField]: asOf,
+        [reconciledReasonField]: 'youtube_video_missing_confirmation_pending',
+      },
+    },
+    channelProfile,
+    channelSelector,
+  });
+  return { ...observation, publication: updatedPublication };
+}
+
 export function isMissingPreviewRenderError(error) {
   return error?.code === 'ENOENT';
 }
@@ -468,12 +530,47 @@ async function syncPublicationYoutubePlaylists({
   }
 }
 
-async function refreshPlannedRelatedVideo({
+export async function loadRelatedVideoPlanningContext({
+  store,
+  cacheRoot,
+  channelProfile,
+  asOf,
+}) {
+  if (channelProfile?.metadata?.related_video?.enabled !== true) {
+    return { publications: [], videoMetrics: {} };
+  }
+  const cached = await loadCachedChannelPublications({
+    store,
+    cachePath: publicationCatalogCachePath(
+      cacheRoot,
+      'youtube-related-video-publications',
+      channelProfile.platform,
+      channelProfile.account_key,
+    ),
+    purpose: 'youtube_related_video',
+    platform: channelProfile.platform,
+    accountKey: channelProfile.account_key,
+    select: RELATED_VIDEO_RUNTIME_PUBLICATION_SELECT,
+    fullStatus: 'not.in.(withdrawn,deleted,failed,blocked)',
+    queryClass: 'youtube_related_video_candidates',
+    asOf,
+    includeRow: (row) => !['withdrawn', 'deleted', 'failed', 'blocked']
+      .includes(String(row?.status || '').toLowerCase()),
+    onStale: (error) => printWarn(`Using stale related-video catalog for ${channelProfile.account_key}: ${error.message}`),
+    onCacheWriteError: (error) => printWarn(`Could not save related-video catalog for ${channelProfile.account_key}: ${error.message}`),
+  });
+  const publications = cached.rows.map(normalizeRuntimePublication);
+  const videoMetrics = await buildVideoMetricsMap(store, publications);
+  return { publications, videoMetrics };
+}
+
+export async function refreshPlannedRelatedVideo({
   store,
   publication,
   videoRow,
   channelProfile,
   asOf,
+  planningContext = null,
 }) {
   // Skip channels that aren't wired up for related-video automation — no
   // point planning a target we'll never apply, and metadata written here
@@ -483,11 +580,11 @@ async function refreshPlannedRelatedVideo({
   if (channelProfile?.metadata?.related_video?.enabled !== true) {
     return publication;
   }
-  const publications = await store.fetchPublicationsByChannel({
+  const publications = planningContext?.publications || await store.fetchPublicationsByChannel({
     platform: channelProfile.platform,
     accountKey: channelProfile.account_key,
   });
-  const videoMetrics = await buildVideoMetricsMap(store, publications);
+  const videoMetrics = planningContext?.videoMetrics || await buildVideoMetricsMap(store, publications);
   const { relatedVideo } = planRelatedVideoSelection({
     publications,
     targetPublication: publication,
@@ -496,19 +593,24 @@ async function refreshPlannedRelatedVideo({
     asOf,
     videoMetrics,
   });
-  const updatedPublication = await store.updatePublication(publication.id, {
-    metadata: {
-      ...(publication.metadata || {}),
-      related_video: relatedVideo,
-    },
-  });
-  return updatedPublication || {
-    ...publication,
+  const patch = {
     metadata: {
       ...(publication.metadata || {}),
       related_video: relatedVideo,
     },
   };
+  const updatedPublication = await store.updatePublication(publication.id, patch, {
+    currentPublication: publication,
+    returnRepresentation: false,
+    queryClass: 'youtube_related_video_plan_update',
+  }) || {
+    ...publication,
+    ...patch,
+  };
+  if (planningContext) {
+    planningContext.publications = replacePublication(publications, updatedPublication);
+  }
+  return updatedPublication;
 }
 
 function buildRelatedVideoRuntimePatch(publication, applyResult, asOf) {
@@ -859,8 +961,8 @@ export async function reconcilePreviewPublications({
       liveStatuses.map((status) => [String(status?.externalId || '').trim(), status]),
     );
 
-    for (const publication of batch) {
-      const workflowState = normalizeWorkflowState(publication) || 'preview_uploaded';
+    for (const batchPublication of batch) {
+      let publication = batchPublication;
       const liveStatus = liveStatusesById.get(String(publication?.external_id || '').trim()) || {
         externalId: publication.external_id,
         found: false,
@@ -873,6 +975,27 @@ export async function reconcilePreviewPublications({
       const liveUrl = publication.public_url || publication.preview_url || liveStatus.publicUrl || '';
 
       if (!liveStatus?.found) {
+        const missingObservation = await recordYoutubeMissingObservation({
+          store,
+          runtimeConfig,
+          publication,
+          channelProfile,
+          channelSelector,
+          asOf,
+          reconciledAtField: 'preview_state_reconciled_at',
+          reconciledReasonField: 'preview_state_reconciled_reason',
+        });
+        publication = missingObservation.publication;
+        refreshedPublications = replacePublication(refreshedPublications, publication);
+        if (!missingObservation.confirmed) {
+          results.push({
+            publication_id: publication.id,
+            action: 'preview_reconcile',
+            workflow_state: normalizeWorkflowState(publication) || 'preview_uploaded',
+            reason: 'youtube_video_missing_confirmation_pending',
+          });
+          continue;
+        }
         const updatedPublication = await persistPublicationState({
           store,
           runtimeConfig,
@@ -884,7 +1007,7 @@ export async function reconcilePreviewPublications({
             public_url: null,
             external_id: null,
             metadata: {
-              ...(publication.metadata || {}),
+              ...missingObservation.metadata,
               workflow_state: 'deleted',
               deleted_preview_url: liveUrl,
               deleted_preview_external_id: publication.external_id || '',
@@ -905,6 +1028,20 @@ export async function reconcilePreviewPublications({
         });
         continue;
       }
+
+      const clearedObservation = await clearPendingYoutubeMissingObservation({
+        store,
+        runtimeConfig,
+        publication,
+        channelProfile,
+        channelSelector,
+        asOf,
+      });
+      publication = clearedObservation.publication;
+      if (clearedObservation.changed) {
+        refreshedPublications = replacePublication(refreshedPublications, publication);
+      }
+      const workflowState = normalizeWorkflowState(publication) || 'preview_uploaded';
 
       if (liveStatus.privacyStatus === 'public') {
         let updatedPublication = await persistPublicationState({
@@ -1078,8 +1215,8 @@ export async function reconcilePublishedPublications({
       liveStatuses.map((status) => [String(status?.externalId || '').trim(), status]),
     );
 
-    for (const publication of batch) {
-      const workflowState = normalizeWorkflowState(publication) || 'published';
+    for (const batchPublication of batch) {
+      let publication = batchPublication;
       const liveStatus = liveStatusesById.get(String(publication?.external_id || '').trim()) || {
         externalId: publication.external_id,
         found: false,
@@ -1092,6 +1229,27 @@ export async function reconcilePublishedPublications({
       const liveUrl = publication.public_url || publication.preview_url || liveStatus.publicUrl || '';
 
       if (!liveStatus?.found) {
+        const missingObservation = await recordYoutubeMissingObservation({
+          store,
+          runtimeConfig,
+          publication,
+          channelProfile,
+          channelSelector,
+          asOf,
+          reconciledAtField: 'published_state_reconciled_at',
+          reconciledReasonField: 'published_state_reconciled_reason',
+        });
+        publication = missingObservation.publication;
+        refreshedPublications = replacePublication(refreshedPublications, publication);
+        if (!missingObservation.confirmed) {
+          results.push({
+            publication_id: publication.id,
+            action: 'published_reconcile',
+            workflow_state: normalizeWorkflowState(publication) || 'published',
+            reason: 'youtube_video_missing_confirmation_pending',
+          });
+          continue;
+        }
         const updatedPublication = await persistPublicationState({
           store,
           runtimeConfig,
@@ -1103,7 +1261,7 @@ export async function reconcilePublishedPublications({
             public_url: null,
             external_id: null,
             metadata: {
-              ...(publication.metadata || {}),
+              ...missingObservation.metadata,
               workflow_state: 'deleted',
               deleted_preview_url: liveUrl,
               deleted_preview_external_id: publication.external_id || '',
@@ -1124,6 +1282,20 @@ export async function reconcilePublishedPublications({
         });
         continue;
       }
+
+      const clearedObservation = await clearPendingYoutubeMissingObservation({
+        store,
+        runtimeConfig,
+        publication,
+        channelProfile,
+        channelSelector,
+        asOf,
+      });
+      publication = clearedObservation.publication;
+      if (clearedObservation.changed) {
+        refreshedPublications = replacePublication(refreshedPublications, publication);
+      }
+      const workflowState = normalizeWorkflowState(publication) || 'published';
 
       if (liveStatus.privacyStatus === 'public') {
         const needsPublishedRefresh = workflowState !== 'published'
@@ -1266,7 +1438,8 @@ export async function reconcileScheduledPublications({
     channelProfile,
   );
 
-  for (const publication of scheduledPublications) {
+  for (const scheduledPublication of scheduledPublications) {
+    let publication = scheduledPublication;
     if (!publication.external_id) {
       const updatedPublication = await persistPublicationState({
         store,
@@ -1311,6 +1484,21 @@ export async function reconcileScheduledPublications({
         error: error.message || String(error),
       });
       continue;
+    }
+
+    if (liveStatus?.found) {
+      const clearedObservation = await clearPendingYoutubeMissingObservation({
+        store,
+        runtimeConfig,
+        publication,
+        channelProfile,
+        channelSelector,
+        asOf,
+      });
+      publication = clearedObservation.publication;
+      if (clearedObservation.changed) {
+        refreshedPublications = replacePublication(refreshedPublications, publication);
+      }
     }
 
     if (liveStatus?.privacyStatus === 'public') {
@@ -1368,6 +1556,27 @@ export async function reconcileScheduledPublications({
     }
 
     if (!liveStatus?.found) {
+      const missingObservation = await recordYoutubeMissingObservation({
+        store,
+        runtimeConfig,
+        publication,
+        channelProfile,
+        channelSelector,
+        asOf,
+        reconciledAtField: 'schedule_reconciled_at',
+        reconciledReasonField: 'schedule_reconciled_reason',
+      });
+      publication = missingObservation.publication;
+      refreshedPublications = replacePublication(refreshedPublications, publication);
+      if (!missingObservation.confirmed) {
+        results.push({
+          publication_id: publication.id,
+          action: 'queue_reconcile',
+          workflow_state: normalizeWorkflowState(publication) || 'scheduled',
+          reason: 'youtube_video_missing_confirmation_pending',
+        });
+        continue;
+      }
       const updatedPublication = await persistPublicationState({
         store,
         runtimeConfig,
@@ -1379,7 +1588,7 @@ export async function reconcileScheduledPublications({
           public_url: null,
           external_id: null,
           metadata: {
-            ...(publication.metadata || {}),
+            ...missingObservation.metadata,
             workflow_state: 'deleted',
             deleted_preview_url: publication.preview_url || publication.public_url || '',
             deleted_preview_external_id: publication.external_id || '',
@@ -1711,6 +1920,18 @@ async function main() {
         )
     );
   const workItems = withLimit(candidates, getStringOption(options, 'limit', ''));
+  let relatedVideoPlanningContextPromise = null;
+  const getRelatedVideoPlanningContext = () => {
+    if (!relatedVideoPlanningContextPromise) {
+      relatedVideoPlanningContextPromise = loadRelatedVideoPlanningContext({
+        store,
+        cacheRoot: publicationCacheRoot,
+        channelProfile,
+        asOf,
+      });
+    }
+    return relatedVideoPlanningContextPromise;
+  };
 
   if (workItems.length === 0 && preflightResults.length === 0 && !reconcileOnly) {
     printWarn(`No ${previewUploadMode ? 'preview upload' : 'schedule'} candidates were found for ${channelProfile.account_key}.`);
@@ -1957,6 +2178,7 @@ async function main() {
       videoRow,
       channelProfile,
       asOf,
+      planningContext: await getRelatedVideoPlanningContext(),
     });
     // Answer Studio's "Made for kids" audience declaration BEFORE the
     // Studio automation runs — otherwise Save stays disabled for any
