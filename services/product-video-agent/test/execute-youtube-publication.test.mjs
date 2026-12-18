@@ -13,6 +13,7 @@ const {
   reconcilePublishedPublications,
   reconcileScheduledAdditionalPlatformTargets,
   reconcileScheduledPublications,
+  refreshPlannedRelatedVideo,
   refreshRelatedVideoAssignments,
 } = await import('../scripts/execute-youtube-publication.mjs');
 process.argv[1] = originalArgv1;
@@ -291,7 +292,7 @@ test('state persistence hydrates compact rows before merging metadata', async ()
   assert.equal(persistedPatch.metadata.workflow_state, 'blocked');
 });
 
-test('scheduled queue reconciliation reopens a missing YouTube video for approval', async () => {
+test('scheduled queue reconciliation confirms a missing YouTube video before deletion', async () => {
   const publication = {
     id: 'pub-missing',
     video_id: 'video-1',
@@ -309,7 +310,7 @@ test('scheduled queue reconciliation reopens a missing YouTube video for approva
   };
   const store = createStore(publication);
 
-  const reconciled = await reconcileScheduledPublications({
+  const first = await reconcileScheduledPublications({
     publications: [publication],
     store,
     runtimeConfig: { env: {} },
@@ -321,7 +322,24 @@ test('scheduled queue reconciliation reopens a missing YouTube video for approva
     fetchYoutubeStatus: async () => ({ found: false }),
   });
 
-  assert.equal(store.updateCalls.length, 1);
+  assert.equal(store.current().status, 'scheduled');
+  assert.equal(store.current().external_id, 'yt-missing');
+  assert.equal(store.current().metadata.youtube_missing_observation_count, 1);
+  assert.equal(first.results[0].reason, 'youtube_video_missing_confirmation_pending');
+
+  const reconciled = await reconcileScheduledPublications({
+    publications: [store.current()],
+    store,
+    runtimeConfig: { env: {} },
+    channelProfile,
+    channelSelector: 'poke-quizz-youtube',
+    clientConfig: {},
+    refreshToken: 'refresh-token',
+    asOf: '2026-08-02T12:15:00.000Z',
+    fetchYoutubeStatus: async () => ({ found: false }),
+  });
+
+  assert.equal(store.updateCalls.length, 2);
   assert.equal(store.current().status, 'deleted');
   assert.equal(store.current().external_id, null);
   assert.equal(store.current().scheduled_for, null);
@@ -651,7 +669,7 @@ test('published queue reconciliation marks manually hidden videos as withdrawn',
   ]);
 });
 
-test('published queue reconciliation marks manually deleted videos as deleted', async () => {
+test('published queue reconciliation confirms a missing video before deletion', async () => {
   const publication = {
     id: 'pub-deleted',
     video_id: 'video-6',
@@ -670,7 +688,16 @@ test('published queue reconciliation marks manually deleted videos as deleted', 
   };
   const store = createStore(publication);
 
-  const reconciled = await reconcilePublishedPublications({
+  const missingStatus = {
+    externalId: 'yt-deleted',
+    found: false,
+    privacyStatus: '',
+    publishAt: null,
+    publishedAt: null,
+    title: '',
+    publicUrl: 'https://youtube.com/shorts/yt-deleted',
+  };
+  const first = await reconcilePublishedPublications({
     publications: [publication],
     store,
     runtimeConfig: { env: {} },
@@ -679,20 +706,27 @@ test('published queue reconciliation marks manually deleted videos as deleted', 
     clientConfig: {},
     refreshToken: 'refresh-token',
     asOf: '2026-08-03T10:05:00.000Z',
-    fetchYoutubeStatuses: async () => ([
-      {
-        externalId: 'yt-deleted',
-        found: false,
-        privacyStatus: '',
-        publishAt: null,
-        publishedAt: null,
-        title: '',
-        publicUrl: 'https://youtube.com/shorts/yt-deleted',
-      },
-    ]),
+    fetchYoutubeStatuses: async () => ([missingStatus]),
   });
 
-  assert.equal(store.updateCalls.length, 1);
+  assert.equal(store.current().status, 'published');
+  assert.equal(store.current().external_id, 'yt-deleted');
+  assert.equal(store.current().metadata.youtube_missing_observation_count, 1);
+  assert.equal(first.results[0].reason, 'youtube_video_missing_confirmation_pending');
+
+  const reconciled = await reconcilePublishedPublications({
+    publications: [store.current()],
+    store,
+    runtimeConfig: { env: {} },
+    channelProfile,
+    channelSelector: 'poke-quizz-youtube',
+    clientConfig: {},
+    refreshToken: 'refresh-token',
+    asOf: '2026-08-03T10:20:00.000Z',
+    fetchYoutubeStatuses: async () => ([missingStatus]),
+  });
+
+  assert.equal(store.updateCalls.length, 2);
   assert.equal(store.current().status, 'deleted');
   assert.equal(store.current().external_id, null);
   assert.equal(store.current().metadata.workflow_state, 'deleted');
@@ -706,6 +740,130 @@ test('published queue reconciliation marks manually deleted videos as deleted', 
       reason: 'youtube_video_missing',
     },
   ]);
+});
+
+test('published queue reconciliation clears a transient missing observation after readback', async () => {
+  const publication = {
+    id: 'pub-transient-missing',
+    video_id: 'video-transient',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    status: 'published',
+    visibility: 'public',
+    external_id: 'yt-transient',
+    public_url: 'https://youtube.com/shorts/yt-transient',
+    published_at: '2026-08-02T12:00:00.000Z',
+    metadata: { workflow_state: 'published' },
+  };
+  const store = createStore(publication);
+  await reconcilePublishedPublications({
+    publications: [publication],
+    store,
+    runtimeConfig: { env: {} },
+    channelProfile,
+    channelSelector: 'poke-quizz-youtube',
+    clientConfig: {},
+    refreshToken: 'refresh-token',
+    asOf: '2026-08-03T10:00:00.000Z',
+    fetchYoutubeStatuses: async () => ([{ externalId: 'yt-transient', found: false }]),
+  });
+  await reconcilePublishedPublications({
+    publications: [store.current()],
+    store,
+    runtimeConfig: { env: {} },
+    channelProfile,
+    channelSelector: 'poke-quizz-youtube',
+    clientConfig: {},
+    refreshToken: 'refresh-token',
+    asOf: '2026-08-03T10:10:00.000Z',
+    fetchYoutubeStatuses: async () => ([{
+      externalId: 'yt-transient',
+      found: true,
+      privacyStatus: 'public',
+      publishedAt: publication.published_at,
+      title: 'Still public',
+      publicUrl: publication.public_url,
+    }]),
+  });
+
+  assert.equal(store.current().status, 'published');
+  assert.equal(store.current().external_id, 'yt-transient');
+  assert.equal(store.current().metadata.youtube_missing_observation_count, 0);
+  assert.equal(store.current().metadata.youtube_missing_observation_state, 'cleared');
+});
+
+test('schedule-time related-video planning reuses one context and skips an unchanged write', async () => {
+  let publication = {
+    id: 'pub-review',
+    video_id: 'video-review',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    status: 'scheduled',
+    external_id: 'yt-review',
+    metadata: {
+      workflow_state: 'scheduled',
+      type_pair: ['fire', 'water'],
+      template_id: 'pokemon-type-challenge-v1',
+    },
+  };
+  const publishedCandidate = {
+    id: 'pub-bug-ground',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    status: 'published',
+    external_id: 'yt-bug-ground',
+    public_url: 'https://youtube.com/shorts/yt-bug-ground',
+    published_at: '2026-08-04T08:00:00.000Z',
+    title: 'Guess the Pokemon: Bug / Ground',
+    metadata: {
+      workflow_state: 'published',
+      type_pair: ['bug', 'ground'],
+      template_id: 'pokemon-type-challenge-v1',
+    },
+  };
+  const planningContext = {
+    publications: [publication, publishedCandidate],
+    videoMetrics: {},
+  };
+  let writeCalls = 0;
+  const store = {
+    async fetchPublicationsByChannel() {
+      throw new Error('shared planning context should prevent a channel reload');
+    },
+    async fetchAnalyticsSnapshotsByPublicationIds() {
+      throw new Error('shared planning context should prevent an analytics reload');
+    },
+    async updatePublication(id, patch, options) {
+      assert.equal(id, publication.id);
+      assert.equal(options.returnRepresentation, false);
+      assert.equal(options.queryClass, 'youtube_related_video_plan_update');
+      if (JSON.stringify(publication.metadata) === JSON.stringify(patch.metadata)) return publication;
+      writeCalls += 1;
+      publication = { ...publication, ...patch };
+      return publication;
+    },
+  };
+
+  publication = await refreshPlannedRelatedVideo({
+    store,
+    publication,
+    videoRow: { id: 'video-review' },
+    channelProfile,
+    asOf: '2026-08-05T10:00:00.000Z',
+    planningContext,
+  });
+  publication = await refreshPlannedRelatedVideo({
+    store,
+    publication,
+    videoRow: { id: 'video-review' },
+    channelProfile,
+    asOf: '2026-08-05T10:00:00.000Z',
+    planningContext,
+  });
+
+  assert.equal(writeCalls, 1);
+  assert.equal(publication.metadata.related_video.target_publication_id, publishedCandidate.id);
+  assert.equal(planningContext.publications.find((row) => row.id === publication.id).metadata.related_video.selection_status, 'planned');
 });
 
 test('related-video refresh backfills planned metadata for existing preview rows', async () => {

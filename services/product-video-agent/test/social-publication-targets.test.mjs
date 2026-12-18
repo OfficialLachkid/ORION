@@ -626,6 +626,46 @@ test('lifecycle reconciliation requests manual action after platform delivery st
   assert.equal(reconciliation.results[0].action, 'source_lifecycle_manual_action_required');
 });
 
+test('lifecycle reconciliation clears a manual-action flag when the source is restored', async () => {
+  const [child] = buildAdditionalPlatformPublicationRows({
+    sourcePublication,
+    videoRow,
+    sourceChannelProfile,
+    scheduledFor: '2026-09-08T10:00:00.000Z',
+  });
+  child.status = 'published';
+  child.external_id = 'publish-123';
+  child.metadata = {
+    ...child.metadata,
+    workflow_state: 'published',
+    source_lifecycle_action_required: true,
+    source_lifecycle_reason: 'source_deleted_after_delivery_started',
+    source_lifecycle_alert_status: 'sent',
+  };
+  const restoredSource = {
+    ...sourcePublication,
+    status: 'published',
+    metadata: { ...sourcePublication.metadata, workflow_state: 'published' },
+  };
+  let storedPatch = null;
+  const reconciliation = await reconcileAdditionalPlatformPublicationLifecycles({
+    store: {
+      async fetchPublicationById() { return restoredSource; },
+      async updatePublication(_id, patch) {
+        storedPatch = patch;
+        return { ...child, metadata: patch.metadata };
+      },
+    },
+    publications: [child],
+    asOf: '2026-09-08T12:15:00.000Z',
+  });
+
+  assert.equal(storedPatch.metadata.source_lifecycle_action_required, false);
+  assert.equal(storedPatch.metadata.source_lifecycle_alert_status, 'resolved');
+  assert.equal(storedPatch.metadata.source_lifecycle_resolution, 'source_restored');
+  assert.equal(reconciliation.results[0].action, 'source_lifecycle_restored');
+});
+
 test('lifecycle reconciliation leaves an already withdrawn unstarted child unchanged', async () => {
   const [child] = buildAdditionalPlatformPublicationRows({
     sourcePublication,

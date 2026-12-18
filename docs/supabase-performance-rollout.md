@@ -10,6 +10,31 @@ This rollout preserves Supabase as durable truth. Local/T7 files are rebuildable
 4. Analytics snapshots are upserted in idempotent chunks of 50 with `return=minimal`. A failed batch is isolated to individual rows, preserving partial progress and restart recovery.
 5. Index or infrastructure changes are deferred until the 48-hour observation window completes.
 
+## First-window follow-up hardening
+
+The first equal-length post-deployment sample exposed two callers that were not covered by the original catalog rollout:
+
+- normal YouTube scheduling recalculated related-video metadata once per scheduled row, reloading the complete channel catalog and analytics each time;
+- the TikTok executor constructed its store directly and therefore did not receive the shared incremental terminal-lifecycle cache directory.
+
+Normal scheduling now lazily loads one channel-scoped related-video catalog and one analytics map per process, updates that context in memory as rows are handled, and uses exact change detection with `return=minimal` for related-video planning writes. TikTok now uses the same social-publication store factory as Instagram and Facebook. No durable state moved out of Supabase; the catalogs remain rebuildable T7/Mac caches with a 24-hour bounded rebuild.
+
+YouTube reconciliation also no longer converts one `videos.list` miss into durable deletion. The first miss records compact evidence while preserving the remote ID and URL. A second miss at least 15 minutes later is required before deletion. A successful readback clears the pending observation. This protects downstream Instagram, TikTok, and Facebook lifecycle state from a transient empty YouTube response.
+
+Verified false deletions can be repaired only from an explicit ID list. The command is dry-run by default, rechecks every remote ID through the authenticated YouTube API, restores only videos that read back as public, and resolves affected child lifecycle flags through the existing reconciler:
+
+```bash
+npm run product-video:repair-youtube-false-missing -- \
+  --channel poke-quizz-youtube \
+  --publication-ids publication-a1b2c3,publication-d4e5f6
+
+# Repeat with mutation enabled only after reviewing the dry-run output.
+npm run product-video:repair-youtube-false-missing -- \
+  --channel poke-quizz-youtube \
+  --publication-ids publication-a1b2c3,publication-d4e5f6 \
+  --apply true
+```
+
 ## Shared resource protection
 
 - The shared Supabase request policy bounds each process to three concurrent requests.

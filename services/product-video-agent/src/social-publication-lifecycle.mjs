@@ -71,6 +71,26 @@ function buildSourceLifecyclePatch(childPublication = {}, sourcePublication = {}
   }
 
   if (
+    childPublication.metadata?.source_lifecycle_action_required === true
+    && normalizeText(childPublication.metadata?.source_lifecycle_reason)
+      .endsWith('_after_delivery_started')
+  ) {
+    return {
+      patch: {
+        metadata: {
+          ...lifecycleMetadata,
+          source_lifecycle_action_required: false,
+          source_lifecycle_reason: 'source_restored_after_false_missing',
+          source_lifecycle_alert_status: 'resolved',
+          source_lifecycle_resolution: 'source_restored',
+          source_lifecycle_resolved_at: asOf,
+        },
+      },
+      action: 'source_lifecycle_restored',
+    };
+  }
+
+  if (
     CHILD_PENDING_STATES.has(childState)
     && !hasExternalId
     && sourceScheduledFor

@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadRuntimeConfig } from '../../../../../lib/runtime-config.mjs';
-import { SupabasePublicationStore } from '../../../../src/publication-store.mjs';
 import {
   SOCIAL_STAGING_PUBLICATION_SELECT,
   hydratePublication,
@@ -35,6 +34,7 @@ import { TikTokDirectPostValidationError } from '../../../../src/tiktok-publicat
 import { maybeDeliverR2UsageWarning } from '../../../../src/r2-publication-alerts.mjs';
 import {
   buildSocialMissedWindowPatch,
+  createSocialPublicationStore,
   resolveSocialPublicationMaxLatenessHours,
   resolveSocialUploadAction,
   loadSocialPublicationCandidates,
@@ -103,12 +103,7 @@ function withLimit(items, limit) {
 }
 
 function createPublicationStore(config) {
-  return new SupabasePublicationStore({
-    supabaseUrl: config?.env?.SUPABASE_URL || '',
-    apiKey: config?.env?.SUPABASE_SECRET_KEY || config?.env?.SUPABASE_PUBLISHABLE_KEY || '',
-    egressLedgerDir: config?.runtimePaths?.supabaseEgressLedgerDir,
-    telemetryService: 'tiktok-publication',
-  });
+  return createSocialPublicationStore(config, 'tiktok-publication');
 }
 
 function resolveStoredTarget(publication = {}) {
