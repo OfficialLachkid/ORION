@@ -1317,7 +1317,7 @@
             {
               "platform": "instagram_reels",
               "account_key": "rovlixo-instagram",
-              "enabled": false,
+              "enabled": true,
               "schedule_mode": "orion",
               "delivery_provider": "instagram_graph",
               "visibility": "public",
