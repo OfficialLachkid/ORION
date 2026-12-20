@@ -104,12 +104,14 @@ export const ClippingPublicationReviewManifestSchema = z.object({
     credential_env: z.string().min(1),
     credentials_available: z.boolean(),
     campaign_destination_authorized: z.boolean(),
-    reuse_as_publication_if_approved: z.literal(true),
+    operator_risk_accepted: z.boolean().default(false),
+    operator_risk_revision: z.string().max(200).default(''),
+    reuse_as_publication_if_approved: z.boolean(),
     delete_on_reject: z.literal(true),
   }).strict(),
   destinations: z.array(ManifestDestinationSchema).min(1).max(3),
   approval: z.object({
-    action: z.enum(['publish_exact_youtube_preview', 'review_only']),
+    action: z.enum(['publish_exact_youtube_preview', 'approve_exact_destinations', 'review_only']),
     exact_manifest_required: z.literal(true),
     separate_marketplace_submission_required: z.literal(true),
     operator_review_notes: z.array(z.string().min(1).max(500)).max(50).default([]),
@@ -233,6 +235,9 @@ export function buildClippingPublicationReviewManifest({
 
   const youtubeRequested = requestedPlatforms.includes('youtube_shorts');
   const youtubeCampaignAllowed = allowedPlatforms.has('youtube_shorts');
+  const previewRiskAcceptance = route.preview.operator_risk_acceptance;
+  const reviewOnlyPreviewAccepted = !route.preview.require_campaign_destination
+    && previewRiskAcceptance?.approved === true;
   const youtubeDestination = destinations.find((destination) => destination.platform === 'youtube_shorts');
   if (youtubeDestination && youtubeDestination.account_key !== publicationProfile.account_key) {
     previewBlockers.push('youtube_preview_destination_account_mismatch');
@@ -247,7 +252,9 @@ export function buildClippingPublicationReviewManifest({
     }
   }
   if (!route.preview.enabled) previewBlockers.push('preview_route_disabled');
-  if (!youtubeRequested) previewBlockers.push('youtube_preview_not_in_exact_destination_set');
+  if (!youtubeRequested && !reviewOnlyPreviewAccepted) {
+    previewBlockers.push('youtube_preview_not_in_exact_destination_set');
+  }
   if (route.preview.require_campaign_destination && !youtubeCampaignAllowed) {
     previewBlockers.push('youtube_preview_not_authorized_by_campaign_destination');
   }
@@ -285,7 +292,7 @@ export function buildClippingPublicationReviewManifest({
     youtube_channel_id: publicationProfile.youtube.channel_id,
   };
   const reviewId = `clipping-review-${hashJson(identity).slice(0, 16)}`;
-  const canPublishExactPreview = normalizedPreviewBlockers.length === 0
+  const canApproveDestinations = normalizedPreviewBlockers.length === 0
     && normalizedPublicationBlockers.length === 0
     && destinations.length === request.destinations.length;
 
@@ -324,12 +331,17 @@ export function buildClippingPublicationReviewManifest({
       credential_env: publicationProfile.youtube.oauth_refresh_token_env,
       credentials_available: Boolean(previewCredentialsAvailable),
       campaign_destination_authorized: youtubeCampaignAllowed,
-      reuse_as_publication_if_approved: route.preview.reuse_as_publication_if_approved,
+      operator_risk_accepted: reviewOnlyPreviewAccepted,
+      operator_risk_revision: previewRiskAcceptance?.revision || '',
+      reuse_as_publication_if_approved: youtubeRequested
+        && route.preview.reuse_as_publication_if_approved,
       delete_on_reject: route.preview.delete_on_reject,
     },
     destinations,
     approval: {
-      action: canPublishExactPreview ? 'publish_exact_youtube_preview' : 'review_only',
+      action: canApproveDestinations
+        ? youtubeRequested ? 'publish_exact_youtube_preview' : 'approve_exact_destinations'
+        : 'review_only',
       exact_manifest_required: true,
       separate_marketplace_submission_required: true,
       operator_review_notes: operatorReviewNotes,
@@ -350,7 +362,8 @@ export function buildClippingPublicationReviewTask(manifestInput, runtime = {}) 
     approval_required: true,
     approval_reason: 'The exact unlisted preview is ready. Approval records publication intent but does not publish or submit it.',
     automation_type: 'clipping_publication_review',
-    runtime_action: manifest.approval.action === 'publish_exact_youtube_preview'
+    runtime_action: ['publish_exact_youtube_preview', 'approve_exact_destinations']
+      .includes(manifest.approval.action)
       ? 'clipping_preview_decision'
       : 'clipping_review_only',
     requires_approval: true,

@@ -1,10 +1,9 @@
 import { basename } from 'node:path';
 import { ClippingPublicationReviewManifestSchema } from './publication-review.mjs';
 
-function youtubeDestination(manifest) {
-  const destination = manifest.destinations.find((item) => item.platform === 'youtube_shorts');
-  if (!destination) throw new Error('Clipping preview registration requires an exact YouTube destination.');
-  return destination;
+function reviewCopyDestination(manifest) {
+  return manifest.destinations.find((item) => item.platform === 'youtube_shorts')
+    || manifest.destinations[0];
 }
 
 export function createClippingPreviewRegistration({
@@ -16,13 +15,17 @@ export function createClippingPreviewRegistration({
   registeredAt = new Date().toISOString(),
 } = {}) {
   const manifest = ClippingPublicationReviewManifestSchema.parse(manifestInput);
-  const destination = youtubeDestination(manifest);
-  if (manifest.approval.action !== 'publish_exact_youtube_preview') {
+  const destination = reviewCopyDestination(manifest);
+  if (!['publish_exact_youtube_preview', 'approve_exact_destinations']
+    .includes(manifest.approval.action)) {
     throw new Error('Clipping preview registration requires a publication-ready exact review manifest.');
   }
-  if (destination.account_key !== manifest.preview.account_key
-      || destination.account_key !== publicationProfile?.account_key) {
+  if (manifest.preview.account_key !== publicationProfile?.account_key) {
     throw new Error('Clipping preview account drifted from the exact review manifest.');
+  }
+  if (destination.platform === 'youtube_shorts'
+      && destination.account_key !== manifest.preview.account_key) {
+    throw new Error('Clipping preview destination account drifted from the review transport.');
   }
   if (manifest.preview.youtube_channel_id !== publicationProfile?.youtube?.channel_id) {
     throw new Error('Clipping preview YouTube channel drifted from the exact review manifest.');
@@ -97,7 +100,7 @@ export function createClippingPreviewRegistration({
       id: publicationId,
       video_id: videoId,
       platform: 'youtube_shorts',
-      account_key: destination.account_key,
+      account_key: manifest.preview.account_key,
       status: 'review',
       visibility: 'unlisted',
       title: destination.copy.title,

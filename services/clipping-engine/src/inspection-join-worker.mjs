@@ -49,6 +49,22 @@ export async function runInspectionJoinWorkerOnce({
       cwd: projectRoot,
     });
     if (['joined_and_verified', 'already_joined'].includes(result.status)) {
+      const discoveryPolicyRevision = createMarketplacePermissionRevision(marketplace, 'discovery');
+      const intakeJobs = [];
+      for (const searchProfileKey of [...new Set(input.search_profile_keys || [])].sort()) {
+        const intakeJob = await campaignStore.enqueueCampaignIntake({
+          marketplaceKey: marketplace.key,
+          externalCampaignId: input.external_campaign_id,
+          campaignUrl: input.campaign_url,
+          searchProfileKey,
+          discoveryPolicyRevision,
+          priority: job.priority || 0,
+        });
+        if (!intakeJob?.id) {
+          throw new Error(`Inspection join succeeded but intake enqueue failed for ${searchProfileKey}.`);
+        }
+        intakeJobs.push({ id: intakeJob.id, search_profile_key: searchProfileKey });
+      }
       await campaignStore.completeClaimedJob({
         jobId: job.id,
         claimToken: job.claim_token,
@@ -57,10 +73,16 @@ export async function runInspectionJoinWorkerOnce({
           marketplace_key: marketplace.key,
           join_status: result.status,
           search_profile_keys: input.search_profile_keys || [],
+          intake_jobs: intakeJobs,
         },
         receipt: result.receipt || { readback_status: result.status },
       });
-      return { status: 'completed', job_id: job.id, join_status: result.status };
+      return {
+        status: 'completed',
+        job_id: job.id,
+        join_status: result.status,
+        intake_jobs: intakeJobs,
+      };
     }
     await campaignStore.markClaimedJobForReview({
       jobId: job.id,

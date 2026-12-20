@@ -36,6 +36,10 @@ test('inspection worker claims only join jobs and completes verified readback', 
     },
     completeClaimedJob: async (input) => calls.push(['complete', input]),
     markClaimedJobForReview: async (input) => calls.push(['review', input]),
+    enqueueCampaignIntake: async (input) => {
+      calls.push(['intake', input]);
+      return { id: 'intake-job' };
+    },
   };
   const result = await runInspectionJoinWorkerOnce({
     config,
@@ -50,6 +54,45 @@ test('inspection worker claims only join jobs and completes verified readback', 
   assert.deepEqual(calls[0][1].jobTypes, ['join_campaign_for_inspection']);
   assert.equal(calls[1][0], 'complete');
   assert.equal(calls.some(([type]) => type === 'review'), false);
+});
+
+test('verified join enqueues each routed profile for evidence intake', async () => {
+  const { config, policyRevision } = await fixture();
+  const calls = [];
+  const store = {
+    claimClippingJobsByType: async () => [{
+      id: 'job-id',
+      status: 'running',
+      claim_token: 'claim-token',
+      priority: 80,
+      input_ref: {
+        marketplace_key: 'content-rewards',
+        external_campaign_id: 'campaign-1',
+        campaign_url: 'https://contentrewards.com/c/campaigns/campaign-1',
+        access_mode: 'open',
+        policy_revision: policyRevision,
+        search_profile_keys: ['podcast-proof-profile', 'gaming-gta-vi-pilot'],
+      },
+    }],
+    enqueueCampaignIntake: async (input) => {
+      calls.push(input);
+      return { id: `intake-${input.searchProfileKey}` };
+    },
+    completeClaimedJob: async () => {},
+    markClaimedJobForReview: async () => { throw new Error('not expected'); },
+  };
+  const result = await runInspectionJoinWorkerOnce({
+    config,
+    runtimeConfig: { env: {} },
+    store,
+    joinCampaign: async () => ({ status: 'joined_and_verified', receipt: {} }),
+  });
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(calls.map((item) => item.searchProfileKey), [
+    'gaming-gta-vi-pilot',
+    'podcast-proof-profile',
+  ]);
+  assert.ok(calls.every((item) => item.priority === 80));
 });
 
 test('ambiguous join outcomes enter durable review without retry', async () => {
