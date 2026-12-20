@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -34,10 +34,11 @@ function manifest() {
       youtube_video_id: 'youtube-1',
       preview_url: 'https://youtube.com/shorts/youtube-1',
       render_sha256: 'e'.repeat(64),
+      delete_after_verified_external_submission: true,
     },
     destination: {
       platform: 'instagram_reels',
-      account_key: 'rovlix-instagram',
+      account_key: 'rovlixo-instagram',
       publication_adapter: 'instagram_graph_api',
       copy: {
         title: 'Campaign insight',
@@ -57,15 +58,15 @@ function sourceProfile() {
       publisher: {
         targets: [{
           platform: 'instagram_reels',
-          account_key: 'rovlix-instagram',
+          account_key: 'rovlixo-instagram',
           enabled: true,
           schedule_mode: 'immediate',
           delivery_provider: 'instagram_graph',
           visibility: 'public',
           instagram: {
             user_id: 'ig-user-1',
-            expected_username: 'rovlix',
-            access_token_env: 'INSTAGRAM_ROVLIX_ACCESS_TOKEN',
+            expected_username: 'rovlixo',
+            access_token_env: 'INSTAGRAM_ROVLIXO_ACCESS_TOKEN',
             share_to_feed: true,
           },
         }],
@@ -103,7 +104,7 @@ async function setup({ processing = false } = {}) {
     id: 'instagram-child-1',
     video_id: 'video-1',
     platform: 'instagram_reels',
-    account_key: 'rovlix-instagram',
+    account_key: 'rovlixo-instagram',
     status: processing ? 'publishing' : 'queued',
     external_id: processing ? 'container-1' : '',
     public_url: '',
@@ -234,6 +235,19 @@ test('Instagram destination publishes from the exact review and queues an exact 
     assert.equal(approvedSettings.caption, 'Exact approved Instagram caption');
     assert.equal(state.campaignStore.submissions.length, 1);
     assert.equal(state.campaignStore.submissions[0].publicationId, state.child.id);
+    const execution = JSON.parse(await readFile(
+      state.campaignStore.submissions[0].approvalManifestPath,
+      'utf8',
+    ));
+    assert.deepEqual(execution.review_transport_cleanup, {
+      enabled: true,
+      trigger: 'after_destination_publication_and_submission_verified',
+      platform: 'youtube_unlisted',
+      publication_id: state.preview.id,
+      account_key: state.preview.account_key,
+      youtube_video_id: state.preview.external_id,
+      preview_url: state.preview.preview_url,
+    });
     assert.equal(state.campaignStore.completed.length, 1);
   } finally {
     await rm(state.root, { recursive: true, force: true });

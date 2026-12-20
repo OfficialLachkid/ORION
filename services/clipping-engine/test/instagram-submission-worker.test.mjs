@@ -66,6 +66,15 @@ function manifest() {
       },
       checked_at: NOW.toISOString(),
     },
+    review_transport_cleanup: {
+      enabled: true,
+      trigger: 'after_destination_publication_and_submission_verified',
+      platform: 'youtube_unlisted',
+      publication_id: 'preview-1',
+      account_key: 'rovlix-youtube',
+      youtube_video_id: 'youtube-1',
+      preview_url: 'https://youtube.com/shorts/youtube-1',
+    },
     created_at: NOW.toISOString(),
   };
 }
@@ -145,48 +154,71 @@ test('exact Instagram submission job submits the verified permalink without publ
   };
   let submissionCount = 0;
   let youtubePublishCount = 0;
-  try {
-    const result = await runClippingPublishSubmitWorkerOnce({
-      config: {
-        archive_root: root,
-        media: { minimum_free_bytes: 0 },
-        marketplaces: [{ key: 'content-rewards', submission: {} }],
-      },
-      runtimeConfig: { env: {}, runtimePaths: { logsDir: root } },
-      publicationProfiles: [],
-      projectRoot: root,
-      workspaceOptions: { allowNonT7Root: true },
-      store: campaignStore,
-      publicationStore,
-      now: NOW,
-      dependencies: {
-        publishYoutube: async () => { youtubePublishCount += 1; },
-        resolveSubmissionAdapter: () => ({
-          execute: async ({ intent, request: submitted }) => {
-            submissionCount += 1;
-            assert.equal(intent.job_type, 'submit_published_clip');
-            assert.equal(submitted.publication.public_url, request.publication.public_url);
-            return {
-              status: 'submitted_and_verified',
-              submit_attempted: true,
-              retry_without_reconciliation: false,
-              request_sha256: exactManifest.submission_preflight.request_sha256,
-              form_fingerprint: exactManifest.submission_preflight.form_fingerprint,
-              publication_id: request.publication.id,
-              public_url: request.publication.public_url,
-              verified_at: NOW.toISOString(),
-              readback: { matching_link_count: 1 },
-            };
+  let cleanupCount = 0;
+  const workerOptions = {
+    config: {
+      archive_root: root,
+      media: { minimum_free_bytes: 0 },
+      marketplaces: [{ key: 'content-rewards', submission: {} }],
+    },
+    runtimeConfig: { env: {}, runtimePaths: { logsDir: root } },
+    publicationProfiles: [],
+    projectRoot: root,
+    workspaceOptions: { allowNonT7Root: true },
+    store: campaignStore,
+    publicationStore,
+    now: NOW,
+    dependencies: {
+      publishYoutube: async () => { youtubePublishCount += 1; },
+      cleanupReviewTransport: async ({ cleanup }) => {
+        cleanupCount += 1;
+        assert.equal(cleanup.youtube_video_id, 'youtube-1');
+        return {
+          status: 'deleted_and_verified',
+          receipt: {
+            schema: 'orion-clipping-review-transport-cleanup.v1',
+            state: 'deleted_and_verified',
+            youtube_video_id: cleanup.youtube_video_id,
           },
-        }),
-        editDiscord: async () => ({ posted: true }),
+        };
       },
-    });
+      resolveSubmissionAdapter: () => ({
+        execute: async ({ intent, request: submitted }) => {
+          submissionCount += 1;
+          assert.equal(intent.job_type, 'submit_published_clip');
+          assert.equal(submitted.publication.public_url, request.publication.public_url);
+          return {
+            status: 'submitted_and_verified',
+            submit_attempted: true,
+            retry_without_reconciliation: false,
+            request_sha256: exactManifest.submission_preflight.request_sha256,
+            form_fingerprint: exactManifest.submission_preflight.form_fingerprint,
+            publication_id: request.publication.id,
+            public_url: request.publication.public_url,
+            verified_at: NOW.toISOString(),
+            readback: { matching_link_count: 1 },
+          };
+        },
+      }),
+      editDiscord: async () => ({ posted: true }),
+    },
+  };
+  try {
+    const result = await runClippingPublishSubmitWorkerOnce(workerOptions);
     assert.equal(result.status, 'completed');
     assert.equal(submissionCount, 1);
     assert.equal(youtubePublishCount, 0);
+    assert.equal(cleanupCount, 1);
     assert.equal(publicationStore.current.metadata.workflow_state, 'published_and_submitted');
     assert.equal(campaignStore.completed.length, 1);
+    assert.equal(
+      campaignStore.completed[0].outputRef.review_transport_cleanup_status,
+      'deleted_and_verified',
+    );
+    const restarted = await runClippingPublishSubmitWorkerOnce(workerOptions);
+    assert.equal(restarted.status, 'completed');
+    assert.equal(submissionCount, 1, 'a persisted verified submission must not be submitted twice');
+    assert.equal(cleanupCount, 2, 'restart resumes the idempotent cleanup stage');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -108,6 +108,7 @@ export const ClippingPublicationReviewManifestSchema = z.object({
     operator_risk_revision: z.string().max(200).default(''),
     reuse_as_publication_if_approved: z.boolean(),
     delete_on_reject: z.literal(true),
+    delete_after_verified_external_submission: z.boolean().default(false),
   }).strict(),
   destinations: z.array(ManifestDestinationSchema).min(1).max(3),
   approval: z.object({
@@ -336,6 +337,8 @@ export function buildClippingPublicationReviewManifest({
       reuse_as_publication_if_approved: youtubeRequested
         && route.preview.reuse_as_publication_if_approved,
       delete_on_reject: route.preview.delete_on_reject,
+      delete_after_verified_external_submission:
+        route.preview.delete_after_verified_external_submission,
     },
     destinations,
     approval: {

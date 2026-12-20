@@ -13,6 +13,15 @@ import {
 
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 const ApprovalIdSchema = z.string().regex(/^clipping-publish-submit-[a-f0-9]{16}$/u);
+const ReviewTransportCleanupSchema = z.object({
+  enabled: z.boolean(),
+  trigger: z.literal('after_destination_publication_and_submission_verified'),
+  platform: z.literal('youtube_unlisted'),
+  publication_id: z.string().trim().min(1).max(500),
+  account_key: z.string().trim().min(1).max(200),
+  youtube_video_id: z.string().trim().min(1).max(500),
+  preview_url: z.string().url(),
+}).strict();
 
 export const ClippingPublishSubmitManifestSchema = z.object({
   schema: z.literal('orion-clipping-publish-submit-review.v1'),
@@ -23,6 +32,7 @@ export const ClippingPublishSubmitManifestSchema = z.object({
   discord_thread_id: z.string().regex(/^\d{17,20}$/u),
   submission_request: MarketplaceSubmissionRequestSchema,
   submission_preflight: MarketplaceSubmissionPreflightSchema,
+  review_transport_cleanup: ReviewTransportCleanupSchema.optional(),
   created_at: z.string().datetime({ offset: true }),
 }).strict();
 
@@ -48,6 +58,7 @@ export const ClippingDestinationPublishSubmitManifestSchema = z.object({
     youtube_video_id: z.string().trim().min(1).max(500),
     preview_url: z.string().url(),
     render_sha256: Sha256Schema,
+    delete_after_verified_external_submission: z.boolean().default(false),
   }).strict(),
   destination: z.object({
     platform: z.literal('instagram_reels'),
@@ -179,6 +190,8 @@ export function createClippingDestinationPublishSubmitManifest({
     preview_youtube_video_id: publication.external_id,
     preview_url: publication.preview_url,
     render_sha256: review.media.render_sha256,
+    delete_after_verified_external_submission:
+      review.preview.delete_after_verified_external_submission,
     destination: exactDestination,
     discord_thread_id: review.route.discord_thread_id,
   };
@@ -205,6 +218,8 @@ export function createClippingDestinationPublishSubmitManifest({
       youtube_video_id: publication.external_id,
       preview_url: publication.preview_url,
       render_sha256: review.media.render_sha256,
+      delete_after_verified_external_submission:
+        review.preview.delete_after_verified_external_submission,
     },
     destination: exactDestination,
     created_at: now.toISOString(),
@@ -290,7 +305,9 @@ export function buildClippingPublishSubmitCard({ manifest: input, task, status =
       url: request.publication.public_url,
       description: pending
         ? isDeferredDestination
-          ? 'This exact verified preview is ready. Approval publishes this render to Instagram, verifies its public URL, then submits that Instagram URL to the bound campaign. The YouTube preview stays unlisted.'
+          ? manifest.preview.delete_after_verified_external_submission
+            ? 'This exact verified preview is ready. Approval publishes this render to Instagram, submits the verified Instagram URL, then deletes the unlisted YouTube review upload only after both readbacks succeed.'
+            : 'This exact verified preview is ready. Approval publishes this render to Instagram, verifies its public URL, then submits that Instagram URL to the bound campaign. The YouTube preview stays unlisted.'
           : 'This exact verified preview is ready. Approval will make the same YouTube video public and immediately submit its URL to the bound marketplace campaign.'
         : truncate(detail || 'ORION is processing the exact approved publication and submission.'),
       color: status === 'published_and_submitted' ? 0x2ecc71
