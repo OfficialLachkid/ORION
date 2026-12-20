@@ -128,10 +128,12 @@ the targets were configured:
 Each account is an independent `instagram_reels` target. It inherits only its matching source
 channel's shared Discord approval and current `scheduled_for` value.
 
-`@rovlixo` is registered disabled until its dashboard-generated tester token is present and the
-read-only `/me` identity diagnostic matches publishing user id `17841439717664690` and username
-`rovlixo`. ORION can refresh and rotate an existing token, but it cannot bootstrap the first Meta
-tester token without the operator completing that dashboard step.
+`@rovlixo` received its dashboard-generated tester token and passed the read-only `/me` identity
+diagnostic on 2026-12-20: publishing user id `17841439717664690`, app-scoped user id
+`29349573381402036`, username `rovlixo`, and delivery enabled. Its registry target is enabled while
+the clipping engine, podcast channel profile and recurring schedule remain disabled. ORION can
+refresh and rotate this established token, but it still cannot bootstrap a first Meta tester token
+for a future account without the operator completing that dashboard step.
 
 PR #183 was deployed to the Mac mini on 2026-10-16 without replacing the active feature branch:
 the merged `origin/main` was merged into the clean runtime worktree. The full Mac product-video

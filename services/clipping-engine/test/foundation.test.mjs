@@ -24,7 +24,7 @@ const AS_OF = new Date('2026-11-24T12:00:00.000Z');
 test('example config proves profiles are dynamic and disabled by default', async () => {
   const config = await loadClippingEngineConfig();
   assert.equal(config.enabled, false);
-  assert.equal(config.schema_version, '1.9');
+  assert.equal(config.schema_version, '1.10');
   assert.equal(config.media.production_enabled, false);
   assert.deepEqual(
     config.search_profiles.map((profile) => profile.key),
@@ -42,6 +42,8 @@ test('example config proves profiles are dynamic and disabled by default', async
   assert.equal(config.budgets.max_in_flight_inference_jobs, 1);
   assert.equal(config.budgets.max_candidates_per_run, 500);
   assert.equal(config.budgets.local_model_batch_size, 3);
+  assert.equal(config.discovery_allocator.maximum_cache_entries, 5000);
+  assert.equal(config.discovery_allocator.retention_days, 45);
   assert.equal(
     config.search_profiles[0].rights.configured_underlying_ip_policy.basis,
     'operator_risk_acceptance',
@@ -62,7 +64,7 @@ test('example config proves profiles are dynamic and disabled by default', async
   assert.equal(podcasts.destinations[0].account_key, 'rovlix-youtube');
   assert.equal(podcasts.destinations[0].publication_adapter, 'youtube_api');
   assert.equal(podcasts.destinations[1].account_key, 'rovlixo-instagram');
-  assert.equal(podcasts.destinations[1].enabled, false);
+  assert.equal(podcasts.destinations[1].enabled, true);
   assert.equal(podcasts.review.preview.delete_after_verified_external_submission, true);
 });
 

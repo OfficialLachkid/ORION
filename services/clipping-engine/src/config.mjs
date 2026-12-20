@@ -46,5 +46,6 @@ export function buildClippingConfigSummary(config) {
         createMarketplacePermissionRevision(marketplace, 'submission') || null,
     })),
     budgets: config.budgets,
+    discovery_allocator: config.discovery_allocator,
   };
 }

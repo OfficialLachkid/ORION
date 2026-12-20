@@ -49,7 +49,6 @@ const EXPECTED_INSTAGRAM_TARGETS = [
     userId: '17841439717664690',
     username: 'rovlixo',
     accessTokenEnv: 'INSTAGRAM_ROVLIXO_ACCESS_TOKEN',
-    enabled: false,
   },
 ];
 

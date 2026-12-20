@@ -29,6 +29,7 @@ import {
 } from './src/campaign-discovery.mjs';
 import { runInspectionJoinWorkerOnce } from './src/inspection-join-worker.mjs';
 import { queueRankedCampaignInspections } from './src/discovery-orchestrator.mjs';
+import { createDiscoveryCardFingerprint } from './src/discovery-candidate-cache.mjs';
 import { runCampaignIntakeWorkerOnce } from './src/campaign-intake-worker.mjs';
 import { normalizeMarketplaceSubmissionRequest } from './src/marketplace-submission-contract.mjs';
 import { resolveMarketplaceSubmissionAdapter } from './src/marketplace-submission-registry.mjs';
@@ -103,14 +104,20 @@ export async function discoverClippingCampaigns({
     model_used: false,
     model_stage: 'after_read_only_detail_or_joined_evidence',
     scan: discovery.scan || null,
-    candidates: ranked.map(({ candidate, priority }, index) => ({
-      rank: index + 1,
-      source_url: candidate.source_url,
-      title: candidate.title,
-      access_mode: candidate.access_mode,
-      routes: candidate.routes,
-      priority,
-    })),
+    candidates: ranked.map(({ candidate, priority }, index) => {
+      const rankedCandidate = {
+        rank: index + 1,
+        source_url: candidate.source_url,
+        title: candidate.title,
+        access_mode: candidate.access_mode,
+        routes: candidate.routes,
+        priority,
+      };
+      return {
+        ...rankedCandidate,
+        card_fingerprint: createDiscoveryCardFingerprint(rankedCandidate),
+      };
+    }),
   };
 }
 
@@ -136,6 +143,7 @@ export async function discoverAndQueueClippingCampaigns({
   execute = false,
   includeDisabledProfiles = false,
   store,
+  candidateCacheRepository,
   discoveryRunner = runContentRewardsDiscovery,
   inspectCampaign,
 } = {}) {
@@ -159,6 +167,7 @@ export async function discoverAndQueueClippingCampaigns({
     runtimeConfig,
     marketplace,
     store,
+    ...(candidateCacheRepository ? { candidateCacheRepository } : {}),
     ...(inspectCampaign ? { inspectCampaign } : {}),
     projectRoot: root,
   });

@@ -220,7 +220,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9']),
+  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9', '1.10']),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
@@ -239,6 +239,22 @@ export const ClippingEngineConfigSchema = z.object({
     max_in_flight_inference_jobs: z.literal(1),
     supabase_egress_target_mb_per_month: z.number().positive().max(25),
     supabase_egress_review_mb_per_month: z.number().positive().max(50),
+  }).strict(),
+  discovery_allocator: z.object({
+    cache_directory: z.string().min(1).max(500),
+    maximum_cache_entries: z.number().int().min(500).max(50_000),
+    retention_days: z.number().int().min(7).max(365),
+    backlog_age_boost_per_hour: z.number().nonnegative().max(20),
+    maximum_backlog_age_boost: z.number().int().nonnegative().max(1000),
+    cooldown_hours: z.object({
+      inspected: z.number().positive().max(720),
+      join_required: z.number().positive().max(720),
+      application_only: z.number().positive().max(2160),
+      private: z.number().positive().max(2160),
+      unknown: z.number().positive().max(720),
+      login_required: z.number().positive().max(168),
+      inspection_error: z.number().positive().max(168),
+    }).strict(),
   }).strict(),
   models: z.object({
     qualification: z.object({

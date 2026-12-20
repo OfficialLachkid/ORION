@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.9",
+  "schema_version": "1.10",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -18,6 +18,22 @@
     "max_in_flight_inference_jobs": 1,
     "supabase_egress_target_mb_per_month": 2,
     "supabase_egress_review_mb_per_month": 5
+  },
+  "discovery_allocator": {
+    "cache_directory": "data/runtime/clipping/discovery-candidates",
+    "maximum_cache_entries": 5000,
+    "retention_days": 45,
+    "backlog_age_boost_per_hour": 2,
+    "maximum_backlog_age_boost": 200,
+    "cooldown_hours": {
+      "inspected": 72,
+      "join_required": 24,
+      "application_only": 168,
+      "private": 168,
+      "unknown": 12,
+      "login_required": 1,
+      "inspection_error": 1
+    }
   },
   "models": {
     "qualification": {
@@ -225,8 +241,7 @@
           "platform": "instagram_reels",
           "account_key": "rovlixo-instagram",
           "publication_adapter": "instagram_graph_api",
-          "enabled": false,
-          "unavailable_reason": "Rovlixo exists but its initial tester token and identity canary have not been completed."
+          "enabled": true
         }
       ],
       "review": {
