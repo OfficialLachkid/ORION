@@ -104,6 +104,7 @@ const ReviewRouteSchema = z.object({
     require_campaign_destination: z.boolean(),
     reuse_as_publication_if_approved: z.literal(true),
     delete_on_reject: z.literal(true),
+    delete_after_verified_external_submission: z.boolean().default(false),
     operator_risk_acceptance: z.object({
       approved: z.literal(true),
       accepted_by: z.string().min(1).max(200),
@@ -219,7 +220,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.enum(['1.6', '1.7', '1.8']),
+  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9']),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),

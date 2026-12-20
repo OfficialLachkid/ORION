@@ -1312,6 +1312,24 @@
         "preview_transport": "youtube_unlisted",
         "reuse_preview_as_publication": true,
         "related_video_enabled": false,
+        "publisher": {
+          "targets": [
+            {
+              "platform": "instagram_reels",
+              "account_key": "rovlixo-instagram",
+              "enabled": false,
+              "schedule_mode": "orion",
+              "delivery_provider": "instagram_graph",
+              "visibility": "public",
+              "instagram": {
+                "user_id": "17841439717664690",
+                "expected_username": "rovlixo",
+                "access_token_env": "INSTAGRAM_ROVLIXO_ACCESS_TOKEN",
+                "share_to_feed": true
+              }
+            }
+          ]
+        },
         "automatic_comments": {
           "enabled": false,
           "max_attempts": 3,

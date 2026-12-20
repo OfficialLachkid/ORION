@@ -163,6 +163,7 @@ test('exact manifest can approve the same YouTube preview as the public upload',
   ]);
   assert.equal(manifest.route.discord_thread_id, '1581993003495587911');
   assert.equal(manifest.preview.reuse_as_publication_if_approved, true);
+  assert.equal(manifest.preview.delete_after_verified_external_submission, true);
   assert.equal(manifest.destinations[0].account_key, 'rovlix-youtube');
 
   const task = buildClippingPublicationReviewTask(manifest);

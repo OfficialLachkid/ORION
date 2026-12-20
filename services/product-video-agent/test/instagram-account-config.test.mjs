@@ -43,6 +43,14 @@ const EXPECTED_INSTAGRAM_TARGETS = [
     username: 'pokeguesss',
     accessTokenEnv: 'INSTAGRAM_POKE_GUESS_ACCESS_TOKEN',
   },
+  {
+    sourceAccountKey: 'rovlix-youtube',
+    accountKey: 'rovlixo-instagram',
+    userId: '17841439717664690',
+    username: 'rovlixo',
+    accessTokenEnv: 'INSTAGRAM_ROVLIXO_ACCESS_TOKEN',
+    enabled: false,
+  },
 ];
 
 test('owned Instagram accounts map to their corresponding source publication channels', async () => {
@@ -57,7 +65,7 @@ test('owned Instagram accounts map to their corresponding source publication cha
     const [target] = targets;
     assert.equal(target.accountKey, expected.accountKey);
     assert.equal(target.sourceAccountKey, expected.sourceAccountKey);
-    assert.equal(target.enabled, true);
+    assert.equal(target.enabled, expected.enabled ?? true);
     assert.equal(target.scheduleMode, 'orion');
     assert.equal(target.deliveryProvider, 'instagram_graph');
     assert.equal(target.visibility, 'public');

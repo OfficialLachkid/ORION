@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { editDiscordChannelMessage } from '../../../scripts/lib/discord-post.mjs';
 import {
+  deleteYoutubeVideo,
   fetchYoutubeVideoStatus,
   loadYoutubeClientCredentials,
   publishYoutubeVideoNow,
@@ -23,6 +24,7 @@ import {
 } from './publish-submit-review.mjs';
 import { runInstagramPublishSubmitJob } from './instagram-publish-submit-worker.mjs';
 import { inspectClippingWorkspace } from './source-workspace.mjs';
+import { cleanupYoutubeReviewTransportAfterSubmission } from './youtube-review-cleanup.mjs';
 
 const JOB_TYPE = 'publish_and_submit_clip';
 
@@ -32,6 +34,15 @@ function safeError(error) {
 
 function mergeMetadata(publication, patch) {
   return { ...(publication?.metadata || {}), ...patch };
+}
+
+function verifiedSubmissionReceipt(publication, manifestSha256) {
+  const receipt = publication?.metadata?.clipping_marketplace_submission;
+  return receipt?.schema === 'orion-clipping-marketplace-submission-receipt.v1'
+    && receipt.approval_manifest_sha256 === manifestSha256
+    && receipt.status === 'submitted_and_verified'
+    ? receipt
+    : null;
 }
 
 function defaultPublicationStore(runtimeConfig) {
@@ -129,6 +140,8 @@ export async function runClippingPublishSubmitWorkerOnce({
     loadCredentials: loadYoutubeClientCredentials,
     fetchYoutube: fetchYoutubeVideoStatus,
     publishYoutube: publishYoutubeVideoNow,
+    deleteYoutube: deleteYoutubeVideo,
+    cleanupReviewTransport: cleanupYoutubeReviewTransportAfterSubmission,
     resolveSubmissionAdapter: resolveMarketplaceSubmissionAdapter,
     editDiscord: editDiscordChannelMessage,
     ...dependencies,
@@ -205,68 +218,147 @@ export async function runClippingPublishSubmitWorkerOnce({
         externalId: request.publication.external_id,
         urlIdentity: request.publication.url_identity,
       });
-      const marketplace = config.marketplaces.find((item) => item.key === request.marketplace_key);
-      if (!marketplace) throw new Error(`Unknown clipping marketplace: ${request.marketplace_key}`);
-      const permissionRevision = createMarketplacePermissionRevision(marketplace, 'submission');
-      const adapter = deps.resolveSubmissionAdapter(marketplace.key);
-      const submission = await adapter.execute({
-        marketplace,
-        request,
-        preflight: manifest.submission_preflight,
-        expectedRevision: permissionRevision,
-        intent: job,
-        env: runtimeConfig?.env,
-        asOf: now,
-        cwd: projectRoot,
-      });
-      if (submission.status !== 'submitted_and_verified') {
-        const state = submission.submit_attempted
-          ? 'marketplace_submission_uncertain'
-          : 'marketplace_submission_blocked';
-        const failureReceipt = {
-          schema: 'orion-clipping-marketplace-submission-review.v1',
+      let submissionReceipt = verifiedSubmissionReceipt(publication, manifestSha256);
+      if (!submissionReceipt) {
+        const marketplace = config.marketplaces.find((item) => item.key === request.marketplace_key);
+        if (!marketplace) throw new Error(`Unknown clipping marketplace: ${request.marketplace_key}`);
+        const permissionRevision = createMarketplacePermissionRevision(marketplace, 'submission');
+        const adapter = deps.resolveSubmissionAdapter(marketplace.key);
+        const submission = await adapter.execute({
+          marketplace,
+          request,
+          preflight: manifest.submission_preflight,
+          expectedRevision: permissionRevision,
+          intent: job,
+          env: runtimeConfig?.env,
+          asOf: now,
+          cwd: projectRoot,
+        });
+        if (submission.status !== 'submitted_and_verified') {
+          const state = submission.submit_attempted
+            ? 'marketplace_submission_uncertain'
+            : 'marketplace_submission_blocked';
+          const failureReceipt = {
+            schema: 'orion-clipping-marketplace-submission-review.v1',
+            approval_manifest_sha256: manifestSha256,
+            state,
+            submission,
+            retry_without_reconciliation: false,
+            recorded_at: now.toISOString(),
+          };
+          await atomicWriteMediaJson(
+            resolve(artifactDirectory, 'publish-submit-marketplace-review.json'),
+            failureReceipt,
+          );
+          publication = await publications.updatePublication(publication.id, {
+            status: 'published',
+            metadata: mergeMetadata(publication, {
+              workflow_state: state,
+              clipping_marketplace_submission: failureReceipt,
+            }),
+          }) || publication;
+          await campaignStore.markClaimedJobForReview({
+            jobId: job.id,
+            claimToken: job.claim_token,
+            receipt: failureReceipt,
+            error: `Marketplace submission ended in ${submission.status}; automatic retry is disabled.`,
+          });
+          await updateDiscordState({
+            runtimeConfig,
+            manifest,
+            job,
+            status: state,
+            detail: `Instagram is public, but marketplace submission ended in ${submission.status}. Manual reconciliation is required.`,
+            editDiscord: deps.editDiscord,
+          });
+          return { status: 'review', job_id: job.id, workflow_state: state };
+        }
+        submissionReceipt = {
+          schema: 'orion-clipping-marketplace-submission-receipt.v1',
           approval_manifest_sha256: manifestSha256,
-          state,
-          submission,
-          retry_without_reconciliation: false,
-          recorded_at: now.toISOString(),
+          ...submission,
         };
         await atomicWriteMediaJson(
-          resolve(artifactDirectory, 'publish-submit-marketplace-review.json'),
-          failureReceipt,
+          resolve(artifactDirectory, 'publish-submit-marketplace-receipt.json'),
+          submissionReceipt,
         );
         publication = await publications.updatePublication(publication.id, {
           status: 'published',
+          visibility: 'public',
+          public_url: request.publication.public_url,
           metadata: mergeMetadata(publication, {
-            workflow_state: state,
-            clipping_marketplace_submission: failureReceipt,
+            workflow_state: 'published_and_submitted_cleanup_pending',
+            clipping_marketplace_submission: submissionReceipt,
           }),
         }) || publication;
-        await campaignStore.markClaimedJobForReview({
-          jobId: job.id,
-          claimToken: job.claim_token,
-          receipt: failureReceipt,
-          error: `Marketplace submission ended in ${submission.status}; automatic retry is disabled.`,
-        });
-        await updateDiscordState({
-          runtimeConfig,
-          manifest,
-          job,
-          status: state,
-          detail: `Instagram is public, but marketplace submission ended in ${submission.status}. Manual reconciliation is required.`,
-          editDiscord: deps.editDiscord,
-        });
-        return { status: 'review', job_id: job.id, workflow_state: state };
       }
-      const submissionReceipt = {
-        schema: 'orion-clipping-marketplace-submission-receipt.v1',
-        approval_manifest_sha256: manifestSha256,
-        ...submission,
-      };
-      await atomicWriteMediaJson(
-        resolve(artifactDirectory, 'publish-submit-marketplace-receipt.json'),
-        submissionReceipt,
-      );
+
+      let cleanupReceipt = null;
+      if (manifest.review_transport_cleanup?.enabled) {
+        try {
+          const cleanup = await deps.cleanupReviewTransport({
+            cleanup: manifest.review_transport_cleanup,
+            runtimeConfig,
+            publicationProfiles,
+            projectRoot,
+            publicationStore: publications,
+            now,
+            dependencies: {
+              loadCredentials: deps.loadCredentials,
+              fetchYoutube: deps.fetchYoutube,
+              deleteYoutube: deps.deleteYoutube,
+            },
+          });
+          cleanupReceipt = cleanup.receipt || cleanup;
+          await atomicWriteMediaJson(
+            resolve(artifactDirectory, 'publish-submit-review-transport-cleanup.json'),
+            cleanupReceipt,
+          );
+        } catch (error) {
+          const failureReceipt = {
+            schema: 'orion-clipping-review-transport-cleanup-review.v1',
+            approval_manifest_sha256: manifestSha256,
+            state: 'review_transport_cleanup_review',
+            marketplace_submission: submissionReceipt,
+            cleanup: error?.receipt || {},
+            error: safeError(error),
+            retry_without_reconciliation: false,
+            recorded_at: now.toISOString(),
+          };
+          await atomicWriteMediaJson(
+            resolve(artifactDirectory, 'publish-submit-review-transport-cleanup-review.json'),
+            failureReceipt,
+          );
+          publication = await publications.updatePublication(publication.id, {
+            status: 'published',
+            metadata: mergeMetadata(publication, {
+              workflow_state: 'review_transport_cleanup_review',
+              clipping_marketplace_submission: submissionReceipt,
+              clipping_review_transport_cleanup: failureReceipt,
+            }),
+          }) || publication;
+          await campaignStore.markClaimedJobForReview({
+            jobId: job.id,
+            claimToken: job.claim_token,
+            receipt: failureReceipt,
+            error: 'Instagram and marketplace submission succeeded, but YouTube review cleanup requires reconciliation.',
+          });
+          await updateDiscordState({
+            runtimeConfig,
+            manifest,
+            job,
+            status: 'review_transport_cleanup_review',
+            detail: 'Instagram is public and its URL was submitted successfully. The YouTube review upload could not be safely reconciled, so ORION did not retry or delete anything else.',
+            editDiscord: deps.editDiscord,
+          });
+          return {
+            status: 'review',
+            job_id: job.id,
+            workflow_state: 'review_transport_cleanup_review',
+            submission_status: submissionReceipt.status,
+          };
+        }
+      }
       publication = await publications.updatePublication(publication.id, {
         status: 'published',
         visibility: 'public',
@@ -281,7 +373,9 @@ export async function runClippingPublishSubmitWorkerOnce({
         manifest,
         job,
         status: 'published_and_submitted',
-        detail: 'The exact Instagram Reel is public and its URL was submitted and read back from Content Rewards. The YouTube review transport remains unlisted.',
+        detail: cleanupReceipt
+          ? 'The exact Instagram Reel is public, its URL was submitted and read back from Content Rewards, and the unlisted YouTube review upload was deleted and verified absent.'
+          : 'The exact Instagram Reel is public and its URL was submitted and read back from Content Rewards. The YouTube review transport remains unlisted.',
         editDiscord: deps.editDiscord,
       });
       await campaignStore.completeClaimedJob({
@@ -292,10 +386,12 @@ export async function runClippingPublishSubmitWorkerOnce({
           instagram_media_id: request.publication.external_id,
           public_url: request.publication.public_url,
           marketplace_key: request.marketplace_key,
-          submission_status: submission.status,
+          submission_status: submissionReceipt.status,
+          review_transport_cleanup_status: cleanupReceipt?.state || 'not_requested',
         },
         receipt: {
           marketplace: submissionReceipt,
+          ...(cleanupReceipt ? { review_transport_cleanup: cleanupReceipt } : {}),
           ...(discordUpdateError ? { discord_update_error: discordUpdateError } : {}),
         },
       });
@@ -304,7 +400,8 @@ export async function runClippingPublishSubmitWorkerOnce({
         job_id: job.id,
         publication_id: request.publication.id,
         public_url: request.publication.public_url,
-        submission_status: submission.status,
+        submission_status: submissionReceipt.status,
+        review_transport_cleanup_status: cleanupReceipt?.state || 'not_requested',
         discord_update_error: discordUpdateError,
       };
     }

@@ -241,6 +241,19 @@ export async function runInstagramPublishSubmitJob({
     discord_thread_id: manifest.discord_thread_id,
     submission_request: request,
     submission_preflight: preflight,
+    ...(manifest.preview.delete_after_verified_external_submission
+      ? {
+        review_transport_cleanup: {
+          enabled: true,
+          trigger: 'after_destination_publication_and_submission_verified',
+          platform: 'youtube_unlisted',
+          publication_id: manifest.preview.publication_id,
+          account_key: manifest.preview.account_key,
+          youtube_video_id: manifest.preview.youtube_video_id,
+          preview_url: manifest.preview.preview_url,
+        },
+      }
+      : {}),
     created_at: now.toISOString(),
   });
   const executionPath = resolve(artifactDirectory, 'instagram-submission-execution.json');

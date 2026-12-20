@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.8",
+  "schema_version": "1.9",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -198,6 +198,7 @@
           "require_campaign_destination": false,
           "reuse_as_publication_if_approved": true,
           "delete_on_reject": true,
+          "delete_after_verified_external_submission": true,
           "operator_risk_acceptance": {
             "approved": true,
             "accepted_by": "operator",
@@ -222,10 +223,10 @@
         },
         {
           "platform": "instagram_reels",
-          "account_key": "rovlix-instagram-unassigned",
+          "account_key": "rovlixo-instagram",
           "publication_adapter": "instagram_graph_api",
           "enabled": false,
-          "unavailable_reason": "Dedicated Rovlix Instagram Professional or Creator account has not been provisioned and verified."
+          "unavailable_reason": "Rovlixo exists but its initial tester token and identity canary have not been completed."
         }
       ],
       "review": {
@@ -238,6 +239,7 @@
           "require_campaign_destination": false,
           "reuse_as_publication_if_approved": true,
           "delete_on_reject": true,
+          "delete_after_verified_external_submission": true,
           "operator_risk_acceptance": {
             "approved": true,
             "accepted_by": "operator",

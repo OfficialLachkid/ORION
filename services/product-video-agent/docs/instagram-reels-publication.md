@@ -123,9 +123,15 @@ the targets were configured:
 | `dexguess-youtube` | `@dexguesss` | `17841435584465471` | `INSTAGRAM_DEXGUESS_ACCESS_TOKEN` |
 | `trivamon-youtube` | `@trivamon` | `17841449539714324` | `INSTAGRAM_TRIVAMON_ACCESS_TOKEN` |
 | `poke-guess-youtube` | `@pokeguesss` | `17841468340101871` | `INSTAGRAM_POKE_GUESS_ACCESS_TOKEN` |
+| `rovlix-youtube` | `@rovlixo` | `17841439717664690` | `INSTAGRAM_ROVLIXO_ACCESS_TOKEN` |
 
 Each account is an independent `instagram_reels` target. It inherits only its matching source
 channel's shared Discord approval and current `scheduled_for` value.
+
+`@rovlixo` is registered disabled until its dashboard-generated tester token is present and the
+read-only `/me` identity diagnostic matches publishing user id `17841439717664690` and username
+`rovlixo`. ORION can refresh and rotate an existing token, but it cannot bootstrap the first Meta
+tester token without the operator completing that dashboard step.
 
 PR #183 was deployed to the Mac mini on 2026-10-16 without replacing the active feature branch:
 the merged `origin/main` was merged into the clean runtime worktree. The full Mac product-video
