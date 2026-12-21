@@ -90,6 +90,37 @@ test('an opportunity may pin a reproducible generation seed', async () => {
   assert.equal(product.assets[0].seed, 814);
 });
 
+test('planner rejects an opportunity whose outline/lighting slipped through as a hex code', async () => {
+  // Defense-in-depth. The research adapter is the first gate for new
+  // recommendations, but fixtures or hand-edits can also arrive here.
+  // Without this check, 40 minutes of generation would burn on a prompt
+  // like "Perspective: 2D. #FFFFFF. #AAAAAA." before anyone noticed.
+  const { opportunity, config } = await fixtures();
+  const badOutline = validateOpportunity({
+    ...opportunity,
+    generation: { ...opportunity.generation, outline: '#FFFFFF' },
+  }, config, { now: '2026-10-12T12:00:00.000Z' });
+  assert.throws(() => createProductSpecification(badOutline, config), /outline must describe the aesthetic in prose/u);
+
+  const badLighting = validateOpportunity({
+    ...opportunity,
+    generation: { ...opportunity.generation, lighting: '#AAAAAA' },
+  }, config, { now: '2026-10-12T12:00:00.000Z' });
+  assert.throws(() => createProductSpecification(badLighting, config), /lighting must describe the aesthetic in prose/u);
+});
+
+test('planner rejects a rainbow-primary palette so 40 minutes of generation never burns on it', async () => {
+  const { opportunity, config } = await fixtures();
+  const rainbow = validateOpportunity({
+    ...opportunity,
+    generation: {
+      ...opportunity.generation,
+      palette: ['#FF0000', '#00FF00', '#0000FF', '#FFFF00', '#FF00FF', '#00FFFF'],
+    },
+  }, config, { now: '2026-10-12T12:00:00.000Z' });
+  assert.throws(() => createProductSpecification(rainbow, config), /pure saturated primaries/u);
+});
+
 test('Ollama adapter refuses non-local endpoints by default', async () => {
   const { config } = await fixtures();
   assert.throws(

@@ -291,6 +291,29 @@ const PRICING_BENCHMARK_LOWER = 0.5;
 const PRICING_BENCHMARK_UPPER = 1.5;
 const MINIMUM_NEW_PACK_ASSETS = 6;
 const MINIMUM_PALETTE_COLORS = 4;
+// A palette entirely (or mostly) made of pure saturated RGB/CMY primaries —
+// the eight corners of the color cube minus pure black/white — is the LLM
+// defaulting to a rainbow placeholder instead of picking theme-appropriate
+// hues. The 16x16 fantasy pack shipped with #FF0000/#00FF00/#0000FF/
+// #FFFF00/#FF00FF/#00FFFF, which produced reddish backgrounds (chroma key
+// detection drifted away from #FF00FF) and 3-color items unfit to sell.
+const MAX_SATURATED_PRIMARIES = 2;
+// Matches "#FFF", "#FFFFFF", "#FFFFFFFF", "FFFFFF" etc. The adapter uses
+// this to reject outline/lighting fields where Ollama dropped a hex code
+// instead of describing the aesthetic in prose.
+const HEX_ONLY_PATTERN = /^\s*#?[0-9a-fA-F]{3,8}\s*$/u;
+
+function isPureSaturatedPrimary(hex) {
+  const match = /^#?([0-9a-fA-F]{6})$/u.exec(String(hex || '').trim());
+  if (!match) return false;
+  const r = parseInt(match[1].slice(0, 2), 16);
+  const g = parseInt(match[1].slice(2, 4), 16);
+  const b = parseInt(match[1].slice(4, 6), 16);
+  if (![r, g, b].every((channel) => channel === 0 || channel === 255)) return false;
+  // Exclude pure black and pure white: both appear in many legitimate
+  // palettes as anchor colors and are not by themselves a smell.
+  return !(r === g && g === b);
+}
 
 function assertProposedPriceAgainstBenchmark(recommendation, citedRows) {
   const benchmark = computeEvidencePricingBenchmark(citedRows);
@@ -431,6 +454,36 @@ function validateRecommendation(content, options) {
       + `${MINIMUM_PALETTE_COLORS} so the image model can depict recognisable items. Add subject + accent + light/dark hues.`,
     );
   }
+  // Reject palettes dominated by pure saturated RGB/CMY primaries. The LLM
+  // emits them when it has no theme-appropriate colors in mind; the prompt
+  // then instructs the image model to paint a fantasy sword from a rainbow,
+  // which produces 3-color items on drifted chroma backgrounds.
+  const saturatedPrimaries = (recommendation.opportunity.generation.palette || [])
+    .filter(isPureSaturatedPrimary);
+  if (saturatedPrimaries.length > MAX_SATURATED_PRIMARIES) {
+    throw new Error(
+      `Palette contains ${saturatedPrimaries.length} pure saturated primaries `
+      + `(${saturatedPrimaries.join(', ')}); this is the LLM defaulting to a rainbow placeholder. `
+      + `Choose theme-appropriate hues (e.g. steel/bronze/wood for fantasy weapons, pastel for cozy, `
+      + `neon for arcade); avoid #FF0000/#00FF00/#0000FF/#FFFF00/#FF00FF/#00FFFF as placeholders.`,
+    );
+  }
+  // Outline and lighting must describe the aesthetic in prose. The 16x16
+  // fantasy pack regenerated with outline: "#FFFFFF" / lighting: "#AAAAAA",
+  // which the engine dropped straight into the prompt as orphan hex codes
+  // ("Perspective: 2D. #FFFFFF. #AAAAAA.") — gibberish to the image model.
+  const outline = String(recommendation.opportunity.generation.outline || '').trim();
+  const lighting = String(recommendation.opportunity.generation.lighting || '').trim();
+  if (HEX_ONLY_PATTERN.test(outline)) {
+    throw new Error(
+      `Outline must describe the aesthetic in prose (e.g. "thin 1px dark outline"), not a hex code; got "${outline}".`,
+    );
+  }
+  if (HEX_ONLY_PATTERN.test(lighting)) {
+    throw new Error(
+      `Lighting must describe the aesthetic in prose (e.g. "flat top-down lighting, no shadows"), not a hex code; got "${lighting}".`,
+    );
+  }
   // New-pack opportunities need enough assets to feel like a pack
   // worth buying. A 2-3 asset "pack" is weaker than any serious
   // competitor and tanks perceived value on the storefront. Extensions
@@ -521,6 +574,8 @@ export async function generateResearchRecommendation(options) {
     'Because this is one source and two snapshots, demand cannot be high and confidence must be an integer from 20 to 60.',
     `For a new product, the pack must contain at least ${MINIMUM_NEW_PACK_ASSETS} distinct assets; smaller bundles are not competitive on the marketplace.`,
     `The palette must list at least ${MINIMUM_PALETTE_COLORS} distinct hex colors (subject color + accent + light and dark anchors) so the image model can actually depict recognisable items.`,
+    'Palette colors must fit the proposed theme: pick material tones (steel grey, bronze, oak brown, dark leather) for fantasy weapons; pastel hues for cozy items; saturated neon for arcade. Do not emit a rainbow of pure saturated primaries (#FF0000, #00FF00, #0000FF, #FFFF00, #FF00FF, #00FFFF) as a placeholder — the image model then produces unusable 3-color sprites.',
+    'The outline and lighting fields must be prose that describes the aesthetic (e.g. outline: "thin 1px dark outline"; lighting: "flat top-down lighting, no shadows"). They must never be hex color codes — the engine drops those fields straight into the generation prompt and hex codes there are gibberish to the image model.',
     'The opportunity field must conform to ORION ProductOpportunity schema_version 1.0 and status validated.',
     'Set generation medium to pixel art, background to transparent, and chroma_key to #ff00ff.',
     'Set currency to EUR, marketplace_candidates to ["itch.io"], cross_marketplace_evidence to weak, and ip_risk to low.',

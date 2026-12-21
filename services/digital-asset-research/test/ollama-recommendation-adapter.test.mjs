@@ -574,3 +574,84 @@ test('system prompt tells the model palette must have at least 4 distinct hex co
   });
   assert.match(systemMessage, /at least 4 distinct hex colors/u);
 });
+
+test('adapter rejects a rainbow-primary palette the LLM dumped as a placeholder', async () => {
+  // The 16x16 fantasy pack regenerated with palette: [#FF0000, #00FF00,
+  // #0000FF, #FFFF00, #FF00FF, #00FFFF]. Rainbow primaries aren't a
+  // theme palette; they're the LLM giving up. The image model then
+  // produced 3-color items on reddish backgrounds (chroma key detection
+  // drifted to #ff005c-ish values because #FF0000 bled into #FF00FF).
+  const rainbow = recommendation();
+  rainbow.opportunity.generation.palette = ['#FF0000', '#00FF00', '#0000FF', '#FFFF00', '#FF00FF', '#00FFFF'];
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(rainbow) },
+    }), { status: 200 }),
+  }), /pure saturated primaries/u);
+});
+
+test('adapter accepts a palette with one or two primaries when they fit a neon theme', async () => {
+  // A legitimate neon-arcade palette might include #FF00FF and #00FFFF
+  // alongside non-primary accents. Two pure primaries is below the
+  // rainbow-placeholder threshold and must stay allowed.
+  const neon = recommendation();
+  neon.opportunity.generation.palette = ['#10131d', '#35d9ff', '#ff00ff', '#00ffff'];
+  const result = await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(neon) },
+    }), { status: 200 }),
+  });
+  assert.deepEqual(result.opportunity.generation.palette, ['#10131d', '#35d9ff', '#ff00ff', '#00ffff']);
+});
+
+test('adapter rejects outline when the LLM dropped a hex code instead of prose', async () => {
+  // The 16x16 fantasy pack arrived with outline: "#FFFFFF". The engine
+  // dropped that straight into the generation prompt as an orphan
+  // "#FFFFFF." sentence; the image model has no idea what to do with
+  // a naked hex code and the item quality collapsed.
+  const hexOutline = recommendation();
+  hexOutline.opportunity.generation.outline = '#FFFFFF';
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(hexOutline) },
+    }), { status: 200 }),
+  }), /Outline must describe the aesthetic in prose/u);
+});
+
+test('adapter rejects lighting when the LLM dropped a hex code instead of prose', async () => {
+  const hexLighting = recommendation();
+  hexLighting.opportunity.generation.lighting = '#AAAAAA';
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(hexLighting) },
+    }), { status: 200 }),
+  }), /Lighting must describe the aesthetic in prose/u);
+});
+
+test('system prompt steers the LLM away from rainbow palettes and hex-code outline/lighting', async () => {
+  let systemMessage = '';
+  await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      systemMessage = body.messages[0].content;
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(recommendation()) } }), { status: 200 });
+    },
+  });
+  assert.match(systemMessage, /theme-appropriate hues|material tones|rainbow of pure saturated primaries/u);
+  assert.match(systemMessage, /outline and lighting .* must be prose|never be hex color codes/u);
+});
