@@ -386,6 +386,37 @@ function validateRecommendation(content, options) {
     recommendation.opportunity.theme,
     recommendation.opportunity.product_type,
   ].join(' '));
+  // Reject new_product proposals whose concept already matches a shipped
+  // product. The 16x16 fantasy icons cluster kept firing nightly after
+  // orion-001 was approved, and the LLM happily re-proposed the same
+  // pack because the schema's existing_products hint is a suggestion,
+  // not a constraint. Two or more shared concept tokens means we are
+  // looking at essentially the same pack again; propose a differentiated
+  // concept or extend the existing one.
+  if (recommendation.action === 'new_product' && (options.existingProducts || []).length) {
+    const recTokenSet = new Set(opportunityConcepts);
+    for (const product of options.existingProducts) {
+      const productTokens = conceptTokens([
+        product.title || '',
+        product.theme || '',
+        product.product_type || '',
+        (product.slug || '').replace(/-/gu, ' '),
+      ].join(' '));
+      let overlap = 0;
+      for (const token of productTokens) {
+        if (recTokenSet.has(token) || [...recTokenSet].some((other) => tokenMatches(token, other))) {
+          overlap += 1;
+        }
+      }
+      if (overlap >= 2) {
+        throw new Error(
+          `A product matching this concept already exists in the archive (slug: ${product.slug}); `
+          + `${overlap} shared concept tokens with the proposed recommendation. `
+          + 'Propose a differentiated concept, or set action to extend_existing_product with that slug.',
+        );
+      }
+    }
+  }
   // When the analyzer picked the evidence cluster around a specific
   // concept word, require the recommendation to actually name that
   // concept. Without this the per-listing check below can be satisfied
@@ -576,6 +607,7 @@ export async function generateResearchRecommendation(options) {
     `The palette must list at least ${MINIMUM_PALETTE_COLORS} distinct hex colors (subject color + accent + light and dark anchors) so the image model can actually depict recognisable items.`,
     'Palette colors must fit the proposed theme: pick material tones (steel grey, bronze, oak brown, dark leather) for fantasy weapons; pastel hues for cozy items; saturated neon for arcade. Do not emit a rainbow of pure saturated primaries (#FF0000, #00FF00, #0000FF, #FFFF00, #FF00FF, #00FFFF) as a placeholder — the image model then produces unusable 3-color sprites.',
     'The outline and lighting fields must be prose that describes the aesthetic (e.g. outline: "thin 1px dark outline"; lighting: "flat top-down lighting, no shadows"). They must never be hex color codes — the engine drops those fields straight into the generation prompt and hex codes there are gibberish to the image model.',
+    'If a product already in the supplied existing_products list matches the same concept as the evidence cluster, do not propose it again as a new_product. Either name a differentiated concept (different theme, different asset class) or set action to extend_existing_product with that product\'s exact slug.',
     'The opportunity field must conform to ORION ProductOpportunity schema_version 1.0 and status validated.',
     'Set generation medium to pixel art, background to transparent, and chroma_key to #ff00ff.',
     'Set currency to EUR, marketplace_candidates to ["itch.io"], cross_marketplace_evidence to weak, and ip_risk to low.',
