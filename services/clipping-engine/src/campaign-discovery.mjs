@@ -62,14 +62,17 @@ export function routeDiscoveredCampaigns({
     const routes = [];
     for (const profile of profiles) {
       const includeTerms = profile.topic.include_terms.map(normalizeText);
+      const preferredTerms = profile.topic.preferred_terms.map(normalizeText);
       const excludeTerms = profile.topic.exclude_terms.map(normalizeText);
       const matchedIncludes = includeTerms.filter((term) => haystack.includes(term));
+      const matchedPreferred = preferredTerms.filter((term) => haystack.includes(term));
       const matchedExcludes = excludeTerms.filter((term) => haystack.includes(term));
       if (matchedIncludes.length === 0 || matchedExcludes.length > 0) continue;
       routes.push({
         search_profile_key: profile.key,
         channel_profile_key: profile.channel_profile_key,
         matched_include_terms: matchedIncludes,
+        matched_preferred_terms: matchedPreferred,
       });
     }
     return { ...candidate, routes };
@@ -146,6 +149,10 @@ export function scoreDiscoveredCampaignForInspection(candidate) {
   }
   const signals = ['matched_enabled_search_profile'];
   let score = 40;
+  if (candidate.routes.some((route) => route.matched_preferred_terms?.length > 0)) {
+    score += 10;
+    signals.push('matched_preferred_topic');
+  }
   if (String(candidate.title || '').trim()) {
     score += 5;
     signals.push('visible_title');
@@ -265,6 +272,10 @@ export function scoreDiscoveredCampaignCardPriority(candidate, { searchProfiles 
   if (candidate?.routes?.length > 0) {
     score += 5;
     signals.push('exact_configured_topic_match');
+  }
+  if (candidate?.routes?.some((route) => route.matched_preferred_terms?.length > 0)) {
+    score += 10;
+    signals.push('preferred_configured_topic_match');
   }
   const hasEconomicEvidence = economics.rate_maximum_per_thousand !== null
     && economics.budget_remaining !== null;

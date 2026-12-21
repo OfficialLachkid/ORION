@@ -205,6 +205,7 @@ export const CompositionStrategySchema = z.enum([
 
 const ConfiguredUnderlyingIpPolicySchema = z.object({
   basis: z.literal('operator_risk_acceptance'),
+  applies_to_terms: z.array(z.string().min(1).max(200)).min(1).max(50),
   accepted_by: z.string().min(1).max(100),
   accepted_at: z.string().datetime({ offset: true }),
   revision: KeySchema,
@@ -219,6 +220,7 @@ const SearchProfileSchema = z.object({
   topic: z.object({
     label: z.string().min(1),
     include_terms: z.array(z.string().min(1)).min(1).max(50),
+    preferred_terms: z.array(z.string().min(1)).max(50),
     exclude_terms: z.array(z.string().min(1)).max(50),
   }).strict(),
   rights: z.object({
@@ -250,7 +252,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9', '1.10', '1.11']),
+  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9', '1.10', '1.11', '1.12']),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
@@ -327,6 +329,33 @@ export const ClippingEngineConfigSchema = z.object({
         message: 'Preferred payout reachability must not exceed the experimental ceiling.',
         path: ['search_profiles', index, 'payout_reachability'],
       });
+    }
+    const includeTerms = new Set(profile.topic.include_terms.map((term) => term.toLowerCase()));
+    for (const [termIndex, term] of profile.topic.preferred_terms.entries()) {
+      if (!includeTerms.has(term.toLowerCase())) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'A preferred topic term must also be an included topic term.',
+          path: ['search_profiles', index, 'topic', 'preferred_terms', termIndex],
+        });
+      }
+    }
+    const policy = profile.rights.configured_underlying_ip_policy;
+    for (const [termIndex, term] of (policy?.applies_to_terms || []).entries()) {
+      if (!includeTerms.has(term.toLowerCase())) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'An underlying-IP policy term must also be an included topic term.',
+          path: [
+            'search_profiles',
+            index,
+            'rights',
+            'configured_underlying_ip_policy',
+            'applies_to_terms',
+            termIndex,
+          ],
+        });
+      }
     }
   }
 

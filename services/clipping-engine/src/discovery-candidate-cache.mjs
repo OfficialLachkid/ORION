@@ -49,6 +49,10 @@ function candidateProfileKeys(candidate) {
   return unique(candidate?.routes?.map((route) => route.search_profile_key));
 }
 
+function candidatePreferredTerms(candidate) {
+  return unique(candidate?.routes?.flatMap((route) => route.matched_preferred_terms || []));
+}
+
 function materialBudgetBucket(economics = {}) {
   const remaining = Number(economics?.budget_remaining);
   const total = Number(economics?.budget_total);
@@ -65,6 +69,7 @@ export function createDiscoveryCardFingerprint(candidate) {
     source_url: candidate?.source_url,
     access_mode: candidate?.access_mode,
     search_profile_keys: candidateProfileKeys(candidate),
+    preferred_terms: candidatePreferredTerms(candidate),
     payout_rate: economics.rate_maximum_per_thousand ?? null,
     minimum_views: economics.minimum_views ?? null,
     budget_remaining_bucket: materialBudgetBucket(economics),

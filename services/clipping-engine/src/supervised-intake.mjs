@@ -66,9 +66,33 @@ function applyOperatorAssumptions(campaign, assumptions) {
   });
 }
 
-function applyConfiguredUnderlyingIpPolicy(campaign, searchProfile) {
+function configuredPolicyApplies(campaign, inspection, policy) {
+  const haystack = normalizedTopicText([
+    campaign.title,
+    campaign.brief,
+    ...inspectionTopicEvidenceFragments(inspection).flatMap((fragment) => [
+      fragment.title,
+      fragment.body,
+      fragment.source_url,
+    ]),
+  ].join('\n'));
+  return policy.applies_to_terms.some((term) => haystack.includes(normalizedTopicText(term)));
+}
+
+function applyConfiguredUnderlyingIpPolicy(campaign, searchProfile, inspection) {
   const policy = searchProfile.rights.configured_underlying_ip_policy;
-  if (!policy) return campaign;
+  if (!policy || !configuredPolicyApplies(campaign, inspection, policy)) {
+    if (campaign.rights.underlying_ip_basis !== 'operator_risk_acceptance') return campaign;
+    return normalizeCampaignImport({
+      ...campaign,
+      rights: {
+        ...campaign.rights,
+        underlying_ip_basis: 'unknown',
+        underlying_ip_evidence_url: undefined,
+        policy_revision: '',
+      },
+    });
+  }
   return normalizeCampaignImport({
     ...campaign,
     rights: {
@@ -167,6 +191,7 @@ function collectInspectionTopicMatches(inspection, searchProfile) {
   const fragments = inspectionTopicEvidenceFragments(inspection);
   const configuredTerms = [
     ...searchProfile.topic.include_terms.map((term) => ({ kind: 'include', term })),
+    ...searchProfile.topic.preferred_terms.map((term) => ({ kind: 'include', term })),
     ...searchProfile.topic.exclude_terms.map((term) => ({ kind: 'exclude', term })),
   ];
   const matches = [];
@@ -300,7 +325,11 @@ export async function runSupervisedCampaignIntake({
     modelStage = 'normalization';
     const boundCampaign = bindCampaignIdentity(extracted, identity);
     const topicBoundCampaign = bindInspectionTopicEvidence(boundCampaign, inspection, searchProfile);
-    const policyBoundCampaign = applyConfiguredUnderlyingIpPolicy(topicBoundCampaign, searchProfile);
+    const policyBoundCampaign = applyConfiguredUnderlyingIpPolicy(
+      topicBoundCampaign,
+      searchProfile,
+      inspection,
+    );
     const campaign = applyOperatorAssumptions(policyBoundCampaign, normalized.operatorAssumptions);
     const shortlist = buildCampaignShortlist([campaign], {
       searchProfile,
