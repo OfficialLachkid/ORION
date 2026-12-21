@@ -3,6 +3,10 @@ import { test } from 'node:test';
 import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
 import { runCampaignIntakeWorkerOnce } from '../src/campaign-intake-worker.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
+import {
+  createEmptyDiscoveryCandidateCache,
+  observeDiscoveryCandidates,
+} from '../src/discovery-candidate-cache.mjs';
 
 const NOW = new Date('2026-12-18T10:00:00.000Z');
 
@@ -22,6 +26,42 @@ async function fixture() {
     },
   };
   return { config, job };
+}
+
+function candidateCacheFixture(config, sourceUrl) {
+  const candidate = {
+    rank: 1,
+    source_url: sourceUrl,
+    title: 'Campaign 1',
+    access_mode: 'open',
+    routes: [{
+      search_profile_key: 'gaming-gta-vi-pilot',
+      channel_profile_key: 'gaming-pilot',
+    }],
+    priority: {
+      priority_score: 70,
+      visible_economics: {
+        budget_remaining: 1_000,
+        budget_total: 2_000,
+        rate_maximum_per_thousand: 2,
+        minimum_views: 1_000,
+        age_label: 'today',
+      },
+    },
+  };
+  let cache = observeDiscoveryCandidates(
+    createEmptyDiscoveryCandidateCache('content-rewards', NOW),
+    [candidate],
+    config.discovery_allocator,
+    NOW,
+  );
+  return {
+    repository: {
+      async load() { return cache; },
+      async save(value) { cache = value; return value; },
+    },
+    current() { return cache; },
+  };
 }
 
 test('campaign intake worker persists a joined candidate and completes its durable job', async () => {
@@ -89,4 +129,69 @@ test('resource contention defers intake with a durable retry timestamp', async (
   });
   assert.equal(result.status, 'deferred');
   assert.equal(deferred.nextRetryAt, '2026-12-18T10:02:00.000Z');
+});
+
+test('transient linked evidence failures retry with exact evidence and suppress duplicate discovery', async () => {
+  const { config, job } = await fixture();
+  const cache = candidateCacheFixture(config, job.input_ref.campaign_url);
+  let deferred = null;
+  const store = {
+    async claimClippingJobsByType() { return [{ ...job, attempt_count: 2 }]; },
+    async deferClaimedJob(input) { deferred = input; },
+    async markClaimedJobForReview() { throw new Error('not expected'); },
+  };
+  const inspection = {
+    status: 'linked_evidence_incomplete',
+    linked_evidence_errors: [{
+      reason: 'http_error',
+      url: 'https://docs.google.com/document/d/example/edit',
+    }],
+  };
+  const result = await runCampaignIntakeWorkerOnce({
+    config,
+    runtimeConfig: { env: {} },
+    store,
+    candidateCacheRepository: cache.repository,
+    now: NOW,
+    intake: async () => ({ status: 'inspection_blocked', retryable: true, inspection }),
+  });
+
+  assert.equal(result.status, 'deferred');
+  assert.equal(result.retry_at, '2026-12-18T10:04:00.000Z');
+  assert.deepEqual(deferred.receipt.inspection, inspection);
+  assert.match(deferred.error, /http_error/u);
+  assert.match(deferred.error, /docs\.google\.com/u);
+  assert.equal(cache.current().entries[0].last_outcome_status, 'inspection_blocked');
+  assert.equal(cache.current().entries[0].outcome_card_fingerprint, cache.current().entries[0].card_fingerprint);
+});
+
+test('non-transient inspection blockers preserve exact evidence for human review', async () => {
+  const { config, job } = await fixture();
+  const cache = candidateCacheFixture(config, job.input_ref.campaign_url);
+  let reviewed = null;
+  const store = {
+    async claimClippingJobsByType() { return [job]; },
+    async markClaimedJobForReview(input) { reviewed = input; },
+  };
+  const inspection = {
+    status: 'linked_evidence_incomplete',
+    linked_evidence_errors: [{
+      reason: 'unsupported_host',
+      url: 'https://files.example.invalid/terms',
+    }],
+  };
+  const result = await runCampaignIntakeWorkerOnce({
+    config,
+    runtimeConfig: { env: {} },
+    store,
+    candidateCacheRepository: cache.repository,
+    now: NOW,
+    intake: async () => ({ status: 'inspection_blocked', retryable: false, inspection }),
+  });
+
+  assert.equal(result.status, 'review');
+  assert.deepEqual(reviewed.outputRef.inspection, inspection);
+  assert.deepEqual(reviewed.receipt.inspection, inspection);
+  assert.match(reviewed.error, /unsupported_host/u);
+  assert.equal(cache.current().entries[0].last_outcome_status, 'inspection_blocked');
 });

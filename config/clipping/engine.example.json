@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.10",
+  "schema_version": "1.11",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -33,6 +33,12 @@
       "unknown": 12,
       "login_required": 1,
       "inspection_error": 1
+    },
+    "outcome_cooldown_hours": {
+      "qualification_queued": 720,
+      "not_shortlisted": 720,
+      "inspection_blocked": 168,
+      "review_required": 168
     }
   },
   "models": {
@@ -305,7 +311,13 @@
       },
       "payout_reachability": {
         "preferred_per_clip_maximum_views": 5000,
-        "experimental_per_clip_maximum_views": 50000
+        "experimental_per_clip_maximum_views": 50000,
+        "remaining_budget": {
+          "preferred_minimum_amount": 1000,
+          "experimental_minimum_amount": 100,
+          "preferred_minimum_percent": 25,
+          "experimental_minimum_percent": 5
+        }
       },
       "account_requirements_policy": {
         "bio_link": "review",
@@ -345,7 +357,13 @@
       },
       "payout_reachability": {
         "preferred_per_clip_maximum_views": 5000,
-        "experimental_per_clip_maximum_views": 50000
+        "experimental_per_clip_maximum_views": 50000,
+        "remaining_budget": {
+          "preferred_minimum_amount": 1000,
+          "experimental_minimum_amount": 100,
+          "preferred_minimum_percent": 25,
+          "experimental_minimum_percent": 5
+        }
       },
       "account_requirements_policy": {
         "bio_link": "review",

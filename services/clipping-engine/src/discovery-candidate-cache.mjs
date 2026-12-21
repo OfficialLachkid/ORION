@@ -22,6 +22,10 @@ const CandidateCacheEntrySchema = z.object({
   next_detail_eligible_at: NullableIsoDateTimeSchema,
   detail_attempt_count: z.number().int().nonnegative(),
   last_error: z.string().max(500),
+  last_outcome_status: z.string().max(100).default(''),
+  last_outcome_recorded_at: NullableIsoDateTimeSchema.default(null),
+  outcome_card_fingerprint: z.string().regex(/^[a-f0-9]{64}$/u).nullable().default(null),
+  outcome_reason: z.string().max(500).default(''),
 }).strict();
 
 export const DiscoveryCandidateCacheSchema = z.object({
@@ -126,6 +130,7 @@ export function observeDiscoveryCandidates(cacheInput, candidates, allocator, no
     if (!sourceUrl) continue;
     const prior = existing.get(sourceUrl);
     const fingerprint = candidate.card_fingerprint || createDiscoveryCardFingerprint(candidate);
+    const materialChanged = Boolean(prior && prior.card_fingerprint !== fingerprint);
     existing.set(sourceUrl, {
       source_url: sourceUrl,
       external_campaign_id: externalCampaignId(sourceUrl),
@@ -142,6 +147,10 @@ export function observeDiscoveryCandidates(cacheInput, candidates, allocator, no
       next_detail_eligible_at: prior?.next_detail_eligible_at || null,
       detail_attempt_count: prior?.detail_attempt_count || 0,
       last_error: prior?.last_error || '',
+      last_outcome_status: materialChanged ? '' : (prior?.last_outcome_status || ''),
+      last_outcome_recorded_at: materialChanged ? null : (prior?.last_outcome_recorded_at || null),
+      outcome_card_fingerprint: materialChanged ? null : (prior?.outcome_card_fingerprint || null),
+      outcome_reason: materialChanged ? '' : (prior?.outcome_reason || ''),
     });
   }
   return DiscoveryCandidateCacheSchema.parse({
@@ -156,6 +165,12 @@ function allocationState(candidate, prior, nowMs, nowIso) {
   const fingerprint = candidate.card_fingerprint || createDiscoveryCardFingerprint(candidate);
   if (prior.card_fingerprint !== fingerprint) {
     return { reason: 'material_card_change', stateBoost: 500 };
+  }
+  if (prior.outcome_card_fingerprint === fingerprint && prior.last_outcome_status) {
+    if (prior.next_detail_eligible_at && prior.next_detail_eligible_at <= nowIso) {
+      return { reason: 'outcome_recheck_due', stateBoost: 250 };
+    }
+    return { reason: 'suppressed_unchanged_outcome', stateBoost: -1 };
   }
   if (!prior.last_detail_inspected_at) {
     const ageHours = Math.max(0, (nowMs - Date.parse(prior.first_seen_at)) / 3_600_000);
@@ -187,7 +202,8 @@ export function allocateDiscoveryCandidates({
   for (const candidate of candidates || []) {
     const prior = byUrl.get(candidate.source_url);
     const state = allocationState(candidate, prior, nowMs, nowIso);
-    if (state.reason === 'recently_evaluated') {
+    if (state.reason === 'recently_evaluated'
+        || state.reason === 'suppressed_unchanged_outcome') {
       skippedRecent += 1;
       continue;
     }
@@ -231,6 +247,40 @@ export function allocateDiscoveryCandidates({
     deferred_eligible_count: remaining.length,
     selected_by_profile: Object.fromEntries([...profileCounts.entries()].sort()),
   };
+}
+
+function outcomeCooldownKey(status) {
+  if (status === 'qualification_queued') return 'qualification_queued';
+  if (status === 'not_shortlisted') return 'not_shortlisted';
+  if (status === 'inspection_blocked') return 'inspection_blocked';
+  return 'review_required';
+}
+
+export function recordDiscoveryOutcome(
+  cacheInput,
+  sourceUrl,
+  { status, reason = '' },
+  allocator,
+  now = new Date(),
+) {
+  const cache = DiscoveryCandidateCacheSchema.parse(cacheInput);
+  const nowIso = now.toISOString();
+  const cooldownHours = allocator.outcome_cooldown_hours[outcomeCooldownKey(status)];
+  const nextEligibleAt = new Date(now.getTime() + cooldownHours * 3_600_000).toISOString();
+  return DiscoveryCandidateCacheSchema.parse({
+    ...cache,
+    updated_at: nowIso,
+    entries: cache.entries.map((entry) => entry.source_url === sourceUrl
+      ? {
+        ...entry,
+        last_outcome_status: String(status || 'review_required').slice(0, 100),
+        last_outcome_recorded_at: nowIso,
+        outcome_card_fingerprint: entry.card_fingerprint,
+        outcome_reason: String(reason || '').slice(0, 500),
+        next_detail_eligible_at: nextEligibleAt,
+      }
+      : entry),
+  });
 }
 
 function cooldownKey(status, accessMode) {

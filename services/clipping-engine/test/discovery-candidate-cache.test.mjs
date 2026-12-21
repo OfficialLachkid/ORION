@@ -10,6 +10,7 @@ import {
   createDiscoveryCandidateCacheRepository,
   createEmptyDiscoveryCandidateCache,
   observeDiscoveryCandidates,
+  recordDiscoveryOutcome,
   recordDiscoveryInspection,
 } from '../src/discovery-candidate-cache.mjs';
 
@@ -90,6 +91,67 @@ test('material public-card changes bypass the ordinary recheck cooldown', async 
 
   assert.equal(allocation.selected.length, 1);
   assert.equal(allocation.selected[0].allocation_reason, 'material_card_change');
+});
+
+test('an unchanged completed outcome cools down and a material budget change revives it', async () => {
+  const config = await loadClippingEngineConfig();
+  const allocator = config.discovery_allocator;
+  const original = candidate({ id: 'outcome', rank: 1, budget: 10_000 });
+  let cache = createEmptyDiscoveryCandidateCache('content-rewards', NOW);
+  cache = observeDiscoveryCandidates(cache, [original], allocator, NOW);
+  cache = recordDiscoveryOutcome(
+    cache,
+    original.source_url,
+    { status: 'not_shortlisted', reason: 'insufficient evidence' },
+    allocator,
+    NOW,
+  );
+
+  const unchanged = allocateDiscoveryCandidates({
+    candidates: [original],
+    cache,
+    allocator,
+    limit: 20,
+    now: new Date('2026-12-21T12:00:00.000Z'),
+  });
+  assert.equal(unchanged.selected.length, 0);
+  assert.equal(unchanged.skipped_recent_count, 1);
+
+  const changed = candidate({ id: 'outcome', rank: 1, budget: 4_000 });
+  const revived = allocateDiscoveryCandidates({
+    candidates: [changed],
+    cache,
+    allocator,
+    limit: 20,
+    now: new Date('2026-12-21T12:00:00.000Z'),
+  });
+  assert.equal(revived.selected.length, 1);
+  assert.equal(revived.selected[0].allocation_reason, 'material_card_change');
+});
+
+test('an unchanged outcome becomes eligible for a bounded periodic recheck', async () => {
+  const config = await loadClippingEngineConfig();
+  const allocator = config.discovery_allocator;
+  const original = candidate({ id: 'periodic', rank: 1 });
+  let cache = createEmptyDiscoveryCandidateCache('content-rewards', NOW);
+  cache = observeDiscoveryCandidates(cache, [original], allocator, NOW);
+  cache = recordDiscoveryOutcome(
+    cache,
+    original.source_url,
+    { status: 'inspection_blocked', reason: 'linked evidence unavailable' },
+    allocator,
+    NOW,
+  );
+
+  const allocation = allocateDiscoveryCandidates({
+    candidates: [original],
+    cache,
+    allocator,
+    limit: 20,
+    now: new Date('2026-12-28T12:00:00.000Z'),
+  });
+  assert.equal(allocation.selected.length, 1);
+  assert.equal(allocation.selected[0].allocation_reason, 'outcome_recheck_due');
 });
 
 test('volatile card counters and age labels do not manufacture a material change', () => {

@@ -1,6 +1,10 @@
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
 import { ClippingCampaignStore } from './campaign-store.mjs';
 import { buildStandingDiscoveryApproval } from './discovery-orchestrator.mjs';
+import {
+  createDiscoveryCandidateCacheRepository,
+  recordDiscoveryOutcome,
+} from './discovery-candidate-cache.mjs';
 import { runSupervisedCampaignIntake } from './supervised-intake.mjs';
 
 const JOB_TYPE = 'inspect_campaign_revision';
@@ -8,10 +12,56 @@ const RETRYABLE_STATUSES = new Set([
   'deferred_resource_busy',
   'model_processing_failed',
   'persistence_failed',
+  'inspection_blocked',
 ]);
 
 function safeError(error) {
   return String(error?.message || error || 'Unknown campaign intake failure.').slice(0, 1200);
+}
+
+function safeInspectionIssue(result) {
+  const inspection = result?.inspection || {};
+  const linked = Array.isArray(inspection.linked_evidence_errors)
+    ? inspection.linked_evidence_errors[0]
+    : null;
+  const linkedUrl = linked?.url ? ` at ${linked.url}` : '';
+  const linkedReason = linked?.reason ? ` (${linked.reason})` : '';
+  return `${inspection.status || result?.status || 'unknown'}${linkedReason}${linkedUrl}`.slice(0, 1000);
+}
+
+function retryDelayMinutes(job) {
+  const attempt = Math.max(1, Number(job?.attempt_count || 1));
+  return Math.min(60, 2 * (2 ** (attempt - 1)));
+}
+
+async function persistDiscoveryOutcome({
+  repository,
+  sourceUrl,
+  status,
+  reason,
+  allocator,
+  now,
+}) {
+  if (!repository) return { updated: false, warning: '' };
+  try {
+    const cache = await repository.load(now);
+    const updated = recordDiscoveryOutcome(
+      cache,
+      sourceUrl,
+      { status, reason },
+      allocator,
+      now,
+    );
+    await repository.save(updated);
+    return {
+      updated: updated.entries.some((entry) => (
+        entry.source_url === sourceUrl && entry.last_outcome_status === status
+      )),
+      warning: '',
+    };
+  } catch (error) {
+    return { updated: false, warning: safeError(error) };
+  }
 }
 
 export async function runCampaignIntakeWorkerOnce({
@@ -19,11 +69,19 @@ export async function runCampaignIntakeWorkerOnce({
   runtimeConfig,
   projectRoot = process.cwd(),
   store = null,
+  candidateCacheRepository = null,
   workerId = `clipping-campaign-intake-${process.pid}`,
   intake = runSupervisedCampaignIntake,
   now = new Date(),
 } = {}) {
   const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig?.env);
+  const cacheRepository = candidateCacheRepository || (!store
+    ? createDiscoveryCandidateCacheRepository({
+      cacheDirectory: config.discovery_allocator.cache_directory,
+      marketplaceKey: 'content-rewards',
+      projectRoot,
+    })
+    : null);
   const [job] = await campaignStore.claimClippingJobsByType({
     workerId,
     jobTypes: [JOB_TYPE],
@@ -68,6 +126,7 @@ export async function runCampaignIntakeWorkerOnce({
           campaign_url: input.campaign_url,
           search_profile_key: input.search_profile_key,
           persistence: result.persistence || null,
+          inspection: result.inspection || null,
         },
         receipt: {
           intake_status: result.status,
@@ -77,28 +136,89 @@ export async function runCampaignIntakeWorkerOnce({
             || '',
         },
       });
-      return { status: 'completed', job_id: job.id, intake_status: result.status };
+      const cache = await persistDiscoveryOutcome({
+        repository: cacheRepository,
+        sourceUrl: input.campaign_url,
+        status: result.status,
+        reason: result.status,
+        allocator: config.discovery_allocator,
+        now,
+      });
+      return {
+        status: 'completed',
+        job_id: job.id,
+        intake_status: result.status,
+        discovery_cache_updated: cache.updated,
+        ...(cache.warning ? { cache_warning: cache.warning } : {}),
+      };
     }
 
-    if (RETRYABLE_STATUSES.has(result.status) && result.retryable !== false) {
-      const retryAt = new Date(now.getTime() + 2 * 60_000).toISOString();
+    if (RETRYABLE_STATUSES.has(result.status) && result.retryable === true) {
+      const issue = safeInspectionIssue(result);
+      const retryAt = new Date(now.getTime() + retryDelayMinutes(job) * 60_000).toISOString();
       await campaignStore.deferClaimedJob({
         jobId: job.id,
         claimToken: job.claim_token,
         nextRetryAt: retryAt,
-        receipt: { intake_status: result.status, deferred_at: now.toISOString() },
-        error: `Campaign intake deferred after ${result.status}.`,
+        receipt: {
+          intake_status: result.status,
+          deferred_at: now.toISOString(),
+          inspection: result.inspection || null,
+          reason: result.reason || issue,
+        },
+        error: `Campaign intake deferred after ${result.status}: ${issue}`,
       });
-      return { status: 'deferred', job_id: job.id, intake_status: result.status, retry_at: retryAt };
+      const cache = await persistDiscoveryOutcome({
+        repository: cacheRepository,
+        sourceUrl: input.campaign_url,
+        status: 'inspection_blocked',
+        reason: issue,
+        allocator: config.discovery_allocator,
+        now,
+      });
+      return {
+        status: 'deferred',
+        job_id: job.id,
+        intake_status: result.status,
+        retry_at: retryAt,
+        discovery_cache_updated: cache.updated,
+        ...(cache.warning ? { cache_warning: cache.warning } : {}),
+      };
     }
 
+    const issue = safeInspectionIssue(result);
     await campaignStore.markClaimedJobForReview({
       jobId: job.id,
       claimToken: job.claim_token,
-      receipt: { intake_status: result.status, reviewed_at: now.toISOString() },
-      error: `Campaign intake ended in ${result.status}; operator review is required.`,
+      outputRef: {
+        intake_status: result.status,
+        campaign_url: input.campaign_url,
+        search_profile_key: input.search_profile_key,
+        inspection: result.inspection || null,
+      },
+      receipt: {
+        intake_status: result.status,
+        reviewed_at: now.toISOString(),
+        inspection: result.inspection || null,
+        reason: result.reason || issue,
+      },
+      error: `Campaign intake ended in ${result.status}: ${issue}`,
     });
-    return { status: 'review', job_id: job.id, intake_status: result.status };
+    const cache = await persistDiscoveryOutcome({
+      repository: cacheRepository,
+      sourceUrl: input.campaign_url,
+      status: result.status,
+      reason: issue,
+      allocator: config.discovery_allocator,
+      now,
+    });
+    return {
+      status: 'review',
+      job_id: job.id,
+      intake_status: result.status,
+      discovery_cache_updated: cache.updated,
+      ...(cache.warning ? { cache_warning: cache.warning } : {}),
+    };
   } catch (error) {
     await campaignStore.markClaimedJobForReview({
       jobId: job.id,

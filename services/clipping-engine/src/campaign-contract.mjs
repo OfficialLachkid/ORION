@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { evaluateRemainingBudgetReachability } from './campaign-economics-policy.mjs';
 import {
   CampaignAccountRequirementsSchema,
   accountRequirementsAreLegacyUnknown,
@@ -554,6 +555,13 @@ export function evaluateCampaignEligibility({
     supportedPlatforms: supportedDestinations.map((destination) => destination.platform),
   });
   review.push(...payoutReachability.review);
+  const budgetReachability = evaluateRemainingBudgetReachability({
+    remainingBudget: campaign.payout.remaining_budget,
+    budgetTotal: campaign.payout.budget_total,
+    policy: searchProfile.payout_reachability.remaining_budget,
+  });
+  if (budgetReachability.blocker) blockers.push(budgetReachability.blocker);
+  if (budgetReachability.review_reason) review.push(budgetReachability.review_reason);
 
   const accountRequirements = evaluateAccountRequirementsPolicy(
     campaign.account_requirements,
@@ -584,6 +592,7 @@ export function evaluateCampaignEligibility({
     warnings,
     account_requirements: accountRequirements,
     payout_reachability: payoutReachability,
+    budget_reachability: budgetReachability,
     platform_submission_limit: platformSubmissionLimit,
     supported_destinations: supportedDestinations.map((destination) => ({
       platform: destination.platform,
@@ -605,11 +614,11 @@ export function scoreCampaignCandidate({ campaign: input, eligibility }) {
   ].filter((status) => status === 'confirmed').length;
   let score = 25;
   score += Math.min(20, bestRate * 10);
-  score += Math.min(15, Math.log10((campaign.payout.remaining_budget || 0) + 1) * 5);
   score += confirmedRights * 10;
   score += Math.min(10, eligibility.supported_destinations.length * 5);
   if (campaign.distribution.cross_posting === 'allowed') score += 5;
   score += eligibility.payout_reachability?.score_adjustment || 0;
+  score += eligibility.budget_reachability?.score_adjustment || 0;
   score += eligibility.account_requirements?.score_adjustment || 0;
   if (eligibility.status === 'review_required') score -= Math.min(20, eligibility.review.length * 5);
   return Math.max(0, Math.min(100, Math.round(score)));

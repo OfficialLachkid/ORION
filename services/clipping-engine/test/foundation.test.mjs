@@ -24,7 +24,7 @@ const AS_OF = new Date('2026-11-24T12:00:00.000Z');
 test('example config proves profiles are dynamic and disabled by default', async () => {
   const config = await loadClippingEngineConfig();
   assert.equal(config.enabled, false);
-  assert.equal(config.schema_version, '1.10');
+  assert.equal(config.schema_version, '1.11');
   assert.equal(config.media.production_enabled, false);
   assert.deepEqual(
     config.search_profiles.map((profile) => profile.key),
@@ -44,6 +44,13 @@ test('example config proves profiles are dynamic and disabled by default', async
   assert.equal(config.budgets.local_model_batch_size, 3);
   assert.equal(config.discovery_allocator.maximum_cache_entries, 5000);
   assert.equal(config.discovery_allocator.retention_days, 45);
+  assert.equal(config.discovery_allocator.outcome_cooldown_hours.inspection_blocked, 168);
+  assert.deepEqual(config.search_profiles[0].payout_reachability.remaining_budget, {
+    preferred_minimum_amount: 1000,
+    experimental_minimum_amount: 100,
+    preferred_minimum_percent: 25,
+    experimental_minimum_percent: 5,
+  });
   assert.equal(
     config.search_profiles[0].rights.configured_underlying_ip_policy.basis,
     'operator_risk_acceptance',
