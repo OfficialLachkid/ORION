@@ -137,6 +137,59 @@ test('syncPublicationReviewMessage routes scheduled cards into the shared publis
   assert.equal(result.publication.metadata.review_thread_id, '1537491255192453160');
 });
 
+test('syncPublicationReviewMessage only force-routes a published card for bounded repair', async () => {
+  const publication = {
+    id: 'publication-published-repair',
+    video_id: 'video-1',
+    status: 'published',
+    published_at: '2026-12-21T08:00:00.000Z',
+    metadata: {
+      workflow_state: 'published',
+      review_thread_id: 'review-thread-1',
+      review_message_id: 'review-message-1',
+      render_path: 'data/runtime/product-video-agent/poke-quizz/review.mp4',
+    },
+  };
+  const sendCalls = [];
+  const store = {
+    async updatePublication(_id, patch) {
+      return {
+        ...publication,
+        metadata: {
+          ...publication.metadata,
+          ...patch.metadata,
+        },
+      };
+    },
+  };
+  const dependencies = {
+    runtimeConfig: buildRuntimeConfig(),
+    store,
+    publication,
+    videoRow: buildVideoRow(),
+    channelProfile: buildChannelProfile(),
+    channelSelector: 'poke-guess-youtube',
+    editDiscordChannelMessageImpl: async () => ({ posted: true }),
+    sendDiscordChannelMessageImpl: async (_config, channelId) => {
+      sendCalls.push(channelId);
+      return { posted: true, messageId: 'queue-message-repair', channelId };
+    },
+    deleteDiscordChannelMessageImpl: async () => ({ posted: true, deleted: true }),
+  };
+
+  const normalResult = await syncPublicationReviewMessage(dependencies);
+  assert.equal(normalResult.moved, false);
+  assert.equal(sendCalls.length, 0);
+
+  const repairResult = await syncPublicationReviewMessage({
+    ...dependencies,
+    forcePublishQueueRouteForRepair: true,
+  });
+  assert.equal(repairResult.moved, true);
+  assert.equal(repairResult.routeAction, 'to_publish_queue');
+  assert.deepEqual(sendCalls, ['1537491255192453160']);
+});
+
 test('syncPublicationReviewMessage returns actionable cards from the publish queue back to the review thread', async () => {
   const sendCalls = [];
   const publication = {

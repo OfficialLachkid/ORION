@@ -1564,6 +1564,63 @@ test('scheduled reconciliation compares canonical instants instead of timestamp 
   assert.equal(store.updateCalls.length, 0);
 });
 
+test('scheduled reconciliation repairs a missing Discord route even when YouTube lookup fails', async () => {
+  const publication = {
+    id: 'pub-route-convergence',
+    video_id: 'video-route-convergence',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    status: 'scheduled',
+    visibility: 'private',
+    external_id: 'yt-route-convergence',
+    scheduled_for: '2026-12-28T07:00:00.000Z',
+    metadata: {
+      workflow_state: 'scheduled',
+      review_thread_id: 'review-thread-1',
+      review_message_id: 'review-message-1',
+    },
+  };
+  const store = createStore(publication, { id: publication.video_id });
+  const syncCalls = [];
+  const reconciled = await reconcileScheduledPublications({
+    publications: [publication],
+    store,
+    runtimeConfig: {
+      channelIds: { publishQueueAllChannels: 'publish-queue-thread' },
+    },
+    channelProfile,
+    channelSelector: 'poke-quizz-youtube',
+    asOf: '2026-12-21T06:55:00.000Z',
+    fetchYoutubeStatus: async () => {
+      throw new Error('youtube unavailable');
+    },
+    syncPublicationReviewImpl: async ({ publication: current }) => {
+      syncCalls.push(current.id);
+      return {
+        publication: {
+          ...current,
+          metadata: {
+            ...current.metadata,
+            review_thread_id: 'publish-queue-thread',
+            review_message_id: 'queue-message-1',
+            publish_queue_thread_id: 'publish-queue-thread',
+            publish_queue_message_id: 'queue-message-1',
+          },
+        },
+        moved: true,
+        routeAction: 'to_publish_queue',
+      };
+    },
+  });
+
+  assert.deepEqual(syncCalls, [publication.id]);
+  assert.deepEqual(reconciled.results.map((result) => result.action), [
+    'discord_route_reconcile',
+    'queue_reconcile',
+  ]);
+  assert.equal(reconciled.results[1].reason, 'status_lookup_failed');
+});
+
 test('fast and historical reconciliation candidate sets stay bounded', () => {
   const asOf = '2026-12-21T08:00:00.000Z';
   const scheduled = [
@@ -1575,10 +1632,23 @@ test('fast and historical reconciliation candidate sets stay bounded', () => {
       scheduled_for: '2026-12-24T12:00:00.000Z',
       metadata: { youtube_missing_observation_state: 'pending' },
     },
+    {
+      id: 'far-missing-discord-route',
+      external_id: 'yt-far-missing-discord-route',
+      scheduled_for: '2026-12-24T12:00:00.000Z',
+      metadata: {
+        review_thread_id: 'review-thread-1',
+        review_message_id: 'review-message-1',
+      },
+    },
   ];
   assert.deepEqual(
-    selectFastScheduledReconciliationCandidates(scheduled, asOf).map((row) => row.id),
-    ['near', 'missing-confirmation'],
+    selectFastScheduledReconciliationCandidates(
+      scheduled,
+      asOf,
+      'publish-queue-thread',
+    ).map((row) => row.id),
+    ['near', 'missing-confirmation', 'far-missing-discord-route'],
   );
 
   const published = Array.from({ length: 60 }, (_unused, index) => ({

@@ -303,6 +303,7 @@ export async function syncPublicationReviewMessage({
   generationDurationMinutes = null,
   asOf = new Date().toISOString(),
   verificationIntervalMs = DEFAULT_DISCORD_VERIFICATION_INTERVAL_MS,
+  forcePublishQueueRouteForRepair = false,
   editDiscordChannelMessageImpl = editDiscordChannelMessage,
   sendDiscordChannelMessageImpl = sendDiscordChannelMessage,
   deleteDiscordChannelMessageImpl = deleteDiscordChannelMessage,
@@ -340,7 +341,7 @@ export async function syncPublicationReviewMessage({
     queueThreadId,
   );
   const workflowState = normalizeWorkflowState(publication);
-  const shouldRouteToQueue = workflowState === 'scheduled'
+  const shouldRouteToQueue = (workflowState === 'scheduled' || forcePublishQueueRouteForRepair === true)
     && Boolean(queueThreadId)
     && currentThreadId !== queueThreadId;
   const shouldRouteBackToReview = isActionableReviewPublication(publication)
@@ -531,4 +532,19 @@ export async function syncPublicationReviewMessage({
     reviewTask: finalReview.reviewTask,
     payload: finalReview.payload,
   };
+}
+
+export function publicationNeedsPublishQueueRoute(publication = {}, queueThreadId = '') {
+  const metadata = publication?.metadata || {};
+  const currentThreadId = String(metadata.review_thread_id || '').trim();
+  const currentMessageId = String(metadata.review_message_id || '').trim();
+  if (!currentThreadId || !currentMessageId) return false;
+
+  const boundThreadId = String(metadata.publish_queue_thread_id || '').trim();
+  const boundMessageId = String(metadata.publish_queue_message_id || '').trim();
+  const expectedThreadId = String(queueThreadId || boundThreadId).trim();
+  if (!expectedThreadId) return false;
+  return currentThreadId !== expectedThreadId
+    || boundThreadId !== expectedThreadId
+    || boundMessageId !== currentMessageId;
 }
