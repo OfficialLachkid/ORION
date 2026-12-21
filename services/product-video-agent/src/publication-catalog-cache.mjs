@@ -42,6 +42,7 @@ export async function loadCachedChannelPublications(options = {}) {
       purpose: options.purpose || '',
     }),
     asOf: options.asOf,
+    fullRefreshMs: options.fullRefreshMs,
     allowStaleOnError: true,
     includeRow,
     onStale: options.onStale,

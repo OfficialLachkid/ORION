@@ -423,6 +423,38 @@ test('runVideoPublicationScheduler reconciliation-only mode skips previews and r
   assert.deepEqual(result.execution_errors, []);
 });
 
+test('runVideoPublicationScheduler historical audit runs only the bounded YouTube audit phase', async () => {
+  const executionCalls = [];
+  let socialExecutionCallCount = 0;
+  const result = await runVideoPublicationScheduler({
+    channels: 'services/product-video-agent/publication-channels.example.json',
+    'as-of': '2026-12-21T06:30:00.000Z',
+    'historical-audit': true,
+  }, {
+    runtimeConfig: { env: {} },
+    loadPublicationChannelProfiles: async () => [activeChannelProfile],
+    loadQueuedPublications: async () => [previewPending, previewApproved],
+    executePublicationPhase: async (phase) => {
+      executionCalls.push(phase);
+      return [{ action: 'historical_audit' }];
+    },
+    executeSocialPublicationPhase: async () => {
+      socialExecutionCallCount += 1;
+      return [];
+    },
+  });
+
+  assert.equal(executionCalls.length, 1);
+  assert.equal(executionCalls[0].historicalAudit, true);
+  assert.equal(executionCalls[0].scheduleApproved, false);
+  assert.equal(executionCalls[0].reconcileOnly, false);
+  assert.equal(socialExecutionCallCount, 0);
+  assert.deepEqual(result.execution_results[0].preview_upload_results, []);
+  assert.deepEqual(result.execution_results[0].schedule_update_results, [
+    { action: 'historical_audit' },
+  ]);
+});
+
 test('runVideoPublicationScheduler reports social failures without discarding YouTube results', async () => {
   const result = await runVideoPublicationScheduler({
     channels: 'services/product-video-agent/publication-channels.example.json',

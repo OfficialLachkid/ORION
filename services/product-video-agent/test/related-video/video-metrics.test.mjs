@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { buildVideoMetricsMap } from '../../src/related-video/video-metrics.mjs';
 
 function makePublication(overrides = {}) {
@@ -110,4 +113,41 @@ test('buildVideoMetricsMap considers a row published when metadata.workflow_stat
   ]);
   assert.deepEqual(fetchedIds, ['pub-legacy']);
   assert.deepEqual(map, { 'pub-legacy': { views: 42 } });
+});
+
+test('buildVideoMetricsMap reuses its durable cache and fetches only incremental analytics', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'orion-related-video-metrics-'));
+  const cachePath = join(directory, 'metrics.json');
+  const calls = [];
+  const store = {
+    async fetchAnalyticsSnapshotsByPublicationIds(ids, options) {
+      calls.push({ ids, options });
+      if (options.capturedAfter) return [];
+      return [{
+        publication_id: 'pub-cache',
+        captured_at: '2026-12-20T08:00:00.000Z',
+        metrics: { views: 321 },
+      }];
+    },
+  };
+
+  try {
+    const first = await buildVideoMetricsMap(store, [makePublication({ id: 'pub-cache' })], {
+      cachePath,
+      scope: 'youtube_shorts:poke-quizz-youtube',
+      asOf: '2026-12-20T09:00:00.000Z',
+    });
+    const second = await buildVideoMetricsMap(store, [makePublication({ id: 'pub-cache' })], {
+      cachePath,
+      scope: 'youtube_shorts:poke-quizz-youtube',
+      asOf: '2026-12-20T10:00:00.000Z',
+    });
+
+    assert.deepEqual(first, { 'pub-cache': { views: 321 } });
+    assert.deepEqual(second, first);
+    assert.equal(calls.length, 2);
+    assert.equal(Boolean(calls[1].options.capturedAfter), true);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

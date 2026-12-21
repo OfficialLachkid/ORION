@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   resolvePublicationReviewTemplateRuntime,
   resolvePublishQueueThreadId,
+  buildDiscordReviewPayloadFingerprint,
   syncPublicationReviewMessage,
 } from '../src/publication-review-message-sync.mjs';
 
@@ -119,8 +120,7 @@ test('syncPublicationReviewMessage routes scheduled cards into the shared publis
     },
   });
 
-  assert.equal(editCalls.length, 1);
-  assert.equal(editCalls[0].channelId, 'review-thread-1');
+  assert.equal(editCalls.length, 0, 'route moves should post the final card without editing the old copy first');
   assert.equal(sendCalls.length, 1);
   assert.equal(sendCalls[0].channelId, '1537491255192453160');
   assert.equal(updateCalls.length, 1);
@@ -195,4 +195,92 @@ test('syncPublicationReviewMessage returns actionable cards from the publish que
   assert.equal(result.routeAction, 'back_to_review');
   assert.equal(result.publication.metadata.review_thread_id, 'review-thread-2');
   assert.equal(result.publication.metadata.review_message_id, 'review-message-2b');
+});
+
+test('syncPublicationReviewMessage skips an unchanged, recently verified payload', async () => {
+  const publication = {
+    id: 'publication-unchanged',
+    video_id: 'video-1',
+    status: 'published',
+    created_at: '2026-12-20T08:00:00.000Z',
+    metadata: {
+      workflow_state: 'published',
+      review_thread_id: 'review-thread-1',
+      review_message_id: 'review-message-1',
+      render_path: 'data/runtime/product-video-agent/poke-quizz/review.mp4',
+    },
+  };
+  const { payload } = await import('../src/publication-review-message-sync.mjs').then((module) => (
+    module.buildPublicationReviewTaskAndPayload({
+      publication,
+      videoRow: buildVideoRow(),
+      channelProfile: buildChannelProfile(),
+      channelSelector: 'poke-guess-youtube',
+    })
+  ));
+  publication.metadata.discord_review_sync = {
+    payload_sha256: buildDiscordReviewPayloadFingerprint(payload, 'review-thread-1'),
+    thread_id: 'review-thread-1',
+    message_id: 'review-message-1',
+    synced_at: '2026-12-21T08:00:00.000Z',
+    verified_at: '2026-12-21T08:00:00.000Z',
+  };
+  let editCalls = 0;
+  const result = await syncPublicationReviewMessage({
+    runtimeConfig: buildRuntimeConfig(),
+    publication,
+    videoRow: buildVideoRow(),
+    channelProfile: buildChannelProfile(),
+    channelSelector: 'poke-guess-youtube',
+    asOf: '2026-12-21T08:05:00.000Z',
+    editDiscordChannelMessageImpl: async () => {
+      editCalls += 1;
+      return { posted: true };
+    },
+  });
+
+  assert.equal(editCalls, 0);
+  assert.equal(result.updated, false);
+  assert.equal(result.routeAction, 'unchanged');
+});
+
+test('syncPublicationReviewMessage recreates a deleted Discord card and stores its new receipt', async () => {
+  const publication = {
+    id: 'publication-recreate',
+    video_id: 'video-1',
+    status: 'published',
+    created_at: '2026-12-20T08:00:00.000Z',
+    metadata: {
+      workflow_state: 'published',
+      review_thread_id: 'review-thread-1',
+      review_message_id: 'missing-message',
+      render_path: 'data/runtime/product-video-agent/poke-quizz/review.mp4',
+    },
+  };
+  const updateCalls = [];
+  const result = await syncPublicationReviewMessage({
+    runtimeConfig: buildRuntimeConfig(),
+    store: {
+      async updatePublication(id, patch) {
+        updateCalls.push({ id, patch });
+        return { ...publication, metadata: patch.metadata };
+      },
+    },
+    publication,
+    videoRow: buildVideoRow(),
+    channelProfile: buildChannelProfile(),
+    channelSelector: 'poke-guess-youtube',
+    asOf: '2026-12-21T08:05:00.000Z',
+    editDiscordChannelMessageImpl: async () => ({ posted: false, reason: 'discord_api_404' }),
+    sendDiscordChannelMessageImpl: async () => ({
+      posted: true,
+      messageId: 'replacement-message',
+      channelId: 'review-thread-1',
+    }),
+  });
+
+  assert.equal(result.routeAction, 'recreated');
+  assert.equal(result.publication.metadata.review_message_id, 'replacement-message');
+  assert.equal(result.publication.metadata.discord_review_sync.message_id, 'replacement-message');
+  assert.equal(updateCalls.length, 1);
 });

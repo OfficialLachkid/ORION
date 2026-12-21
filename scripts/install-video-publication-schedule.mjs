@@ -12,11 +12,13 @@ import { loadPublicationChannelProfiles } from '../services/product-video-agent/
 
 export const PLIST_LABEL = 'io.vbj.orion.video-publication-scheduler';
 export const RECONCILE_PLIST_LABEL = 'io.vbj.orion.video-publication-reconciler';
+export const HISTORICAL_AUDIT_PLIST_LABEL = 'io.vbj.orion.video-publication-historical-audit';
 export const STORY_CONTINUATION_PLIST_LABEL = 'io.vbj.orion.instagram-story-continuation';
 export const DEFAULT_SCHEDULE_MINUTE = 0;
 export const DEFAULT_RECONCILE_DELAY_MINUTES = 5;
 export const DEFAULT_RECONCILE_DELAYS_MINUTES = [5, 15];
 export const DEFAULT_STORY_CONTINUATION_DELAY_MINUTES = 20;
+export const DEFAULT_HISTORICAL_AUDIT_SCHEDULE = Object.freeze([{ hour: 6, minute: 30 }]);
 
 function getArgValue(flag) {
   const index = process.argv.indexOf(flag);
@@ -167,6 +169,7 @@ export function buildPlistContent({
   stderrPath,
   scheduleEntries,
   reconcileOnly = false,
+  historicalAudit = false,
 }) {
   const entries = scheduleEntries.map(({ hour, minute }) => [
     '  <dict>',
@@ -177,9 +180,11 @@ export function buildPlistContent({
     '  </dict>',
   ].join('\n')).join('\n');
 
-  const extraArguments = reconcileOnly
-    ? '    <string>--reconcile-only</string>\n'
-    : '';
+  const extraArguments = [
+    ...(reconcileOnly ? ['    <string>--reconcile-only</string>'] : []),
+    ...(historicalAudit ? ['    <string>--historical-audit</string>'] : []),
+  ].join('\n');
+  const formattedExtraArguments = extraArguments ? `${extraArguments}\n` : '';
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -193,7 +198,7 @@ export function buildPlistContent({
   <array>
     <string>${nodePath}</string>
     <string>${scriptPath}</string>
-${extraArguments}  </array>
+${formattedExtraArguments}  </array>
   <key>StartCalendarInterval</key>
   <array>
 ${entries}
@@ -222,7 +227,7 @@ async function main() {
     process.stdout.write([
       'Usage: node scripts/install-video-publication-schedule.mjs [--channels <path>] [--reconcile-delay-minutes 5,15] [--story-continuation-delay-minutes 20] [--no-load]',
       '',
-      'Writes and loads the publication scheduler plus lightweight reconciliation and Story continuation LaunchAgents.',
+      'Writes and loads publication, fast reconciliation, daily historical audit, and Story continuation LaunchAgents.',
       'Publication times come from active channel schedule_slots; reconciliation retries at configured delays.',
       'Story continuation runs only for active profiles with Instagram Story publishing enabled.',
       'Use --hours and --minute only when an explicit temporary schedule override is required.',
@@ -271,6 +276,10 @@ async function main() {
   const launchAgentsDir = resolve(homedir(), 'Library', 'LaunchAgents');
   const plistPath = resolve(launchAgentsDir, `${PLIST_LABEL}.plist`);
   const reconcilePlistPath = resolve(launchAgentsDir, `${RECONCILE_PLIST_LABEL}.plist`);
+  const historicalAuditPlistPath = resolve(
+    launchAgentsDir,
+    `${HISTORICAL_AUDIT_PLIST_LABEL}.plist`,
+  );
   const storyContinuationPlistPath = resolve(
     launchAgentsDir,
     `${STORY_CONTINUATION_PLIST_LABEL}.plist`,
@@ -279,6 +288,14 @@ async function main() {
   const stderrPath = resolve(config.runtimePaths.logDir, 'video-publication.schedule.stderr.log');
   const reconcileStdoutPath = resolve(config.runtimePaths.logDir, 'video-publication.reconcile.stdout.log');
   const reconcileStderrPath = resolve(config.runtimePaths.logDir, 'video-publication.reconcile.stderr.log');
+  const historicalAuditStdoutPath = resolve(
+    config.runtimePaths.logDir,
+    'video-publication.historical-audit.stdout.log',
+  );
+  const historicalAuditStderrPath = resolve(
+    config.runtimePaths.logDir,
+    'video-publication.historical-audit.stderr.log',
+  );
   const storyContinuationStdoutPath = resolve(
     config.runtimePaths.logDir,
     'instagram-story.continuation.stdout.log',
@@ -322,6 +339,16 @@ async function main() {
     scheduleEntries: reconcileScheduleEntries,
     reconcileOnly: true,
   }), 'utf8');
+  writeFileSync(historicalAuditPlistPath, buildPlistContent({
+    label: HISTORICAL_AUDIT_PLIST_LABEL,
+    nodePath,
+    scriptPath,
+    workingDirectory: projectRoot,
+    stdoutPath: historicalAuditStdoutPath,
+    stderrPath: historicalAuditStderrPath,
+    scheduleEntries: DEFAULT_HISTORICAL_AUDIT_SCHEDULE,
+    historicalAudit: true,
+  }), 'utf8');
   if (storyContinuationScheduleEntries.length > 0) {
     writeFileSync(storyContinuationPlistPath, buildPlistContent({
       label: STORY_CONTINUATION_PLIST_LABEL,
@@ -337,6 +364,7 @@ async function main() {
   if (shouldLoad) {
     loadLaunchAgent(plistPath);
     loadLaunchAgent(reconcilePlistPath);
+    loadLaunchAgent(historicalAuditPlistPath);
     if (storyContinuationScheduleEntries.length > 0) {
       loadLaunchAgent(storyContinuationPlistPath);
     }
@@ -346,12 +374,14 @@ async function main() {
     `Installed ${basename(plistPath)}.`,
     `Schedule: ${formatScheduleEntries(scheduleEntries)} local time.`,
     `Reconciliation (+${reconcileDelayMinutes.join(', +')}m): ${formatScheduleEntries(reconcileScheduleEntries)} local time.`,
+    `Historical audit: ${formatScheduleEntries(DEFAULT_HISTORICAL_AUDIT_SCHEDULE)} local time.`,
     storyContinuationScheduleEntries.length > 0
       ? `Story continuation (+${storyContinuationDelayMinutes}m): ${formatScheduleEntries(storyContinuationScheduleEntries)} local time.`
       : 'Story continuation: disabled because no active profile has Instagram Story publishing enabled.',
     `Load state: ${shouldLoad ? 'loaded' : 'written only'}.`,
     `Plist: ${plistPath}`,
     `Reconciliation plist: ${reconcilePlistPath}`,
+    `Historical audit plist: ${historicalAuditPlistPath}`,
     storyContinuationScheduleEntries.length > 0
       ? `Story continuation plist: ${storyContinuationPlistPath}`
       : '',
@@ -359,6 +389,8 @@ async function main() {
     `Stderr: ${stderrPath}`,
     `Reconciliation stdout: ${reconcileStdoutPath}`,
     `Reconciliation stderr: ${reconcileStderrPath}`,
+    `Historical audit stdout: ${historicalAuditStdoutPath}`,
+    `Historical audit stderr: ${historicalAuditStderrPath}`,
     storyContinuationScheduleEntries.length > 0
       ? `Story continuation stdout: ${storyContinuationStdoutPath}`
       : '',

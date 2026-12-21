@@ -259,6 +259,7 @@ async function executePublicationPhase({
   asOf,
   scheduleApproved = false,
   reconcileOnly = false,
+  historicalAudit = false,
   publicationSnapshotPath = '',
 }, options = {}) {
   const runProcess = options.runProcess || runLocalProcess;
@@ -278,6 +279,9 @@ async function executePublicationPhase({
     args.push('--reconcile-only');
   } else if (scheduleApproved) {
     args.push('--schedule-approved');
+  }
+  if (historicalAudit) {
+    args.push('--historical-audit');
   }
   if (publicationSnapshotPath) {
     args.push('--publications-snapshot', publicationSnapshotPath);
@@ -353,6 +357,7 @@ export async function runVideoPublicationScheduler(options = {}, dependencies = 
   const asOf = getStringOption(options, 'as-of', new Date().toISOString());
   const planOnly = getBooleanOption(options, 'plan-only', false);
   const reconcileOnly = getBooleanOption(options, 'reconcile-only', false);
+  const historicalAudit = getBooleanOption(options, 'historical-audit', false);
   const runtimeConfig = dependencies.runtimeConfig || loadRuntimeConfig();
   const loadProfiles = dependencies.loadPublicationChannelProfiles || loadPublicationChannelProfiles;
   const loadPublications = dependencies.loadRuntimePublications
@@ -428,8 +433,9 @@ export async function runVideoPublicationScheduler(options = {}, dependencies = 
             channelSelector: profile.account_key,
             channelsPath,
             asOf,
-            scheduleApproved: !reconcileOnly,
+            scheduleApproved: !reconcileOnly && !historicalAudit,
             reconcileOnly,
+            historicalAudit,
             publicationSnapshotPath: publicationSnapshot.path,
           }, phaseOptions);
         } catch (error) {
@@ -442,7 +448,7 @@ export async function runVideoPublicationScheduler(options = {}, dependencies = 
         }
       }
 
-      if (!reconcileOnly) {
+      if (!reconcileOnly && !historicalAudit) {
         for (let index = 0; index < activeProfiles.length; index += 1) {
           const profile = activeProfiles[index];
           const result = executionResults[index];
@@ -472,21 +478,23 @@ export async function runVideoPublicationScheduler(options = {}, dependencies = 
           + `${result.schedule_update_results.length} schedule/reconciliation update(s).`
         );
       }
-      try {
-        socialPublicationResults = await executeSocialPhase({
-          asOf,
-        }, {
-          runProcess: dependencies.runProcess,
-          executable: dependencies.executable,
-          scriptPath: dependencies.socialScriptPath,
-        });
-        printInfo(`Processed ${socialPublicationResults.length} social publication task(s).`);
-      } catch (error) {
-        executionErrors.push({
-          channel: 'social',
-          phase: 'social_publication',
-          error: String(error?.message || error),
-        });
+      if (!historicalAudit) {
+        try {
+          socialPublicationResults = await executeSocialPhase({
+            asOf,
+          }, {
+            runProcess: dependencies.runProcess,
+            executable: dependencies.executable,
+            scriptPath: dependencies.socialScriptPath,
+          });
+          printInfo(`Processed ${socialPublicationResults.length} social publication task(s).`);
+        } catch (error) {
+          executionErrors.push({
+            channel: 'social',
+            phase: 'social_publication',
+            error: String(error?.message || error),
+          });
+        }
       }
     } finally {
       await publicationSnapshot.cleanup();
@@ -514,6 +522,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
       '  --as-of <ISO>       Deterministic timestamp for queue planning.',
       '  --plan-only         Build the queue plan without executing uploads or schedule updates.',
       '  --reconcile-only    Reconcile YouTube/comments and refresh queue cards; skip preview uploads.',
+      '  --historical-audit   Run only the bounded daily YouTube visibility/deletion audit.',
     ]);
     process.exit(0);
   }

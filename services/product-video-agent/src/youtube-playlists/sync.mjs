@@ -299,6 +299,28 @@ function summaryAlreadyVerified(publication, targets, config) {
     );
 }
 
+function comparableSummary(summary = {}) {
+  const { updated_at: _updatedAt, verified_at: _verifiedAt, ...stable } = summary || {};
+  return stable;
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function summariesEqual(left = {}, right = {}) {
+  return canonicalJson(comparableSummary(left)) === canonicalJson(comparableSummary(right));
+}
+
 export async function syncYoutubePlaylistState({
   store,
   publication,
@@ -383,6 +405,18 @@ export async function syncYoutubePlaylistState({
   }
 
   const summary = buildSummary(assignments, targets, config, asOf, publication);
+  const currentSummary = publication?.metadata?.youtube_playlists || {};
+  if (summariesEqual(currentSummary, summary)) {
+    return {
+      publication,
+      updated: false,
+      status: currentSummary.status || summary.status,
+      reason: currentSummary.status === 'verified'
+        ? 'already_verified'
+        : 'playlist_assignments_unchanged',
+      summary: currentSummary,
+    };
+  }
   await store.setYoutubePlaylistSummary(publication.id, summary);
   return {
     publication: {
