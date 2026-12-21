@@ -655,3 +655,57 @@ test('system prompt steers the LLM away from rainbow palettes and hex-code outli
   assert.match(systemMessage, /theme-appropriate hues|material tones|rainbow of pure saturated primaries/u);
   assert.match(systemMessage, /outline and lighting .* must be prose|never be hex color codes/u);
 });
+
+test('adapter rejects a new_product proposal whose concept already matches a shipped pack', async () => {
+  // The 16x16 fantasy icons cluster kept firing nightly after orion-001
+  // was approved, and the LLM re-proposed the same pack because
+  // existing_products was a hint, not a constraint. Two shared concept
+  // tokens now triggers rejection and the repair loop asks the LLM
+  // either to pick a differentiated concept or to extend the slug.
+  const rec = recommendation();
+  // Match existing fantasy-effects theme on multiple tokens.
+  rec.opportunity.theme = 'original fantasy combat effects';
+  rec.opportunity.title = 'Original Pixel Fantasy Combat Effects Pack';
+  await assert.rejects(generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [
+      { slug: 'fantasy-combat-effects-pack', title: 'Fantasy Combat Effects Pack', theme: 'fantasy combat effects', product_type: 'effects pack' },
+    ],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(rec) },
+    }), { status: 200 }),
+  }), /already exists in the archive/u);
+});
+
+test('adapter accepts a new_product proposal whose concept differs from every shipped pack', async () => {
+  // Only one weak overlap (common stems) is below the 2-token threshold;
+  // the proposal is genuinely new and must pass.
+  const rec = recommendation();
+  const result = await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [
+      { slug: 'cozy-village-tileset', title: 'Cozy Village Tileset', theme: 'cozy farm village', product_type: 'tileset' },
+    ],
+    fetchImpl: async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(rec) },
+    }), { status: 200 }),
+  });
+  assert.equal(result.opportunity.title, 'Original Pixel Effects Pack');
+});
+
+test('system prompt tells the LLM not to re-propose concepts already in existing_products', async () => {
+  let systemMessage = '';
+  await generateResearchRecommendation({
+    report: { status: 'eligible_for_local_analysis', snapshot_count: 2, evidence: evidence() },
+    model: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.1:8b', timeout_ms: 1000 },
+    existingProducts: [],
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      systemMessage = body.messages[0].content;
+      return new Response(JSON.stringify({ message: { content: JSON.stringify(recommendation()) } }), { status: 200 });
+    },
+  });
+  assert.match(systemMessage, /already in the supplied existing_products list|do not propose it again as a new_product/u);
+});
