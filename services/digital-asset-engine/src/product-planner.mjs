@@ -3,6 +3,48 @@ import { resolveAssetRecipe } from './asset-recipe-registry.mjs';
 import { applyInitialReleasePricingPolicy } from './pricing-policy.mjs';
 import { ProductSpecificationSchema } from './schemas.mjs';
 
+// Defense-in-depth sanity check at plan time. The research adapter is the
+// first gate, but opportunities can also arrive from fixtures or hand-edits.
+// If garbage style fields slip through, 40 minutes of generation will burn
+// before anyone sees the red card — fail fast instead.
+const HEX_ONLY_PATTERN = /^\s*#?[0-9a-fA-F]{3,8}\s*$/u;
+const MAX_SATURATED_PRIMARIES = 2;
+
+function isPureSaturatedPrimary(hex) {
+  const match = /^#?([0-9a-fA-F]{6})$/u.exec(String(hex || '').trim());
+  if (!match) return false;
+  const r = parseInt(match[1].slice(0, 2), 16);
+  const g = parseInt(match[1].slice(2, 4), 16);
+  const b = parseInt(match[1].slice(4, 6), 16);
+  if (![r, g, b].every((channel) => channel === 0 || channel === 255)) return false;
+  return !(r === g && g === b);
+}
+
+function assertStyleSpecSanity(opportunity) {
+  const generation = opportunity.generation || {};
+  const outline = String(generation.outline || '').trim();
+  const lighting = String(generation.lighting || '').trim();
+  if (HEX_ONLY_PATTERN.test(outline)) {
+    throw new Error(
+      `Opportunity ${opportunity.opportunity_id} has outline="${outline}" which is a hex code; `
+      + 'outline must describe the aesthetic in prose (e.g. "thin 1px dark outline").',
+    );
+  }
+  if (HEX_ONLY_PATTERN.test(lighting)) {
+    throw new Error(
+      `Opportunity ${opportunity.opportunity_id} has lighting="${lighting}" which is a hex code; `
+      + 'lighting must describe the aesthetic in prose (e.g. "flat top-down lighting, no shadows").',
+    );
+  }
+  const saturatedPrimaries = (generation.palette || []).filter(isPureSaturatedPrimary);
+  if (saturatedPrimaries.length > MAX_SATURATED_PRIMARIES) {
+    throw new Error(
+      `Opportunity ${opportunity.opportunity_id} palette contains ${saturatedPrimaries.length} pure saturated primaries `
+      + `(${saturatedPrimaries.join(', ')}); choose theme-appropriate hues instead of a rainbow placeholder.`,
+    );
+  }
+}
+
 export function slugify(value) {
   return value
     .normalize('NFKD')
@@ -33,6 +75,7 @@ export function createProductSpecification(validation, config, options = {}) {
     throw new Error(`Opportunity ${validation.opportunity.opportunity_id} failed: ${validation.failures.join(', ')}.`);
   }
   const opportunity = validation.opportunity;
+  assertStyleSpecSanity(opportunity);
   const now = options.now || validation.validated_at;
   const slug = slugify(opportunity.title);
   const productId = createStableId('asset-product', {
