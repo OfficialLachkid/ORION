@@ -181,6 +181,48 @@ test('syncYoutubeAutoCommentState marks scheduled videos as pending until public
   assert.equal(store.current().metadata.youtube_auto_comment.video_id, 'yt-scheduled');
 });
 
+test('syncYoutubeAutoCommentState does not rewrite an unchanged scheduled pending receipt', async () => {
+  const pendingSince = '2026-08-21T11:00:00.000Z';
+  const publication = {
+    id: 'pub-scheduled-stable',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    external_id: 'yt-scheduled-stable',
+    status: 'scheduled',
+    visibility: 'private',
+    scheduled_for: '2026-08-21T12:00:00.000Z',
+    metadata: {
+      workflow_state: 'scheduled',
+      template_id: 'pokemon.type-quiz.v1',
+      youtube_auto_comment: {
+        enabled: true,
+        status: 'pending',
+        reason: 'waiting_for_scheduled_publication',
+        attempt_count: 0,
+        max_attempts: 3,
+        pending_since: pendingSince,
+        updated_at: pendingSince,
+        channel_account_key: 'poke-quizz-youtube',
+        template_id: 'pokemon.type-quiz.v1',
+        video_id: 'yt-scheduled-stable',
+      },
+    },
+  };
+  const store = createStore(publication);
+  const result = await syncYoutubeAutoCommentState({
+    store,
+    publication,
+    channelProfile: createChannelProfile(),
+    clientConfig: {},
+    refreshToken: 'refresh-token',
+    asOf: '2026-08-21T11:05:00.000Z',
+  });
+
+  assert.equal(result.updated, false);
+  assert.equal(store.updateCalls.length, 0);
+  assert.equal(result.publication.metadata.youtube_auto_comment.pending_since, pendingSince);
+});
+
 test('syncYoutubeAutoCommentState posts a top-level comment once the video is public', async () => {
   const publication = {
     id: 'pub-public',

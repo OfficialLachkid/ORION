@@ -49,9 +49,25 @@ export const RECONCILIATION_RUNTIME_PUBLICATION_SELECT = [
   'updated_at',
   'workflow_state:metadata->>workflow_state',
   'youtube_auto_comment_status:metadata->youtube_auto_comment->>status',
+  'youtube_auto_comment_reason:metadata->youtube_auto_comment->>reason',
+  'youtube_auto_comment_attempt_count:metadata->youtube_auto_comment->attempt_count',
+  'youtube_auto_comment_max_attempts:metadata->youtube_auto_comment->max_attempts',
+  'youtube_auto_comment_variant_id:metadata->youtube_auto_comment->>variant_id',
+  'youtube_auto_comment_text:metadata->youtube_auto_comment->>text',
   'youtube_auto_comment_comment_id:metadata->youtube_auto_comment->>comment_id',
+  'youtube_auto_comment_comment_url:metadata->youtube_auto_comment->>comment_url',
+  'youtube_auto_comment_posted_at:metadata->youtube_auto_comment->>posted_at',
+  'youtube_auto_comment_last_attempted_at:metadata->youtube_auto_comment->>last_attempted_at',
+  'youtube_auto_comment_last_error:metadata->youtube_auto_comment->>last_error',
+  'youtube_auto_comment_pending_since:metadata->youtube_auto_comment->>pending_since',
+  'youtube_auto_comment_updated_at:metadata->youtube_auto_comment->>updated_at',
+  'youtube_auto_comment_template_id:metadata->youtube_auto_comment->>template_id',
+  'youtube_auto_comment_channel_account_key:metadata->youtube_auto_comment->>channel_account_key',
+  'youtube_auto_comment_video_id:metadata->youtube_auto_comment->>video_id',
+  'youtube_auto_comment_enabled:metadata->youtube_auto_comment->enabled',
   'content_surface:metadata->>content_surface',
   'template_id:metadata->>template_id',
+  'auto_comment_enabled:metadata->publication_policy->>auto_comment_enabled',
   'playlist_enabled:metadata->publication_policy->>playlist_enabled',
   'playlist_template_key:metadata->playlist_classification->>template_key',
   'playlist_template_title:metadata->playlist_classification->>template_title',
@@ -70,6 +86,12 @@ export const RECONCILIATION_RUNTIME_PUBLICATION_SELECT = [
   'youtube_missing_observation_count:metadata->youtube_missing_observation_count',
   'youtube_missing_observation_state:metadata->>youtube_missing_observation_state',
   'youtube_missing_confirmed_at:metadata->>youtube_missing_confirmed_at',
+  'published_state_reconciled_at:metadata->>published_state_reconciled_at',
+  'discord_review_payload_sha256:metadata->discord_review_sync->>payload_sha256',
+  'discord_review_thread_id:metadata->discord_review_sync->>thread_id',
+  'discord_review_message_id:metadata->discord_review_sync->>message_id',
+  'discord_review_synced_at:metadata->discord_review_sync->>synced_at',
+  'discord_review_verified_at:metadata->discord_review_sync->>verified_at',
 ].join(',');
 
 export const POKE_QUIZZ_RUNTIME_PUBLICATION_SELECT = [
@@ -269,6 +291,7 @@ const PROJECTED_METADATA_FIELDS = Object.freeze([
   'youtube_missing_observation_count',
   'youtube_missing_observation_state',
   'youtube_missing_confirmed_at',
+  'published_state_reconciled_at',
   'instagram_staging_object_path',
   'instagram_staging_removed_at',
   'instagram_story_staging_object_path',
@@ -289,10 +312,50 @@ export function normalizeRuntimePublication(publication = {}) {
       metadata[field] = publication[field];
     }
   }
-  if (publication.youtube_auto_comment_status || publication.youtube_auto_comment_comment_id) {
+  if (
+    publication.youtube_auto_comment_status
+    || publication.youtube_auto_comment_comment_id
+    || publication.youtube_auto_comment_reason
+    || publication.youtube_auto_comment_pending_since
+  ) {
     metadata.youtube_auto_comment = {
       status: publication.youtube_auto_comment_status || '',
+      reason: publication.youtube_auto_comment_reason || '',
+      attempt_count: Number(publication.youtube_auto_comment_attempt_count || 0),
+      max_attempts: Number(publication.youtube_auto_comment_max_attempts || 0),
+      variant_id: publication.youtube_auto_comment_variant_id || '',
+      text: publication.youtube_auto_comment_text || '',
       comment_id: publication.youtube_auto_comment_comment_id || '',
+      comment_url: publication.youtube_auto_comment_comment_url || '',
+      posted_at: publication.youtube_auto_comment_posted_at || '',
+      last_attempted_at: publication.youtube_auto_comment_last_attempted_at || '',
+      last_error: publication.youtube_auto_comment_last_error || '',
+      pending_since: publication.youtube_auto_comment_pending_since || '',
+      updated_at: publication.youtube_auto_comment_updated_at || '',
+      template_id: publication.youtube_auto_comment_template_id || '',
+      channel_account_key: publication.youtube_auto_comment_channel_account_key || '',
+      video_id: publication.youtube_auto_comment_video_id || '',
+      enabled: publication.youtube_auto_comment_enabled === true
+        || String(publication.youtube_auto_comment_enabled || '').toLowerCase() === 'true',
+    };
+  }
+  if (publication.auto_comment_enabled !== undefined && publication.auto_comment_enabled !== null) {
+    metadata.publication_policy = {
+      ...(metadata.publication_policy || {}),
+      auto_comment_enabled: String(publication.auto_comment_enabled).toLowerCase() !== 'false',
+    };
+  }
+  if (
+    publication.discord_review_payload_sha256
+    || publication.discord_review_thread_id
+    || publication.discord_review_message_id
+  ) {
+    metadata.discord_review_sync = {
+      payload_sha256: publication.discord_review_payload_sha256 || '',
+      thread_id: publication.discord_review_thread_id || '',
+      message_id: publication.discord_review_message_id || '',
+      synced_at: publication.discord_review_synced_at || '',
+      verified_at: publication.discord_review_verified_at || '',
     };
   }
   if (publication.instagram_auto_comment_status) {
@@ -367,7 +430,26 @@ export async function hydratePublication(store, publication) {
 }
 
 export async function hydratePublications(store, publications = [], predicate = () => true) {
-  return Promise.all((Array.isArray(publications) ? publications : []).map(async (publication) => (
+  const rows = Array.isArray(publications) ? publications : [];
+  const ids = [...new Set(rows
+    .filter((publication) => predicate(publication) && publication?._metadata_complete === false)
+    .map((publication) => String(publication?.id || '').trim())
+    .filter(Boolean))];
+  if (ids.length === 0) return rows;
+
+  if (typeof store?.fetchPublicationsByIds === 'function') {
+    const hydratedRows = await store.fetchPublicationsByIds(ids, {
+      queryClass: 'video_publications_hydrate_selected',
+    });
+    const hydratedById = new Map(
+      (Array.isArray(hydratedRows) ? hydratedRows : [])
+        .filter((publication) => publication?.id)
+        .map((publication) => [String(publication.id), publication]),
+    );
+    return rows.map((publication) => hydratedById.get(String(publication?.id || '')) || publication);
+  }
+
+  return Promise.all(rows.map(async (publication) => (
     predicate(publication) ? hydratePublication(store, publication) : publication
   )));
 }

@@ -147,11 +147,28 @@ function buildAutoCommentRecord(publication, baseRecord, patch = {}, asOf = new 
   };
 }
 
+function comparableAutoCommentRecord(record = {}) {
+  const normalized = normalizeYoutubeAutoCommentRecord({
+    metadata: { youtube_auto_comment: record },
+  });
+  delete normalized.updated_at;
+  return normalized;
+}
+
+function autoCommentRecordsEqual(left = {}, right = {}) {
+  return JSON.stringify(comparableAutoCommentRecord(left))
+    === JSON.stringify(comparableAutoCommentRecord(right));
+}
+
 async function updateAutoCommentRecord({
   store,
   publication,
   record,
 }) {
+  const currentRecord = normalizeYoutubeAutoCommentRecord(publication);
+  if (autoCommentRecordsEqual(currentRecord, record)) {
+    return { publication, updated: false };
+  }
   const patch = {
     metadata: {
       ...(publication?.metadata || {}),
@@ -159,9 +176,16 @@ async function updateAutoCommentRecord({
     },
   };
   const updated = store?.updatePublication
-    ? await store.updatePublication(publication.id, patch)
+    ? await store.updatePublication(publication.id, patch, {
+      currentPublication: publication,
+      returnRepresentation: false,
+      queryClass: 'youtube_auto_comment_update',
+    })
     : null;
-  return updated || mergePublicationPatch(publication, patch);
+  return {
+    publication: updated || mergePublicationPatch(publication, patch),
+    updated: true,
+  };
 }
 
 function buildUnsupportedChannelResult(publication, record, config, asOf) {
@@ -240,6 +264,8 @@ async function fetchRecentPublishedPublications({
     platform: publication?.platform || channelProfile?.platform || 'youtube_shorts',
     accountKey: channelProfile?.account_key || publication?.account_key || '',
     limit: config.lookbackLimit,
+    select: 'id,template_id:metadata->>template_id,youtube_auto_comment:metadata->youtube_auto_comment',
+    queryClass: 'youtube_auto_comment_recent_history',
   });
 }
 
@@ -271,15 +297,15 @@ export async function syncYoutubeAutoCommentState({
   const platformMatches = normalizeText(publication.platform) === normalizeText(channelProfile.platform || 'youtube_shorts');
   if (!accountMatches || !platformMatches) {
     const result = buildUnsupportedChannelResult(publication, existingRecord, config, asOf);
-    const updatedPublication = await updateAutoCommentRecord({
+    const updated = await updateAutoCommentRecord({
       store,
       publication,
       record: result.publication.metadata.youtube_auto_comment,
     });
     return {
       ...result,
-      publication: updatedPublication,
-      updated: true,
+      publication: updated.publication,
+      updated: updated.updated,
     };
   }
 
@@ -305,15 +331,15 @@ export async function syncYoutubeAutoCommentState({
       video_id: videoId,
       ...patch,
     }, asOf);
-    const updatedPublication = await updateAutoCommentRecord({
+    const updated = await updateAutoCommentRecord({
       store,
       publication,
       record,
     });
     return {
-      publication: updatedPublication,
+      publication: updated.publication,
       record,
-      updated: true,
+      updated: updated.updated,
     };
   };
 
@@ -454,11 +480,12 @@ export async function syncYoutubeAutoCommentState({
     last_attempted_at: asOf,
     last_error: '',
   }, asOf);
-  const postingPublication = await updateAutoCommentRecord({
+  const postingUpdate = await updateAutoCommentRecord({
     store,
     publication,
     record: postingRecord,
   });
+  const postingPublication = postingUpdate.publication;
 
   try {
     const posted = await postYoutubeTopLevelCommentImpl({
@@ -475,13 +502,13 @@ export async function syncYoutubeAutoCommentState({
       posted_at: normalizeText(posted.postedAt || asOf),
       last_error: '',
     }, asOf);
-    const updatedPublication = await updateAutoCommentRecord({
+    const updated = await updateAutoCommentRecord({
       store,
       publication: postingPublication,
       record: postedRecord,
     });
     return {
-      publication: updatedPublication,
+      publication: updated.publication,
       action: 'posted',
       status: 'posted',
       reason: 'posted',
@@ -506,13 +533,13 @@ export async function syncYoutubeAutoCommentState({
       reason: nextReason,
       last_error: normalizeText(error?.message || error),
     }, asOf);
-    const updatedPublication = await updateAutoCommentRecord({
+    const updated = await updateAutoCommentRecord({
       store,
       publication: postingPublication,
       record: failedRecord,
     });
     return {
-      publication: updatedPublication,
+      publication: updated.publication,
       action: nextStatus === 'pending' ? 'retry_pending' : 'failed',
       status: nextStatus,
       reason: nextReason,

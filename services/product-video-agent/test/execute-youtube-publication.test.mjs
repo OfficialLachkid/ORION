@@ -13,6 +13,9 @@ const {
   reconcilePublishedPublications,
   reconcileScheduledAdditionalPlatformTargets,
   reconcileScheduledPublications,
+  selectFastScheduledReconciliationCandidates,
+  selectPublishedReconciliationCandidates,
+  timestampsRepresentSameInstant,
   refreshPlannedRelatedVideo,
   refreshRelatedVideoAssignments,
 } = await import('../scripts/execute-youtube-publication.mjs');
@@ -1524,4 +1527,70 @@ test('related-video sweep limit prioritizes current scheduled work over publishe
 
   assert.deepEqual(processedIds, [scheduled.id]);
   assert.equal(refreshed.results.length, 1);
+});
+
+test('scheduled reconciliation compares canonical instants instead of timestamp text', async () => {
+  assert.equal(
+    timestampsRepresentSameInstant('2026-12-21T07:00:00+00:00', '2026-12-21T07:00:00.000Z'),
+    true,
+  );
+  const publication = {
+    id: 'pub-equivalent-schedule',
+    video_id: 'video-1',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    status: 'scheduled',
+    visibility: 'private',
+    external_id: 'yt-equivalent-schedule',
+    scheduled_for: '2026-12-21T07:00:00+00:00',
+    metadata: { workflow_state: 'scheduled' },
+  };
+  const store = createStore(publication);
+  const reconciled = await reconcileScheduledPublications({
+    publications: [publication],
+    store,
+    runtimeConfig: { env: {} },
+    channelProfile,
+    channelSelector: 'poke-quizz-youtube',
+    asOf: '2026-12-21T06:55:00.000Z',
+    fetchYoutubeStatus: async () => ({
+      found: true,
+      privacyStatus: 'private',
+      publishAt: '2026-12-21T07:00:00.000Z',
+    }),
+  });
+
+  assert.deepEqual(reconciled.results, []);
+  assert.equal(store.updateCalls.length, 0);
+});
+
+test('fast and historical reconciliation candidate sets stay bounded', () => {
+  const asOf = '2026-12-21T08:00:00.000Z';
+  const scheduled = [
+    { id: 'near', external_id: 'yt-near', scheduled_for: '2026-12-21T12:00:00.000Z', metadata: {} },
+    { id: 'far', external_id: 'yt-far', scheduled_for: '2026-12-24T12:00:00.000Z', metadata: {} },
+    {
+      id: 'missing-confirmation',
+      external_id: 'yt-missing-confirmation',
+      scheduled_for: '2026-12-24T12:00:00.000Z',
+      metadata: { youtube_missing_observation_state: 'pending' },
+    },
+  ];
+  assert.deepEqual(
+    selectFastScheduledReconciliationCandidates(scheduled, asOf).map((row) => row.id),
+    ['near', 'missing-confirmation'],
+  );
+
+  const published = Array.from({ length: 60 }, (_unused, index) => ({
+    id: `published-${String(index).padStart(2, '0')}`,
+    status: 'published',
+    published_at: '2026-01-01T08:00:00.000Z',
+    metadata: { workflow_state: 'published' },
+  }));
+  assert.equal(selectPublishedReconciliationCandidates(published, { asOf }).length, 0);
+  assert.equal(selectPublishedReconciliationCandidates(published, {
+    asOf,
+    historicalAudit: true,
+    limit: 25,
+  }).length, 25);
 });

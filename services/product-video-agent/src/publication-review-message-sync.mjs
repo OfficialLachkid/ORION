@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
@@ -28,6 +29,32 @@ const CHANNEL_CONFIGS_DIRECTORY = resolve(
 );
 const runtimeCache = new Map();
 const channelConfigDiscoveryCache = new Map();
+const DEFAULT_DISCORD_VERIFICATION_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => (
+      `${JSON.stringify(key)}:${stableJson(value[key])}`
+    )).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function buildDiscordReviewPayloadFingerprint(payload, threadId) {
+  return createHash('sha256')
+    .update(stableJson({ payload, thread_id: String(threadId || '').trim() }))
+    .digest('hex');
+}
+
+function timestampMs(value) {
+  const parsed = new Date(String(value || '')).getTime();
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isDiscordMessageMissing(result = {}) {
+  return String(result?.reason || '').trim().toLowerCase() === 'discord_api_404';
+}
 
 function normalizeWorkflowState(publication = {}) {
   return String(publication?.metadata?.workflow_state || publication?.status || '')
@@ -274,6 +301,8 @@ export async function syncPublicationReviewMessage({
   channelConfigPath = DEFAULT_VIDEO_CHANNEL_CONFIG_PATH,
   reviewPresentation = null,
   generationDurationMinutes = null,
+  asOf = new Date().toISOString(),
+  verificationIntervalMs = DEFAULT_DISCORD_VERIFICATION_INTERVAL_MS,
   editDiscordChannelMessageImpl = editDiscordChannelMessage,
   sendDiscordChannelMessageImpl = sendDiscordChannelMessage,
   deleteDiscordChannelMessageImpl = deleteDiscordChannelMessage,
@@ -302,25 +331,6 @@ export async function syncPublicationReviewMessage({
     generationDurationMinutes,
   });
 
-  const editResult = await editDiscordChannelMessageImpl(
-    runtimeConfig,
-    currentThreadId,
-    currentMessageId,
-    payload,
-  );
-  if (!editResult?.posted) {
-    return {
-      publication,
-      updated: false,
-      moved: false,
-      routeAction: 'update_failed',
-      reason: editResult?.reason || 'discord_edit_failed',
-      error: editResult?.error || '',
-      reviewTask,
-      payload,
-    };
-  }
-
   const queueThreadId = resolvePublishQueueThreadId(runtimeConfig);
   const homeThreadId = resolveHomeReviewThreadId(
     runtimeConfig,
@@ -344,12 +354,111 @@ export async function syncPublicationReviewMessage({
     : shouldRouteBackToReview
       ? homeThreadId
       : '';
-  if (!targetThreadId) {
+  const desiredThreadId = targetThreadId || currentThreadId;
+  const payloadSha256 = buildDiscordReviewPayloadFingerprint(payload, desiredThreadId);
+  const currentReceipt = publication?.metadata?.discord_review_sync || {};
+  const receiptMatches = String(currentReceipt.payload_sha256 || '') === payloadSha256
+    && String(currentReceipt.thread_id || '') === desiredThreadId
+    && String(currentReceipt.message_id || '') === currentMessageId;
+  const verifiedAtMs = timestampMs(currentReceipt.verified_at || currentReceipt.synced_at);
+  const asOfMs = timestampMs(asOf) ?? Date.now();
+  const verificationFresh = verifiedAtMs !== null
+    && asOfMs - verifiedAtMs < Math.max(60_000, Number(verificationIntervalMs) || 0);
+
+  const persistReceipt = async (basePublication, metadataPatch, receipt) => {
+    const mergedMetadata = mergePublicationMetadata(basePublication, {
+      ...metadataPatch,
+      discord_review_sync: receipt,
+    });
+    const patch = { metadata: mergedMetadata };
+    const merged = mergePublicationPatch(basePublication, patch);
+    if (!store?.updatePublication || !basePublication?.id) return merged;
+    return await store.updatePublication(basePublication.id, patch, {
+      currentPublication: basePublication,
+      returnRepresentation: false,
+      queryClass: 'discord_review_sync_receipt',
+    }) || merged;
+  };
+
+  if (!targetThreadId && receiptMatches && verificationFresh) {
     return {
       publication,
+      updated: false,
+      moved: false,
+      routeAction: 'unchanged',
+      reason: 'payload_unchanged',
+      reviewTask,
+      payload,
+    };
+  }
+
+  if (!targetThreadId) {
+    const editResult = await editDiscordChannelMessageImpl(
+      runtimeConfig,
+      currentThreadId,
+      currentMessageId,
+      payload,
+    );
+    if (!editResult?.posted && !isDiscordMessageMissing(editResult)) {
+      return {
+        publication,
+        updated: false,
+        moved: false,
+        routeAction: 'update_failed',
+        reason: editResult?.reason || 'discord_edit_failed',
+        error: editResult?.error || '',
+        reviewTask,
+        payload,
+      };
+    }
+
+    if (editResult?.posted) {
+      const nextPublication = await persistReceipt(publication, {}, {
+        payload_sha256: payloadSha256,
+        thread_id: currentThreadId,
+        message_id: currentMessageId,
+        synced_at: receiptMatches ? String(currentReceipt.synced_at || asOf) : asOf,
+        verified_at: asOf,
+      });
+      return {
+        publication: nextPublication,
+        updated: true,
+        moved: false,
+        routeAction: receiptMatches ? 'verified' : 'stayed',
+        reviewTask,
+        payload,
+      };
+    }
+
+    const recreated = await sendDiscordChannelMessageImpl(runtimeConfig, currentThreadId, payload);
+    if (!recreated?.posted || !recreated?.messageId) {
+      return {
+        publication,
+        updated: false,
+        moved: false,
+        routeAction: 'recreate_failed',
+        reason: recreated?.reason || 'discord_post_failed',
+        error: recreated?.error || '',
+        reviewTask,
+        payload,
+      };
+    }
+    const nextPublication = await persistReceipt(publication, {
+      review_message_id: recreated.messageId,
+    }, {
+      payload_sha256: payloadSha256,
+      thread_id: currentThreadId,
+      message_id: recreated.messageId,
+      synced_at: asOf,
+      verified_at: asOf,
+    });
+    return {
+      publication: nextPublication,
       updated: true,
       moved: false,
-      routeAction: 'stayed',
+      routeAction: 'recreated',
+      threadId: currentThreadId,
+      messageId: recreated.messageId,
       reviewTask,
       payload,
     };
@@ -369,7 +478,7 @@ export async function syncPublicationReviewMessage({
     };
   }
 
-  const movedAt = new Date().toISOString();
+  const movedAt = asOf;
   const metadataPatch = shouldRouteToQueue
     ? {
       review_home_thread_id: homeThreadId || currentThreadId,
@@ -388,14 +497,13 @@ export async function syncPublicationReviewMessage({
       publish_queue_returned_at: movedAt,
     };
 
-  let nextPublication = mergePublicationPatch(publication, {
-    metadata: metadataPatch,
+  const nextPublication = await persistReceipt(publication, metadataPatch, {
+    payload_sha256: payloadSha256,
+    thread_id: targetThreadId,
+    message_id: posted.messageId,
+    synced_at: asOf,
+    verified_at: asOf,
   });
-  if (store?.updatePublication && publication?.id) {
-    nextPublication = await store.updatePublication(publication.id, {
-      metadata: mergePublicationMetadata(publication, metadataPatch),
-    }) || nextPublication;
-  }
 
   const deleteResult = await deleteDiscordChannelMessageImpl(
     runtimeConfig,

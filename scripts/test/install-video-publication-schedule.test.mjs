@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_RECONCILE_DELAY_MINUTES,
   DEFAULT_RECONCILE_DELAYS_MINUTES,
+  DEFAULT_HISTORICAL_AUDIT_SCHEDULE,
   DEFAULT_STORY_CONTINUATION_DELAY_MINUTES,
   PLIST_LABEL,
+  HISTORICAL_AUDIT_PLIST_LABEL,
   RECONCILE_PLIST_LABEL,
   STORY_CONTINUATION_PLIST_LABEL,
   buildReconcileScheduleEntries,
@@ -77,6 +79,21 @@ test('publication reconciliation retries after each slot when YouTube visibility
     { hour: 14, minute: 5 },
     { hour: 14, minute: 15 },
   ]);
+});
+
+test('historical publication audit has its own bounded daily LaunchAgent', () => {
+  const plist = buildPlistContent({
+    ...plistOptions,
+    label: HISTORICAL_AUDIT_PLIST_LABEL,
+    scheduleEntries: DEFAULT_HISTORICAL_AUDIT_SCHEDULE,
+    historicalAudit: true,
+  });
+
+  assert.match(plist, new RegExp(`<string>${HISTORICAL_AUDIT_PLIST_LABEL}</string>`));
+  assert.match(plist, /<string>--historical-audit<\/string>/);
+  assert.doesNotMatch(plist, /--reconcile-only/);
+  assert.match(plist, /<integer>6<\/integer>/);
+  assert.match(plist, /<integer>30<\/integer>/);
 });
 
 test('scheduler wake times are derived from all active channel slots and handle rollover', () => {

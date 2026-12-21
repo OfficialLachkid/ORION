@@ -69,3 +69,17 @@ Compare:
 Functional canaries during the window must include exact-time publication and reconciliation, Instagram Reel and Story, TikTok, weekly and on-demand analytics digests, dashboard reads, and clipping lease/recovery. Require zero duplicate publications, no missed durable transition, no cache corruption, and no digest falsely marked complete.
 
 Do not recommend indexes, a paid database tier, or a new service until the full 48-hour deltas are available.
+
+## Reconciliation-efficiency follow-up
+
+The exact post-rollout ledger showed that YouTube reconciliation remained the dominant request and WAL path. The follow-up keeps the same external behavior while narrowing the work:
+
+- scheduled times compare as epoch milliseconds, so equivalent PostgreSQL and ISO serializations do not cause false `youtube_publish_time_changed` writes;
+- selected compact rows hydrate in one batch and state writes use exact no-op detection plus `return=minimal` when no returned database representation is consumed;
+- compact YouTube comment snapshots preserve retry reason, attempts, pending time, variant, error and remote comment fields;
+- the +5/+15 passes inspect only near-term scheduled, recent published, missing-confirmation and retry-relevant rows;
+- a separate LaunchAgent performs a rotating, bounded 25-row-per-channel visibility/deletion audit daily at 06:30 local time;
+- related-video catalogs and latest analytics remain incremental, while recovery rebuilds move from daily to every seven days;
+- Discord review cards store a deterministic visible-payload fingerprint. Unchanged cards skip edits for 24 hours, then perform one existence-verifying edit; routing changes and 404 recreation remain fail-safe and durable.
+
+Supabase remains authoritative for publication, approval, comment, playlist and recovery state. Local/T7 catalogs and analytics maps are rebuildable. Discord fingerprints are compact durable optimization receipts; losing one only causes a safe card refresh.
