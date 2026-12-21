@@ -89,7 +89,7 @@ export async function discoverClippingCampaigns({
   const ranked = deterministic
     .map((candidate) => ({
       candidate,
-      priority: scoreDiscoveredCampaignCardPriority(candidate),
+      priority: scoreDiscoveredCampaignCardPriority(candidate, { searchProfiles }),
     }))
     .filter((item) => item.priority.eligible)
     .sort((left, right) => right.priority.priority_score - left.priority.priority_score

@@ -241,7 +241,31 @@ test('supervised intake reports bounded linked-evidence failures before model wo
     url: 'https://app.notion.com/p/Rules',
     reason: 'browser_run_failed',
   }]);
+  assert.equal(result.retryable, true);
   assert.deepEqual(result.external_writes, []);
+});
+
+test('supervised intake does not retry deterministic linked-evidence policy failures', async () => {
+  const { config, request } = await setup();
+  const result = await runSupervisedCampaignIntake({
+    request,
+    config,
+    asOf: NOW,
+    inspectCampaign: async () => ({
+      status: 'linked_evidence_incomplete',
+      url: CAMPAIGN_URL,
+      title: 'Campaign',
+      links: [],
+      evidenceSections: [],
+      linkedEvidence: {
+        status: 'incomplete',
+        truncated: false,
+        errors: [{ url: 'https://files.example.invalid/Rules', reason: 'unsupported_host' }],
+      },
+    }),
+  });
+  assert.equal(result.status, 'inspection_blocked');
+  assert.equal(result.retryable, false);
 });
 
 test('supervised intake persists the inspected revision and enqueues qualification without posting Discord', async () => {

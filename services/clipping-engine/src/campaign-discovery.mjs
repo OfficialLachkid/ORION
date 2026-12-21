@@ -1,3 +1,5 @@
+import { evaluateRemainingBudgetReachability } from './campaign-economics-policy.mjs';
+
 function normalizeText(value) {
   return String(value || '').replace(/\s+/gu, ' ').trim().toLowerCase();
 }
@@ -212,8 +214,28 @@ export function scoreDiscoveredCampaignPriority(candidate) {
   };
 }
 
-export function scoreDiscoveredCampaignCardPriority(candidate) {
+function bestVisibleBudgetReachability(candidate, searchProfiles = []) {
+  const profilesByKey = new Map((searchProfiles || []).map((profile) => [profile.key, profile]));
   const economics = extractVisibleCampaignEconomics(candidate);
+  const assessments = (candidate?.routes || [])
+    .map((route) => profilesByKey.get(route.search_profile_key))
+    .filter(Boolean)
+    .map((profile) => ({
+      search_profile_key: profile.key,
+      ...evaluateRemainingBudgetReachability({
+        remainingBudget: economics.budget_remaining,
+        budgetTotal: economics.budget_total,
+        policy: profile.payout_reachability.remaining_budget,
+      }),
+    }))
+    .sort((left, right) => right.score_adjustment - left.score_adjustment
+      || left.search_profile_key.localeCompare(right.search_profile_key));
+  return assessments[0] || null;
+}
+
+export function scoreDiscoveredCampaignCardPriority(candidate, { searchProfiles = [] } = {}) {
+  const economics = extractVisibleCampaignEconomics(candidate);
+  const budgetReachability = bestVisibleBudgetReachability(candidate, searchProfiles);
   const signals = [];
   let score = String(candidate?.title || '').trim() ? 30 : 0;
   if (score > 0) signals.push('visible_title');
@@ -229,15 +251,9 @@ export function scoreDiscoveredCampaignCardPriority(candidate) {
     score += 10;
     signals.push('viable_visible_rate');
   }
-  if (economics.budget_remaining >= 10_000) {
-    score += 20;
-    signals.push('large_visible_remaining_budget');
-  } else if (economics.budget_remaining >= 3_000) {
-    score += 14;
-    signals.push('moderate_visible_remaining_budget');
-  } else if (economics.budget_remaining >= 1_000) {
-    score += 8;
-    signals.push('visible_remaining_budget');
+  if (budgetReachability) {
+    score += budgetReachability.score_adjustment;
+    signals.push(`${budgetReachability.band}_visible_remaining_budget`);
   }
   if (economics.minimum_views !== null && economics.minimum_views <= 1_000) {
     score += 10;
@@ -253,10 +269,13 @@ export function scoreDiscoveredCampaignCardPriority(candidate) {
   const hasEconomicEvidence = economics.rate_maximum_per_thousand !== null
     && economics.budget_remaining !== null;
   return {
-    eligible: Boolean(String(candidate?.title || '').trim()) && hasEconomicEvidence,
+    eligible: Boolean(String(candidate?.title || '').trim())
+      && hasEconomicEvidence
+      && budgetReachability?.band !== 'exhausted',
     signals,
-    priority_score: Math.min(100, score),
+    priority_score: Math.max(0, Math.min(100, score)),
     visible_economics: economics,
+    budget_reachability: budgetReachability,
   };
 }
 

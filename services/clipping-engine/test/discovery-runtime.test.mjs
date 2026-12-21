@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { discoverClippingCampaigns } from '../index.mjs';
+import { loadClippingEngineConfig } from '../src/config.mjs';
 import {
   extractVisibleCampaignEconomics,
   scoreDiscoveredCampaignCardPriority,
@@ -45,7 +46,7 @@ test('broad discovery ranks opaque campaign cards economically before model qual
   assert.equal(result.model_stage, 'after_read_only_detail_or_joined_evidence');
   assert.equal(result.candidates[0].title, PERPLEXITY.title);
   assert.equal(result.candidates[0].routes.length, 0);
-  assert.equal(result.candidates[0].priority.priority_score, 90);
+  assert.equal(result.candidates[0].priority.priority_score, 70);
 });
 
 test('visible economics are advisory and do not claim campaign eligibility', () => {
@@ -59,7 +60,27 @@ test('visible economics are advisory and do not claim campaign eligibility', () 
     'visible_title',
     'recent_campaign',
     'strong_visible_rate',
-    'large_visible_remaining_budget',
   ]);
-  assert.equal(priority.priority_score, 90);
+  assert.equal(priority.priority_score, 70);
+  assert.equal(priority.budget_reachability, null);
+});
+
+test('visible remaining budget uses the routed profile policy instead of a global percentage', async () => {
+  const config = await loadClippingEngineConfig();
+  const profile = config.search_profiles.find((item) => item.key === 'podcast-proof-profile');
+  const routed = {
+    ...PERPLEXITY,
+    routes: [{
+      search_profile_key: profile.key,
+      channel_profile_key: profile.channel_profile_key,
+    }],
+  };
+  const priority = scoreDiscoveredCampaignCardPriority(routed, {
+    searchProfiles: config.search_profiles,
+  });
+
+  assert.equal(priority.budget_reachability.band, 'preferred');
+  assert.equal(priority.budget_reachability.remaining_budget, 15_800);
+  assert.equal(priority.signals.includes('preferred_visible_remaining_budget'), true);
+  assert.equal(priority.eligible, true);
 });

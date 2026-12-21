@@ -163,7 +163,37 @@ const AudioRightsBasisSchema = z.enum([
 const PayoutReachabilitySchema = z.object({
   preferred_per_clip_maximum_views: z.number().int().positive().max(10_000_000),
   experimental_per_clip_maximum_views: z.number().int().positive().max(10_000_000),
-}).strict();
+  remaining_budget: z.object({
+    preferred_minimum_amount: z.number().nonnegative().max(100_000_000),
+    experimental_minimum_amount: z.number().nonnegative().max(100_000_000),
+    preferred_minimum_percent: z.number().nonnegative().max(100),
+    experimental_minimum_percent: z.number().nonnegative().max(100),
+  }).strict(),
+}).strict().superRefine((policy, context) => {
+  if (policy.experimental_per_clip_maximum_views < policy.preferred_per_clip_maximum_views) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Experimental per-clip views must be greater than or equal to preferred views.',
+      path: ['experimental_per_clip_maximum_views'],
+    });
+  }
+  if (policy.remaining_budget.experimental_minimum_amount
+      > policy.remaining_budget.preferred_minimum_amount) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Experimental remaining amount must not exceed the preferred amount.',
+      path: ['remaining_budget', 'experimental_minimum_amount'],
+    });
+  }
+  if (policy.remaining_budget.experimental_minimum_percent
+      > policy.remaining_budget.preferred_minimum_percent) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Experimental remaining percentage must not exceed the preferred percentage.',
+      path: ['remaining_budget', 'experimental_minimum_percent'],
+    });
+  }
+});
 
 export const CompositionStrategySchema = z.enum([
   'talking_head',
@@ -220,7 +250,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9', '1.10']),
+  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9', '1.10', '1.11']),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),
@@ -254,6 +284,12 @@ export const ClippingEngineConfigSchema = z.object({
       unknown: z.number().positive().max(720),
       login_required: z.number().positive().max(168),
       inspection_error: z.number().positive().max(168),
+    }).strict(),
+    outcome_cooldown_hours: z.object({
+      qualification_queued: z.number().positive().max(2160),
+      not_shortlisted: z.number().positive().max(8760),
+      inspection_blocked: z.number().positive().max(2160),
+      review_required: z.number().positive().max(2160),
     }).strict(),
   }).strict(),
   models: z.object({

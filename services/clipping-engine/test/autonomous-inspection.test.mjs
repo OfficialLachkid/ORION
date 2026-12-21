@@ -423,6 +423,7 @@ test('store enqueues one-attempt inspection joins and moves ambiguous writes to 
   assert.match(requests[1].url, /claim_token=eq\.claim-token/u);
   assert.equal(requests[1].body.status, 'review');
   assert.equal(requests[1].body.claim_token, null);
+  assert.equal(Object.hasOwn(requests[1].body, 'output_ref'), false);
 
   await assert.rejects(() => store.enqueueInspectionJoin({
     marketplaceKey: 'content-rewards',

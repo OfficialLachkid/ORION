@@ -124,6 +124,21 @@ function blockedResult(status, inspection, extra = {}) {
   };
 }
 
+function linkedEvidenceFailureIsRetryable(inspection) {
+  if (inspection?.status !== 'linked_evidence_incomplete') return false;
+  const errors = Array.isArray(inspection?.linkedEvidence?.errors)
+    ? inspection.linkedEvidence.errors
+    : [];
+  if (errors.length === 0) return false;
+  const retryableReasons = new Set([
+    'browser_run_failed',
+    'http_error',
+    'read_failed',
+    'timeout',
+  ]);
+  return errors.every((error) => retryableReasons.has(String(error?.reason || '')));
+}
+
 function normalizedTopicText(value) {
   return String(value || '')
     .toLowerCase()
@@ -237,6 +252,7 @@ export async function runSupervisedCampaignIntake({
   if (inspection.status !== 'inspected') {
     return blockedResult('inspection_blocked', inspection, {
       reason: String(inspection?.capability?.reason || inspection.status || 'unknown'),
+      retryable: linkedEvidenceFailureIsRetryable(inspection),
     });
   }
 

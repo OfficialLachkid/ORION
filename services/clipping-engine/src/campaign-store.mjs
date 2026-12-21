@@ -661,7 +661,7 @@ export class ClippingCampaignStore {
     return rows[0];
   }
 
-  async markClaimedJobForReview({ jobId, claimToken, receipt = {}, error }) {
+  async markClaimedJobForReview({ jobId, claimToken, outputRef, receipt = {}, error }) {
     const filters = [
       `id=eq.${encodeURIComponent(jobId)}`,
       `claim_token=eq.${encodeURIComponent(claimToken)}`,
@@ -672,6 +672,7 @@ export class ClippingCampaignStore {
       prefer: 'return=representation',
       body: {
         status: 'review',
+        ...(outputRef === undefined ? {} : { output_ref: outputRef }),
         worker_id: null,
         claim_token: null,
         claimed_at: null,
