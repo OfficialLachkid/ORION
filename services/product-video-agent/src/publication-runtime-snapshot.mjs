@@ -30,6 +30,12 @@ export const ACTIVE_RUNTIME_PUBLICATION_SELECT = [
   'youtube_missing_observation_count:metadata->youtube_missing_observation_count',
   'youtube_missing_observation_state:metadata->>youtube_missing_observation_state',
   'youtube_missing_confirmed_at:metadata->>youtube_missing_confirmed_at',
+  'review_home_thread_id:metadata->>review_home_thread_id',
+  'review_thread_id:metadata->>review_thread_id',
+  'review_message_id:metadata->>review_message_id',
+  'publish_queue_thread_id:metadata->>publish_queue_thread_id',
+  'publish_queue_message_id:metadata->>publish_queue_message_id',
+  'publish_queue_moved_at:metadata->>publish_queue_moved_at',
 ].join(',');
 
 export const RECONCILIATION_RUNTIME_PUBLICATION_SELECT = [
@@ -257,6 +263,10 @@ const PROJECTED_METADATA_FIELDS = Object.freeze([
   'review_task_id',
   'review_message_id',
   'review_thread_id',
+  'review_home_thread_id',
+  'publish_queue_thread_id',
+  'publish_queue_message_id',
+  'publish_queue_moved_at',
   'preview_render_path',
   'review_requested_at',
   'next_status_poll_at',

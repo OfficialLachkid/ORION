@@ -38,6 +38,8 @@ import {
 } from '../../src/publication-runtime-snapshot.mjs';
 import {
   buildPublicationReviewTaskAndPayload,
+  publicationNeedsPublishQueueRoute,
+  resolvePublishQueueThreadId,
   syncPublicationReviewMessage,
 } from '../../src/publication-review-message-sync.mjs';
 import {
@@ -122,11 +124,13 @@ function hasPendingMissingObservation(publication = {}) {
 export function selectFastScheduledReconciliationCandidates(
   publications = [],
   asOf = new Date().toISOString(),
+  queueThreadId = '',
 ) {
   const asOfMs = timestampMs(asOf) ?? Date.now();
   return publications.filter((publication) => {
     if (!String(publication?.external_id || '').trim()) return true;
     if (hasPendingMissingObservation(publication)) return true;
+    if (publicationNeedsPublishQueueRoute(publication, queueThreadId)) return true;
     const scheduledForMs = timestampMs(publication?.scheduled_for);
     return scheduledForMs !== null
       && scheduledForMs <= asOfMs + FAST_SCHEDULE_LOOKAHEAD_MS;
@@ -322,11 +326,12 @@ async function updatePublicationReviewMessage({
   videoRow,
   channelProfile,
   channelSelector,
+  syncPublicationReviewImpl = syncPublicationReviewMessage,
 }) {
   if (!videoRow) {
     return null;
   }
-  return syncPublicationReviewMessage({
+  return syncPublicationReviewImpl({
     runtimeConfig,
     store,
     publication,
@@ -1615,6 +1620,7 @@ export async function reconcileScheduledPublications({
   fetchYoutubeStatus = fetchYoutubeVideoStatus,
   syncYoutubeAutoCommentImpl = syncYoutubeAutoCommentState,
   syncYoutubePlaylistImpl = syncYoutubePlaylistState,
+  syncPublicationReviewImpl = syncPublicationReviewMessage,
 }) {
   let refreshedPublications = [...publications];
   const results = [];
@@ -1625,6 +1631,7 @@ export async function reconcileScheduledPublications({
   const compactScheduledPublications = selectFastScheduledReconciliationCandidates(
     allScheduledPublications,
     asOf,
+    resolvePublishQueueThreadId(runtimeConfig),
   );
   const scheduledPublications = await hydratePublications(store, compactScheduledPublications);
   const videoRowsById = await loadVideoRowsForPublications(store, scheduledPublications);
@@ -1659,6 +1666,27 @@ export async function reconcileScheduledPublications({
         reason: 'missing_external_id',
       });
       continue;
+    }
+
+    const routeResult = await updatePublicationReviewMessage({
+      runtimeConfig,
+      store,
+      publication,
+      videoRow,
+      channelProfile,
+      channelSelector,
+      syncPublicationReviewImpl,
+    });
+    publication = routeResult?.publication || publication;
+    if (routeResult?.moved) {
+      refreshedPublications = replacePublication(refreshedPublications, publication);
+      results.push({
+        publication_id: publication.id,
+        action: 'discord_route_reconcile',
+        workflow_state: normalizeWorkflowState(publication) || 'scheduled',
+        reason: 'publish_queue_binding_missing',
+        route_action: routeResult.routeAction,
+      });
     }
 
     let liveStatus;
@@ -2418,6 +2446,15 @@ async function main() {
       asOf,
       planningContext: await getRelatedVideoPlanningContext(),
     });
+    const scheduledRouteResult = await updatePublicationReviewMessage({
+      runtimeConfig,
+      store,
+      publication: updatedPublication,
+      videoRow,
+      channelProfile,
+      channelSelector,
+    });
+    updatedPublication = scheduledRouteResult?.publication || updatedPublication;
     // Answer Studio's "Made for kids" audience declaration BEFORE the
     // Studio automation runs — otherwise Save stays disabled for any
     // change we make (see refreshRelatedVideoAssignments for the same

@@ -189,6 +189,7 @@
     "product-video:backfill-youtube-playlists": "node services/product-video-agent/scripts/publication/backfill-youtube-playlists.mjs",
     "product-video:reconcile-youtube-playlists": "node services/product-video-agent/scripts/publication/reconcile-youtube-playlists.mjs",
     "product-video:repair-youtube-false-missing": "node services/product-video-agent/scripts/publication/repair-youtube-false-missing-deletions.mjs",
+    "product-video:repair-discord-publication-routes": "node services/product-video-agent/scripts/publication/repair-discord-publication-routes.mjs",
     "product-video:execute-tiktok-publication": "node services/product-video-agent/scripts/publication/social/tiktok/execute-due-publications.mjs",
     "product-video:execute-instagram-publication": "node services/product-video-agent/scripts/publication/social/instagram/execute-due-publications.mjs",
     "product-video:execute-instagram-stories": "node services/product-video-agent/scripts/publication/social/instagram/execute-due-stories.mjs",
