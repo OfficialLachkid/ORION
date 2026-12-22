@@ -98,7 +98,13 @@ export function selectDiscordRouteRepairCandidates(
     .slice(0, normalizedLimit);
 }
 
-async function loadCandidates({ store, profiles, asOf, lookbackHours, limit }) {
+export async function loadDiscordRouteRepairCandidates({
+  store,
+  profiles,
+  asOf,
+  lookbackHours,
+  limit,
+}) {
   const publishedAfter = new Date(
     new Date(asOf).getTime() - (lookbackHours * 60 * 60 * 1000),
   ).toISOString();
@@ -116,9 +122,10 @@ async function loadCandidates({ store, profiles, asOf, lookbackHours, limit }) {
         queryClass: 'discord_route_repair_scheduled_candidates',
         backgroundRead: true,
       }),
-      store.fetchPublishedPublicationsByChannel({
+      store.fetchPublicationsByChannel({
         platform: profile.platform,
         accountKey: profile.account_key,
+        status: 'eq.published',
         order: 'published_at.desc',
         limit,
         publishedAfter,
@@ -156,7 +163,7 @@ export async function repairDiscordPublicationRoutes(options = {}, dependencies 
     resourceStateDir: runtimeConfig.runtimePaths?.supabaseResourceStateDir,
     ...(runtimeConfig.supabaseRequestPolicy || {}),
   });
-  const compactRows = dependencies.publications || await loadCandidates({
+  const compactRows = dependencies.publications || await loadDiscordRouteRepairCandidates({
     store,
     profiles,
     asOf,

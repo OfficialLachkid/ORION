@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  loadDiscordRouteRepairCandidates,
   repairDiscordPublicationRoutes,
   selectDiscordRouteRepairCandidates,
 } from '../scripts/publication/repair-discord-publication-routes.mjs';
@@ -74,6 +75,30 @@ test('route repair defaults to a write-free dry run', async () => {
   assert.equal(result.candidate_count, 1);
   assert.equal(result.results[0].action, 'route_repair_due');
   assert.equal(writeCalls, 0);
+});
+
+test('route repair applies the published lookback on the server-side candidate query', async () => {
+  const calls = [];
+  await loadDiscordRouteRepairCandidates({
+    store: {
+      async fetchPublicationsByChannel(options) {
+        calls.push(options);
+        return [];
+      },
+    },
+    profiles: [{
+      platform: 'youtube_shorts',
+      account_key: 'poke-quizz-youtube',
+    }],
+    asOf: '2026-12-21T12:00:00.000Z',
+    lookbackHours: 48,
+    limit: 25,
+  });
+
+  const publishedCall = calls.find((call) => call.status === 'eq.published');
+  assert.ok(publishedCall);
+  assert.equal(publishedCall.publishedAfter, '2026-12-19T12:00:00.000Z');
+  assert.equal(publishedCall.queryClass, 'discord_route_repair_recent_published_candidates');
 });
 
 test('route repair force-routes only the bounded published repair rows on apply', async () => {
