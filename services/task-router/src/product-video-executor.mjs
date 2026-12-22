@@ -838,35 +838,46 @@ async function executeDeletePreviewTask(task, config, dependencies = {}) {
   };
 
   try {
-    const profiles = await loadPublicationChannelProfiles(
-      'services/product-video-agent/publication-channels.example.json',
-      { projectRoot },
-    );
-    const channelProfile = findPublicationChannelProfile(
-      profiles,
-      deletion.channelSelector || DEFAULT_CHANNEL_SELECTOR,
-    );
-    const refreshToken = config?.env?.[channelProfile.youtube.oauth_refresh_token_env] || '';
     if (!publication.external_id) {
-      throw new Error('Preview has no YouTube video id to delete.');
+      if (publication.status !== 'deleted') {
+        throw new Error('Preview has no YouTube video id to delete.');
+      }
+      deleteReport = {
+        deleted: true,
+        deletedAt: publication.metadata?.deleted_at
+          || publication.metadata?.delete_attempted_at
+          || new Date().toISOString(),
+        alreadyAbsent: true,
+      };
+    } else {
+      const profiles = await loadPublicationChannelProfiles(
+        'services/product-video-agent/publication-channels.example.json',
+        { projectRoot },
+      );
+      const channelProfile = findPublicationChannelProfile(
+        profiles,
+        deletion.channelSelector || DEFAULT_CHANNEL_SELECTOR,
+      );
+      const refreshToken = config?.env?.[channelProfile.youtube.oauth_refresh_token_env] || '';
+      if (!refreshToken) {
+        throw new Error('YouTube refresh token is unavailable for this channel.');
+      }
+      const clientConfig = await (dependencies.loadYoutubeClientCredentials || loadYoutubeClientCredentials)(
+        channelProfile.youtube.oauth_client_secret_path,
+        projectRoot,
+      );
+      const deleted = await (dependencies.deleteYoutubeVideo || deleteYoutubeVideo)({
+        externalId: publication.external_id,
+        clientConfig,
+        refreshToken,
+        channelKey: channelProfile?.account_key,
+      });
+      deleteReport = {
+        deleted: true,
+        deletedAt: deleted.deletedAt,
+        alreadyAbsent: deleted.alreadyAbsent === true,
+      };
     }
-    if (!refreshToken) {
-      throw new Error('YouTube refresh token is unavailable for this channel.');
-    }
-    const clientConfig = await (dependencies.loadYoutubeClientCredentials || loadYoutubeClientCredentials)(
-      channelProfile.youtube.oauth_client_secret_path,
-      projectRoot,
-    );
-    const deleted = await (dependencies.deleteYoutubeVideo || deleteYoutubeVideo)({
-      externalId: publication.external_id,
-      clientConfig,
-      refreshToken,
-      channelKey: channelProfile?.account_key,
-    });
-    deleteReport = {
-      deleted: true,
-      deletedAt: deleted.deletedAt,
-    };
   } catch (error) {
     deleteReport = {
       deleted: false,
@@ -892,6 +903,7 @@ async function executeDeletePreviewTask(task, config, dependencies = {}) {
       deleted_preview_external_id: publication.external_id || '',
       deleted_preview_deleted_at: deleteReport.deleted ? deleteReport.deletedAt : '',
       deleted_preview_delete_error: deleteReport.error || '',
+      deleted_preview_already_absent: deleteReport.alreadyAbsent === true,
       deleted_preview_render_path: renderPath,
       deleted_preview_render_deleted_at: renderDeleteReport.deleted ? renderDeleteReport.deletedAt : '',
       deleted_preview_render_delete_error: renderDeleteReport.error || '',

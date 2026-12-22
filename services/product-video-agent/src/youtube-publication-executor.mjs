@@ -423,13 +423,21 @@ export async function deleteYoutubeVideo({
   });
 
   if (!response.ok) {
-    const { bodyText } = await readJsonResponse(response);
+    const { bodyText, payload } = await readJsonResponse(response);
+    if (response.status === 404 && extractYoutubeErrorReason(payload) === 'videoNotFound') {
+      return {
+        externalId: videoId,
+        deletedAt: new Date().toISOString(),
+        alreadyAbsent: true,
+      };
+    }
     throw new Error(`YouTube delete failed (${response.status}): ${bodyText || 'no body'}`);
   }
 
   return {
     externalId: videoId,
     deletedAt: new Date().toISOString(),
+    alreadyAbsent: false,
   };
 }
 

@@ -138,7 +138,62 @@ test('deleteYoutubeVideo sends the delete request for a rejected preview', async
   });
 
   assert.equal(deleted.externalId, 'yt-123');
+  assert.equal(deleted.alreadyAbsent, false);
   assert.ok(calls.some((call) => call.url.includes('/youtube/v3/videos?id=yt-123')));
+});
+
+test('deleteYoutubeVideo treats videoNotFound as idempotent success', async () => {
+  const deleted = await deleteYoutubeVideo({
+    externalId: 'already-gone',
+    clientConfig: {
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+    },
+    refreshToken: 'refresh-token',
+    fetchImpl: async (url) => {
+      if (String(url).includes('oauth2.googleapis.com/token')) {
+        return Response.json({ access_token: 'access-token', expires_in: 3600, token_type: 'Bearer' });
+      }
+      if (String(url).includes('/youtube/v3/videos?id=already-gone')) {
+        return Response.json({
+          error: {
+            code: 404,
+            errors: [{ reason: 'videoNotFound' }],
+          },
+        }, { status: 404 });
+      }
+      throw new Error(`Unexpected fetch call: ${url}`);
+    },
+  });
+
+  assert.equal(deleted.externalId, 'already-gone');
+  assert.equal(deleted.alreadyAbsent, true);
+  assert.ok(deleted.deletedAt);
+});
+
+test('deleteYoutubeVideo preserves non-videoNotFound failures', async () => {
+  await assert.rejects(deleteYoutubeVideo({
+    externalId: 'forbidden-video',
+    clientConfig: {
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+    },
+    refreshToken: 'refresh-token',
+    fetchImpl: async (url) => {
+      if (String(url).includes('oauth2.googleapis.com/token')) {
+        return Response.json({ access_token: 'access-token', expires_in: 3600, token_type: 'Bearer' });
+      }
+      if (String(url).includes('/youtube/v3/videos?id=forbidden-video')) {
+        return Response.json({
+          error: {
+            code: 403,
+            errors: [{ reason: 'forbidden' }],
+          },
+        }, { status: 403 });
+      }
+      throw new Error(`Unexpected fetch call: ${url}`);
+    },
+  }), /YouTube delete failed \(403\)/u);
 });
 
 test('fetchYoutubeVideoStatus returns the live YouTube visibility state', async () => {
