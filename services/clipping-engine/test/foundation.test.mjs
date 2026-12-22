@@ -24,7 +24,7 @@ const AS_OF = new Date('2026-11-24T12:00:00.000Z');
 test('example config proves profiles are dynamic and disabled by default', async () => {
   const config = await loadClippingEngineConfig();
   assert.equal(config.enabled, false);
-  assert.equal(config.schema_version, '1.11');
+  assert.equal(config.schema_version, '1.12');
   assert.equal(config.media.production_enabled, false);
   assert.deepEqual(
     config.search_profiles.map((profile) => profile.key),
@@ -54,6 +54,16 @@ test('example config proves profiles are dynamic and disabled by default', async
   assert.equal(
     config.search_profiles[0].rights.configured_underlying_ip_policy.basis,
     'operator_risk_acceptance',
+  );
+  assert.equal(config.search_profiles[0].topic.label, 'Gaming');
+  assert.equal(config.search_profiles[0].topic.include_terms.includes('pokemon'), true);
+  assert.deepEqual(
+    config.search_profiles[0].topic.preferred_terms,
+    ['GTA VI', 'GTA 6', 'Grand Theft Auto VI'],
+  );
+  assert.deepEqual(
+    config.search_profiles[0].rights.configured_underlying_ip_policy.applies_to_terms,
+    config.search_profiles[0].topic.preferred_terms,
   );
   assert.deepEqual(
     config.channel_profiles.find((profile) => profile.key === 'gaming-pilot').destinations

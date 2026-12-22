@@ -175,6 +175,26 @@ test('volatile card counters and age labels do not manufacture a material change
   );
 });
 
+test('gaining a configured topic preference is a material card change', () => {
+  const ordinaryGaming = candidate({
+    id: 'trend-change',
+    rank: 1,
+    profile: 'gaming-gta-vi-pilot',
+  });
+  const currentlyPreferred = {
+    ...ordinaryGaming,
+    routes: ordinaryGaming.routes.map((route) => ({
+      ...route,
+      matched_preferred_terms: ['gta vi'],
+    })),
+  };
+
+  assert.notEqual(
+    createDiscoveryCardFingerprint(ordinaryGaming),
+    createDiscoveryCardFingerprint(currentlyPreferred),
+  );
+});
+
 test('selection shares bounded detail capacity across routed profiles', async () => {
   const config = await loadClippingEngineConfig();
   const allocator = config.discovery_allocator;

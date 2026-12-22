@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.11",
+  "schema_version": "1.12",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -279,8 +279,18 @@
       "channel_profile_key": "gaming-pilot",
       "enabled": false,
       "topic": {
-        "label": "Grand Theft Auto VI",
-        "include_terms": ["GTA VI", "GTA 6", "Grand Theft Auto VI"],
+        "label": "Gaming",
+        "include_terms": [
+          "gaming",
+          "gameplay",
+          "game",
+          "roblox",
+          "pokemon",
+          "GTA VI",
+          "GTA 6",
+          "Grand Theft Auto VI"
+        ],
+        "preferred_terms": ["GTA VI", "GTA 6", "Grand Theft Auto VI"],
         "exclude_terms": ["leak", "pre-release", "ending", "final mission", "cheat", "mod menu"]
       },
       "rights": {
@@ -302,6 +312,7 @@
         "unknown_rights_action": "block",
         "configured_underlying_ip_policy": {
           "basis": "operator_risk_acceptance",
+          "applies_to_terms": ["GTA VI", "GTA 6", "Grand Theft Auto VI"],
           "accepted_by": "operator",
           "accepted_at": "2026-11-30T12:00:00.000Z",
           "revision": "gta-vi-pilot-2026-11-30",
@@ -337,6 +348,7 @@
       "topic": {
         "label": "General podcasts",
         "include_terms": ["podcast", "interview"],
+        "preferred_terms": [],
         "exclude_terms": []
       },
       "rights": {

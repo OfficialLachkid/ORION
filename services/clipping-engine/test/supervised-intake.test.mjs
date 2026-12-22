@@ -370,6 +370,45 @@ test('trusted search-profile policy binds operator IP risk acceptance after mode
   assert.equal(result.campaign.rights.underlying_ip_evidence_url, policy.evidence_url);
 });
 
+test('a non-GTA gaming campaign cannot inherit or manufacture the GTA operator-risk policy', async () => {
+  const campaignUrl = 'https://contentrewards.com/c/campaigns/marvel-gaming';
+  const { config, request } = await setup({ operator_assumptions: undefined });
+  request.campaign_url = campaignUrl;
+  request.discovery_approval.campaign_url = campaignUrl;
+  const extracted = {
+    ...campaign(),
+    title: 'Marvel Contest of Champions gaming campaign',
+    brief: 'Create short gameplay clips from the supplied source.',
+    source_url: campaignUrl,
+    rights: {
+      ...campaign().rights,
+      underlying_ip_basis: 'operator_risk_acceptance',
+      underlying_ip_evidence_url: 'https://untrusted.example/operator-policy',
+      policy_revision: 'untrusted-model-output',
+    },
+  };
+  const result = await runSupervisedCampaignIntake({
+    request,
+    config,
+    asOf: NOW,
+    inspectCampaign: async () => ({
+      status: 'inspected',
+      url: campaignUrl,
+      title: 'Marvel Contest of Champions [GAMING]',
+      body: 'Gameplay clipping campaign.',
+      links: [],
+    }),
+    acquireLock: () => () => {},
+    inspectModel: async () => ({ installed: true, loadedModelCount: 0 }),
+    extractCampaign: async () => extracted,
+  });
+
+  assert.equal(result.status, 'not_shortlisted');
+  assert.equal(result.campaign.rights.underlying_ip_basis, 'unknown');
+  assert.equal(result.campaign.rights.underlying_ip_evidence_url, undefined);
+  assert.equal(result.campaign.rights.policy_revision, '');
+});
+
 test('supervised intake fails before browser access when approval URL does not match', async () => {
   const { config, request } = await setup();
   let inspected = false;

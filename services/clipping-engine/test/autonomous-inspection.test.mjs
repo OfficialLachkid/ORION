@@ -119,7 +119,8 @@ test('one broad campaign set routes into matching niche profiles before bounded 
   ], { minimumScore: 60, safetyLimit: 20 });
   assert.equal(selected.length, 1);
   assert.equal(selected[0].candidate.source_url, routed[0].source_url);
-  assert.equal(selected[0].deterministic_assessment.score, 65);
+  assert.equal(selected[0].deterministic_assessment.score, 75);
+  assert.equal(selected[0].deterministic_assessment.signals.includes('matched_preferred_topic'), true);
 });
 
 test('marketplace collection context routes semantically titled campaigns without model inference', async () => {
@@ -140,6 +141,43 @@ test('marketplace collection context routes semantically titled campaigns withou
     'gaming-gta-vi-pilot',
   ]);
   assert.deepEqual(candidate.routes[0].matched_include_terms, ['gta 6']);
+  assert.deepEqual(candidate.routes[0].matched_preferred_terms, ['gta 6']);
+});
+
+test('broad gaming topics route without inheriting the configurable GTA preference', async () => {
+  const { config } = await setup();
+  const routed = routeDiscoveredCampaigns({
+    candidates: [
+      {
+        source_url: 'https://contentrewards.com/c/campaigns/marvel',
+        title: 'Marvel Contest of Champions [GAMING]',
+        observed_text: '$2 per 1K views. 1K minimum views.',
+        access_mode: 'open',
+      },
+      {
+        source_url: 'https://contentrewards.com/c/campaigns/roblox',
+        title: 'Gameful Roblox clips',
+        observed_text: 'Gameplay campaign.',
+        access_mode: 'open',
+      },
+      {
+        source_url: 'https://contentrewards.com/c/campaigns/pokemon',
+        title: 'Pokemon Clipping',
+        observed_text: 'Short-form game clips.',
+        access_mode: 'open',
+      },
+    ],
+    searchProfiles: config.search_profiles,
+    includeDisabled: true,
+  });
+
+  assert.equal(routed.length, 3);
+  assert.equal(routed.every((candidate) => candidate.routes[0].search_profile_key
+    === 'gaming-gta-vi-pilot'), true);
+  assert.equal(routed.every((candidate) => candidate.routes[0].matched_preferred_terms.length
+    === 0), true);
+  assert.equal(routed.every((candidate) => !scoreDiscoveredCampaignForInspection(candidate)
+    .signals.includes('matched_preferred_topic')), true);
 });
 
 test('deterministic public evidence authorizes inspection while the local model remains advisory', async () => {
@@ -154,7 +192,7 @@ test('deterministic public evidence authorizes inspection while the local model 
     searchProfiles: config.search_profiles,
     includeDisabled: true,
   });
-  assert.equal(scoreDiscoveredCampaignForInspection(candidate).score, 70);
+  assert.equal(scoreDiscoveredCampaignForInspection(candidate).score, 80);
 
   const selectedDespiteWeakModel = selectInspectionJoinCandidates(candidate ? [candidate] : [], [{
     source_url: candidate.source_url,
@@ -163,7 +201,7 @@ test('deterministic public evidence authorizes inspection while the local model 
     reasons: ['Model did not understand the minimum payout.'],
   }]);
   assert.equal(selectedDespiteWeakModel.length, 1);
-  assert.equal(selectedDespiteWeakModel[0].selection_score, 70);
+  assert.equal(selectedDespiteWeakModel[0].selection_score, 80);
 
   const selectedWithoutModel = selectInspectionJoinCandidates([candidate], []);
   assert.equal(selectedWithoutModel.length, 1);
@@ -183,7 +221,7 @@ test('compact marketplace spent/total budget notation counts as visible evidence
     includeDisabled: true,
   });
   const assessment = scoreDiscoveredCampaignForInspection(candidate);
-  assert.equal(assessment.score, 60);
+  assert.equal(assessment.score, 70);
   assert.equal(assessment.signals.includes('visible_budget_or_cap'), true);
   assert.equal(selectInspectionJoinCandidates([candidate], []).length, 1);
 });
@@ -200,7 +238,7 @@ test('a topic match without enough visible campaign evidence is not joined for i
     searchProfiles: config.search_profiles,
     includeDisabled: true,
   });
-  assert.equal(scoreDiscoveredCampaignForInspection(candidate).score, 45);
+  assert.equal(scoreDiscoveredCampaignForInspection(candidate).score, 55);
   assert.equal(selectInspectionJoinCandidates([candidate], [{
     source_url: candidate.source_url,
     fit_score: 100,
