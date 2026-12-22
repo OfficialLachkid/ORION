@@ -1138,6 +1138,77 @@ test('delete action refreshes the Poke Quizz queue status message after removal'
   assert.equal(result.report.workflowState, 'deleted');
 });
 
+test('delete action normalizes an already-deleted preview without another YouTube call', async () => {
+  const initialPublication = {
+    id: 'publication-already-deleted',
+    video_id: 'video-already-deleted',
+    platform: 'youtube_shorts',
+    account_key: 'poke-quizz-youtube',
+    status: 'deleted',
+    visibility: 'unlisted',
+    preview_url: 'https://youtube.com/shorts/already-gone',
+    external_id: null,
+    uploaded_at: '2026-08-03T10:00:00.000Z',
+    metadata: {
+      workflow_state: 'delete_failed',
+      delete_attempted_at: '2026-08-03T12:00:00.000Z',
+      deleted_preview_delete_error: 'Preview has no YouTube video id to delete.',
+      render_path: '',
+      review_thread_id: '',
+      review_message_id: '',
+    },
+  };
+  const updateCalls = [];
+  const publicationStore = {
+    async fetchPublicationById() {
+      return initialPublication;
+    },
+    async fetchVideoById() {
+      return null;
+    },
+    async updatePublication(id, patch) {
+      updateCalls.push({ id, patch });
+      return {
+        ...initialPublication,
+        ...patch,
+        metadata: { ...initialPublication.metadata, ...(patch.metadata || {}) },
+      };
+    },
+  };
+  let youtubeDeleteCalls = 0;
+
+  const result = await executeProductVideoAction(
+    'poke_quizz_delete_preview',
+    {
+      task_id: 'TASK-ORION-PQ-DELETE-ALREADY-DELETED',
+      poke_quizz_delete: {
+        publicationId: initialPublication.id,
+        channelSelector: 'poke-quizz-youtube',
+      },
+    },
+    { env: {} },
+    {
+      publicationStore,
+      deleteYoutubeVideo: async () => {
+        youtubeDeleteCalls += 1;
+        throw new Error('YouTube should not be called.');
+      },
+      syncQueueStatusMessage: async () => ({ posted: true }),
+      queueStatusChannelProfile: {
+        platform: 'youtube_shorts',
+        account_key: 'poke-quizz-youtube',
+      },
+    },
+  );
+
+  assert.equal(youtubeDeleteCalls, 0);
+  assert.equal(updateCalls[0].patch.status, 'deleted');
+  assert.equal(updateCalls[0].patch.metadata.workflow_state, 'deleted');
+  assert.equal(updateCalls[0].patch.metadata.deleted_preview_delete_error, '');
+  assert.equal(updateCalls[0].patch.metadata.deleted_preview_already_absent, true);
+  assert.equal(result.report.state, 'deleted');
+});
+
 test('feedback regeneration falls back to the preferred localized catalog when the rehydrated task has no plan path', async () => {
   const runCalls = [];
   const callSequence = [];
