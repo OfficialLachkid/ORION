@@ -31,6 +31,8 @@ import { runInspectionJoinWorkerOnce } from './src/inspection-join-worker.mjs';
 import { queueRankedCampaignInspections } from './src/discovery-orchestrator.mjs';
 import { createDiscoveryCardFingerprint } from './src/discovery-candidate-cache.mjs';
 import { runCampaignIntakeWorkerOnce } from './src/campaign-intake-worker.mjs';
+import { tryAcquireContentRewardsBrowserLock } from './src/content-rewards-browser-lock.mjs';
+import { executeSupervisedCampaignCycleRuntime } from './src/campaign-cycle-runtime.mjs';
 import { normalizeMarketplaceSubmissionRequest } from './src/marketplace-submission-contract.mjs';
 import { resolveMarketplaceSubmissionAdapter } from './src/marketplace-submission-registry.mjs';
 import { ensureRealDirectoryInside } from './src/media-path-safety.mjs';
@@ -48,11 +50,26 @@ export async function discoverClippingCampaigns({
   execute = false,
   includeDisabledProfiles = false,
   discoveryRunner = runContentRewardsDiscovery,
+  browserLockHeld = false,
+  acquireBrowserLock,
 } = {}) {
   if (!execute) {
     throw new Error('Campaign discovery requires --execute-supervised-discovery.');
   }
   const root = projectRoot || process.cwd();
+  const browserLock = browserLockHeld ? null : tryAcquireContentRewardsBrowserLock({
+    projectRoot: root,
+    ...(acquireBrowserLock ? { acquireLock: acquireBrowserLock } : {}),
+  });
+  if (browserLock && !browserLock.acquired) {
+    return {
+      schema: 'orion-clipping-campaign-discovery.v1',
+      status: 'deferred_resource_busy',
+      resource: 'content_rewards_browser',
+      candidates: [],
+    };
+  }
+  try {
   const config = await loadClippingEngineConfig(configPath, root);
   const marketplace = config.marketplaces.find((item) => item.key === marketplaceKey);
   if (!marketplace) throw new Error(`Unknown clipping marketplace: ${marketplaceKey}`);
@@ -119,6 +136,9 @@ export async function discoverClippingCampaigns({
       };
     }),
   };
+  } finally {
+    browserLock?.release?.();
+  }
 }
 
 export async function executeClippingInspectionJoin({
@@ -146,9 +166,25 @@ export async function discoverAndQueueClippingCampaigns({
   candidateCacheRepository,
   discoveryRunner = runContentRewardsDiscovery,
   inspectCampaign,
+  acquireBrowserLock,
 } = {}) {
   if (!execute) throw new Error('Discovery orchestration requires --execute-supervised-discovery.');
   const root = projectRoot || process.cwd();
+  const browserLock = tryAcquireContentRewardsBrowserLock({
+    projectRoot: root,
+    ...(acquireBrowserLock ? { acquireLock: acquireBrowserLock } : {}),
+  });
+  if (!browserLock.acquired) {
+    return {
+      schema: 'orion-clipping-discovery-orchestration.v1',
+      status: 'deferred_resource_busy',
+      resource: 'content_rewards_browser',
+      inspected_count: 0,
+      queued_count: 0,
+      candidates: [],
+    };
+  }
+  try {
   const config = await loadClippingEngineConfig(configPath, root);
   const marketplace = config.marketplaces.find((item) => item.key === marketplaceKey);
   if (!marketplace) throw new Error(`Unknown clipping marketplace: ${marketplaceKey}`);
@@ -160,6 +196,7 @@ export async function discoverAndQueueClippingCampaigns({
     execute: true,
     includeDisabledProfiles,
     discoveryRunner,
+    browserLockHeld: true,
   });
   return queueRankedCampaignInspections({
     discovery,
@@ -171,6 +208,9 @@ export async function discoverAndQueueClippingCampaigns({
     ...(inspectCampaign ? { inspectCampaign } : {}),
     projectRoot: root,
   });
+  } finally {
+    browserLock.release?.();
+  }
 }
 
 export async function executeClippingCampaignIntake({
@@ -185,6 +225,34 @@ export async function executeClippingCampaignIntake({
   const root = projectRoot || process.cwd();
   const config = await loadClippingEngineConfig(configPath, root);
   return workerRunner({ config, runtimeConfig, store, projectRoot: root });
+}
+
+export async function executeSupervisedClippingCampaignCycle({
+  configPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  marketplaceKey = 'content-rewards',
+  execute = false,
+  includeDisabledProfiles = false,
+  postToDiscord = false,
+  store,
+  maxSteps,
+  dependencies = {},
+} = {}) {
+  if (!execute) throw new Error('Campaign cycle requires --execute-supervised-cycle.');
+  if (!postToDiscord) throw new Error('Campaign cycle requires --post-to-discord.');
+  const root = projectRoot || process.cwd();
+  return executeSupervisedCampaignCycleRuntime({
+    configPath,
+    projectRoot: root,
+    runtimeConfig,
+    marketplaceKey,
+    includeDisabledProfiles,
+    store,
+    maxSteps,
+    dependencies,
+    discoverAndQueue: discoverAndQueueClippingCampaigns,
+  });
 }
 
 export async function validateClippingEngine(options = {}) {
@@ -269,13 +337,30 @@ export async function inspectClippingCampaign({
   intakeRunner = runSupervisedCampaignIntake,
   persist = false,
   store,
+  acquireBrowserLock,
 } = {}) {
   if (!inputPath) throw new Error('Supervised campaign intake requires --input <json-file>.');
   const root = projectRoot || process.cwd();
   const config = await loadClippingEngineConfig(configPath, root);
   const request = JSON.parse(await readFile(resolve(root, inputPath), 'utf8'));
   const persistenceStore = persist ? (store || ClippingCampaignStore.fromEnv(env)) : null;
-  return intakeRunner({ request, config, projectRoot: root, env, store: persistenceStore });
+  const browserLock = tryAcquireContentRewardsBrowserLock({
+    projectRoot: root,
+    ...(acquireBrowserLock ? { acquireLock: acquireBrowserLock } : {}),
+  });
+  if (!browserLock.acquired) {
+    return {
+      schema: 'orion-clipping-supervised-intake.v1',
+      status: 'deferred_resource_busy',
+      resource: 'content_rewards_browser',
+      retryable: true,
+    };
+  }
+  try {
+    return await intakeRunner({ request, config, projectRoot: root, env, store: persistenceStore });
+  } finally {
+    browserLock.release?.();
+  }
 }
 
 export async function qualifyOneClippingCampaign({
@@ -482,6 +567,7 @@ export async function executeClippingPublishSubmitWorker({
   execute = false,
   workerRunner = runClippingPublishSubmitWorkerOnce,
   dependencies = {},
+  acquireBrowserLock,
   now = new Date(),
 } = {}) {
   if (!execute) throw new Error('Publish & Submit worker requires --execute-publish-submit.');
@@ -490,7 +576,19 @@ export async function executeClippingPublishSubmitWorker({
     loadClippingEngineConfig(configPath, root),
     loadPublicationChannelProfiles(channelsPath, { projectRoot: root }),
   ]);
-  return workerRunner({
+  const browserLock = tryAcquireContentRewardsBrowserLock({
+    projectRoot: root,
+    ...(acquireBrowserLock ? { acquireLock: acquireBrowserLock } : {}),
+  });
+  if (!browserLock.acquired) {
+    return {
+      status: 'deferred_resource_busy',
+      resource: 'content_rewards_browser',
+      reason: browserLock.reason,
+    };
+  }
+  try {
+    return await workerRunner({
     config,
     runtimeConfig,
     publicationProfiles,
@@ -499,7 +597,10 @@ export async function executeClippingPublishSubmitWorker({
     publicationStore,
     dependencies,
     now,
-  });
+    });
+  } finally {
+    browserLock.release?.();
+  }
 }
 
 export async function preflightClippingMarketplaceSubmission({
@@ -510,6 +611,7 @@ export async function preflightClippingMarketplaceSubmission({
   now = new Date(),
   fsExists,
   cliRunner,
+  acquireBrowserLock,
 } = {}) {
   if (!inputPath) throw new Error('Marketplace submission preflight requires --input <json-file>.');
   const root = projectRoot || process.cwd();
@@ -526,16 +628,31 @@ export async function preflightClippingMarketplaceSubmission({
     throw new Error('Marketplace submission request does not match the current permission revision.');
   }
   const adapter = resolveMarketplaceSubmissionAdapter(request.marketplace_key);
-  return adapter.preflight({
-    marketplace,
-    request,
-    expectedRevision: permissionRevision,
-    env,
-    asOf: now,
-    ...(fsExists ? { fsExists } : {}),
-    ...(cliRunner ? { cliRunner } : {}),
-    cwd: root,
+  const browserLock = tryAcquireContentRewardsBrowserLock({
+    projectRoot: root,
+    ...(acquireBrowserLock ? { acquireLock: acquireBrowserLock } : {}),
   });
+  if (!browserLock.acquired) {
+    return {
+      schema: 'orion-marketplace-submission-preflight.v1',
+      status: 'deferred_resource_busy',
+      reason: browserLock.reason,
+    };
+  }
+  try {
+    return await adapter.preflight({
+      marketplace,
+      request,
+      expectedRevision: permissionRevision,
+      env,
+      asOf: now,
+      ...(fsExists ? { fsExists } : {}),
+      ...(cliRunner ? { cliRunner } : {}),
+      cwd: root,
+    });
+  } finally {
+    browserLock.release?.();
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -554,6 +671,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const executeSupervisedDiscovery = process.argv.includes('--execute-supervised-discovery');
   const executeInspectionJoin = process.argv.includes('--execute-inspection-join');
   const executeCampaignIntake = process.argv.includes('--execute-campaign-intake');
+  const executeSupervisedCycle = process.argv.includes('--execute-supervised-cycle');
   const executePublishSubmit = process.argv.includes('--execute-publish-submit');
   const includeDisabledProfiles = process.argv.includes('--include-disabled-profiles');
   const benchmarkManifestFlagIndex = process.argv.indexOf('--benchmark-manifest');
@@ -585,6 +703,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       ? await executeClippingCampaignIntake({
         configPath,
         execute: executeCampaignIntake,
+      })
+    : command === 'campaign-cycle'
+      ? await executeSupervisedClippingCampaignCycle({
+        configPath,
+        execute: executeSupervisedCycle,
+        includeDisabledProfiles,
+        postToDiscord,
       })
     : command === 'shortlist'
       ? await buildClippingCampaignShortlist({ inputPath, configPath })

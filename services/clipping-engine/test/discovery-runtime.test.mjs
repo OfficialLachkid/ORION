@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { discoverClippingCampaigns } from '../index.mjs';
+import {
+  discoverAndQueueClippingCampaigns,
+  discoverClippingCampaigns,
+} from '../index.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import {
   extractVisibleCampaignEconomics,
@@ -20,6 +23,7 @@ test('broad discovery ranks opaque campaign cards economically before model qual
     execute: true,
     includeDisabledProfiles: true,
     runtimeConfig: { env: {} },
+    acquireBrowserLock: () => () => {},
     discoveryRunner: async ({ searchProfile }) => {
       assert.equal(searchProfile, null);
       return {
@@ -47,6 +51,20 @@ test('broad discovery ranks opaque campaign cards economically before model qual
   assert.equal(result.candidates[0].title, PERPLEXITY.title);
   assert.equal(result.candidates[0].routes.length, 0);
   assert.equal(result.candidates[0].priority.priority_score, 70);
+});
+
+test('discovery and detail inspection share one lock and defer before browser access', async () => {
+  let browserCalled = false;
+  const result = await discoverAndQueueClippingCampaigns({
+    execute: true,
+    includeDisabledProfiles: true,
+    runtimeConfig: { env: {} },
+    discoveryRunner: async () => { browserCalled = true; return { status: 'discovered' }; },
+    acquireBrowserLock: () => { throw new Error('Resource lock is already held: browser.lock'); },
+  });
+  assert.equal(result.status, 'deferred_resource_busy');
+  assert.equal(result.resource, 'content_rewards_browser');
+  assert.equal(browserCalled, false);
 });
 
 test('visible economics are advisory and do not claim campaign eligibility', () => {

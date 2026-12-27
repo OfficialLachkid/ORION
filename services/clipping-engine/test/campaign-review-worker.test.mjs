@@ -53,7 +53,7 @@ test('qualification worker posts one exact-revision card and leaves media disabl
   const calls = [];
   const persisted = [];
   const store = {
-    claimClippingJobs: async () => [{
+    claimClippingJobsByType: async () => [{
       id: 'job-id',
       job_type: 'qualify_campaign',
       claim_token: 'claim-token',
@@ -122,7 +122,7 @@ test('qualification worker never posts a campaign with required account warm-up'
     runtimeConfig: { channelIds: { clipping: 'clipping-channel-id' }, env: {} },
     asOf: TEST_NOW,
     store: {
-      claimClippingJobs: async () => [{
+      claimClippingJobsByType: async () => [{
         id: 'job-id', job_type: 'qualify_campaign', claim_token: 'claim-token',
         input_ref: { campaign_id: row.id, revision_hash: row.revision_hash },
       }],
@@ -164,7 +164,7 @@ test('qualification worker fails before claiming when the clipping channel is no
   await assert.rejects(() => runCampaignQualificationWorkerOnce({
     config,
     runtimeConfig: { channelIds: {}, env: {} },
-    store: { claimClippingJobs: async () => { claimed = true; return []; } },
+    store: { claimClippingJobsByType: async () => { claimed = true; return []; } },
   }), /DISCORD_CLIPPING_CHANNEL_ID/u);
   assert.equal(claimed, false);
 });
@@ -175,30 +175,24 @@ test('qualification worker respects the disabled engine kill switch before claim
   await assert.rejects(() => runCampaignQualificationWorkerOnce({
     config,
     runtimeConfig: { channelIds: { clipping: 'channel-id' }, env: {} },
-    store: { claimClippingJobs: async () => { claimed = true; return []; } },
+    store: { claimClippingJobsByType: async () => { claimed = true; return []; } },
   }), /must be enabled/u);
   assert.equal(claimed, false);
 });
 
-test('qualification worker defers a different clipping job type without consuming it', async () => {
+test('qualification worker uses a typed claim that cannot consume a different job type', async () => {
   const config = await enabledConfig();
-  let deferred;
+  let claim;
   const result = await runCampaignQualificationWorkerOnce({
     config,
     runtimeConfig: { channelIds: { clipping: 'channel-id' }, env: {} },
     asOf: TEST_NOW,
     store: {
-      claimClippingJobs: async () => [{
-        id: 'join-job',
-        job_type: 'join_campaign_for_inspection',
-        claim_token: 'claim-token',
-      }],
-      deferClaimedJob: async (input) => { deferred = input; },
+      claimClippingJobsByType: async (input) => { claim = input; return []; },
     },
   });
-  assert.equal(result.status, 'incompatible_job_deferred');
-  assert.equal(deferred.jobId, 'join-job');
-  assert.equal(deferred.nextRetryAt, '2026-12-01T10:05:00.000Z');
+  assert.equal(result.status, 'idle');
+  assert.deepEqual(claim.jobTypes, ['qualify_campaign']);
 });
 
 test('Discord post failure moves the claimed job to durable review', async () => {
@@ -210,7 +204,7 @@ test('Discord post failure moves the claimed job to durable review', async () =>
     config,
     runtimeConfig: { channelIds: { clipping: 'channel-id' }, env: {} },
     store: {
-      claimClippingJobs: async () => [{
+      claimClippingJobsByType: async () => [{
         id: 'job-id', job_type: 'qualify_campaign', claim_token: 'claim-token',
         input_ref: { campaign_id: row.id, revision_hash: row.revision_hash },
       }],

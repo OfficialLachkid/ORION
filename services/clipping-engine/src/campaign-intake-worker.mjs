@@ -6,6 +6,7 @@ import {
   recordDiscoveryOutcome,
 } from './discovery-candidate-cache.mjs';
 import { runSupervisedCampaignIntake } from './supervised-intake.mjs';
+import { tryAcquireContentRewardsBrowserLock } from './content-rewards-browser-lock.mjs';
 
 const JOB_TYPE = 'inspect_campaign_revision';
 const RETRYABLE_STATUSES = new Set([
@@ -72,6 +73,7 @@ export async function runCampaignIntakeWorkerOnce({
   candidateCacheRepository = null,
   workerId = `clipping-campaign-intake-${process.pid}`,
   intake = runSupervisedCampaignIntake,
+  acquireBrowserLock,
   now = new Date(),
 } = {}) {
   const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig?.env);
@@ -82,6 +84,19 @@ export async function runCampaignIntakeWorkerOnce({
       projectRoot,
     })
     : null);
+  const browserLock = tryAcquireContentRewardsBrowserLock({
+    projectRoot,
+    ...(acquireBrowserLock ? { acquireLock: acquireBrowserLock } : {}),
+  });
+  if (!browserLock.acquired) {
+    return {
+      status: 'deferred_resource_busy',
+      job_type: JOB_TYPE,
+      resource: 'content_rewards_browser',
+      reason: browserLock.reason,
+    };
+  }
+  try {
   const [job] = await campaignStore.claimClippingJobsByType({
     workerId,
     jobTypes: [JOB_TYPE],
@@ -118,6 +133,13 @@ export async function runCampaignIntakeWorkerOnce({
     });
 
     if (result.status === 'qualification_queued' || result.status === 'not_shortlisted') {
+      const eligibility = result.deterministic_assessment?.eligibility || null;
+      const rejection = result.status === 'not_shortlisted' ? {
+        deterministic_status: String(eligibility?.status || 'rejected'),
+        blockers: (eligibility?.blockers || []).slice(0, 20),
+        review: (eligibility?.review || []).slice(0, 20),
+        score: Number(result.deterministic_assessment?.score || 0),
+      } : null;
       await campaignStore.completeClaimedJob({
         jobId: job.id,
         claimToken: job.claim_token,
@@ -127,6 +149,7 @@ export async function runCampaignIntakeWorkerOnce({
           search_profile_key: input.search_profile_key,
           persistence: result.persistence || null,
           inspection: result.inspection || null,
+          ...(rejection ? { rejection } : {}),
         },
         receipt: {
           intake_status: result.status,
@@ -134,13 +157,14 @@ export async function runCampaignIntakeWorkerOnce({
           deterministic_status: result.deterministic_assessment?.eligibility?.status
             || result.campaign?.eligibility?.status
             || '',
+          ...(rejection ? { rejection } : {}),
         },
       });
       const cache = await persistDiscoveryOutcome({
         repository: cacheRepository,
         sourceUrl: input.campaign_url,
         status: result.status,
-        reason: result.status,
+        reason: rejection?.blockers?.join(',') || result.status,
         allocator: config.discovery_allocator,
         now,
       });
@@ -148,6 +172,7 @@ export async function runCampaignIntakeWorkerOnce({
         status: 'completed',
         job_id: job.id,
         intake_status: result.status,
+        ...(rejection ? { rejection } : {}),
         discovery_cache_updated: cache.updated,
         ...(cache.warning ? { cache_warning: cache.warning } : {}),
       };
@@ -227,5 +252,8 @@ export async function runCampaignIntakeWorkerOnce({
       error: safeError(error),
     });
     return { status: 'review', job_id: job.id, error: safeError(error) };
+  }
+  } finally {
+    browserLock.release?.();
   }
 }

@@ -624,19 +624,21 @@ export function scoreCampaignCandidate({ campaign: input, eligibility }) {
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
+export function assessCampaignCandidate(candidate, context) {
+  const campaign = normalizeCampaignImport(candidate);
+  const eligibility = evaluateCampaignEligibility({ campaign, ...context });
+  return {
+    campaign,
+    revision_hash: createCampaignRevisionHash(campaign),
+    eligibility,
+    score: scoreCampaignCandidate({ campaign, eligibility }),
+  };
+}
+
 export function buildCampaignShortlist(candidates, context) {
   const maximum = Math.max(1, Math.min(10, Number(context?.limit || 5)));
   return candidates
-    .map((candidate) => {
-      const campaign = normalizeCampaignImport(candidate);
-      const eligibility = evaluateCampaignEligibility({ campaign, ...context });
-      return {
-        campaign,
-        revision_hash: createCampaignRevisionHash(campaign),
-        eligibility,
-        score: scoreCampaignCandidate({ campaign, eligibility }),
-      };
-    })
+    .map((candidate) => assessCampaignCandidate(candidate, context))
     .filter((item) => item.eligibility.status !== 'rejected')
     .sort((left, right) => right.score - left.score || left.campaign.title.localeCompare(right.campaign.title))
     .slice(0, maximum);

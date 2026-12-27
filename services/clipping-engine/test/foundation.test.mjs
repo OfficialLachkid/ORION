@@ -97,6 +97,7 @@ test('campaign inspection forwards the shared runtime environment to the intake 
     const result = await inspectClippingCampaign({
       inputPath,
       env,
+      acquireBrowserLock: () => () => {},
       intakeRunner: async (options) => ({
         env: options.env,
         request: options.request,
