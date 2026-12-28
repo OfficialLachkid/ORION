@@ -1,7 +1,7 @@
 const GOOGLE_DOC_HOST = 'docs.google.com';
 const GOOGLE_REDIRECT_HOSTS = new Set(['google.com', 'www.google.com']);
 const GOOGLE_DOC_PATH = /^\/document\/d\/([A-Za-z0-9_-]+)(?:\/|$)/u;
-const MAX_GOOGLE_DOC_EXPORT_BYTES = 1_000_000;
+const DEFAULT_MAX_GOOGLE_DOC_EXPORT_BYTES = 1_000_000;
 
 export function googleDocumentId(value) {
   try {
@@ -35,15 +35,19 @@ export function unwrapGoogleRedirectUrl(value) {
   }
 }
 
-export function buildGoogleDocumentEvidenceRunCode({ targetUrl, maximumChars }) {
+export function buildGoogleDocumentEvidenceRunCode({ targetUrl, maximumChars, maximumBytes }) {
   const documentId = googleDocumentId(targetUrl);
   const exportUrl = buildGoogleDocumentExportUrl(targetUrl);
   const boundedCharacters = Math.max(1_000, Math.min(30_000, Number(maximumChars || 20_000)));
+  const boundedBytes = Math.max(
+    100_000,
+    Math.min(16_000_000, Number(maximumBytes || DEFAULT_MAX_GOOGLE_DOC_EXPORT_BYTES)),
+  );
   return `async (page) => {
     const targetUrl = ${JSON.stringify(targetUrl)};
     const exportUrl = ${JSON.stringify(exportUrl)};
     const expectedDocumentId = ${JSON.stringify(documentId)};
-    const maximumBytes = ${MAX_GOOGLE_DOC_EXPORT_BYTES};
+    const maximumBytes = ${boundedBytes};
     const maximumChars = ${boundedCharacters};
     let response;
     try {
@@ -73,7 +77,7 @@ export function buildGoogleDocumentEvidenceRunCode({ targetUrl, maximumChars }) 
     if (!bytes?.byteLength) return { status: 'empty_response', url: targetUrl };
     if (bytes.byteLength > maximumBytes) return { status: 'response_too_large', url: targetUrl };
     const html = bytes.toString('utf8');
-    return page.evaluate(({ documentHtml, sourceUrl, characterLimit }) => {
+    return page.evaluate(({ documentHtml, sourceUrl, characterLimit, responseBytes }) => {
       const normalize = (value) => String(value || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
       const parsed = new DOMParser().parseFromString(documentHtml, 'text/html');
       parsed.querySelectorAll('script,style,noscript').forEach((element) => element.remove());
@@ -117,8 +121,14 @@ export function buildGoogleDocumentEvidenceRunCode({ targetUrl, maximumChars }) 
         title: normalize(parsed.title || parsed.querySelector('h1')?.textContent || 'Google Document'),
         body: fullBody.slice(0, characterLimit),
         body_truncated: fullBody.length > characterLimit,
+        response_bytes: responseBytes,
         links,
       };
-    }, { documentHtml: html, sourceUrl: targetUrl, characterLimit: maximumChars });
+    }, {
+      documentHtml: html,
+      sourceUrl: targetUrl,
+      characterLimit: maximumChars,
+      responseBytes: bytes.byteLength,
+    });
   }`;
 }

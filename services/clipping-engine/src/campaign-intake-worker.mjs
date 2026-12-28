@@ -241,6 +241,7 @@ export async function runCampaignIntakeWorkerOnce({
       status: 'review',
       job_id: job.id,
       intake_status: result.status,
+      inspection_issue: issue,
       discovery_cache_updated: cache.updated,
       ...(cache.warning ? { cache_warning: cache.warning } : {}),
     };

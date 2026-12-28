@@ -68,9 +68,19 @@ const MarketplaceSchema = z.object({
     allowed_url_prefixes: z.array(z.string().url()).min(1).max(10),
     max_pages_per_inspection: z.number().int().min(1).max(20),
     max_depth: z.number().int().min(0).max(3),
+    max_response_bytes_per_page: z.number().int().min(100_000).max(16_000_000),
+    max_total_response_bytes: z.number().int().min(500_000).max(64_000_000),
     max_chars_per_page: z.number().int().min(1000).max(30_000),
     max_total_chars: z.number().int().min(5000).max(200_000),
-  }).strict().optional(),
+  }).strict().superRefine((settings, context) => {
+    if (settings.max_total_response_bytes < settings.max_response_bytes_per_page) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Total linked-evidence response bytes must cover at least one maximum-size page.',
+        path: ['max_total_response_bytes'],
+      });
+    }
+  }).optional(),
   submission_settings: z.object({
     campaign_url_template: z.string().url(),
     submissions_url: z.string().url(),
@@ -252,7 +262,7 @@ function addDuplicateIssues(items, path, context) {
 }
 
 export const ClippingEngineConfigSchema = z.object({
-  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9', '1.10', '1.11', '1.12']),
+  schema_version: z.enum(['1.6', '1.7', '1.8', '1.9', '1.10', '1.11', '1.12', '1.13']),
   enabled: z.boolean(),
   archive_root: z.string().min(1),
   scratch_root: z.string().min(1),

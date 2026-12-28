@@ -37,6 +37,8 @@ test('linked campaign evidence is bounded by configured public URL prefixes', as
   const { settings } = await marketplaceContext();
   assert.equal(settings.enabled, true);
   assert.equal(settings.maxPages, 12);
+  assert.equal(settings.maxResponseBytesPerPage, 8_000_000);
+  assert.equal(settings.maxTotalResponseBytes, 16_000_000);
   assert.equal(
     canonicalizeLinkedEvidenceUrl(
       'https://app.notion.com/p/RULES-abc?source=copy_link#section',
@@ -51,6 +53,8 @@ test('linked campaign evidence is bounded by configured public URL prefixes', as
     settings,
   });
   assert.match(code, /page\.goto/u);
+  assert.match(code, /maximumBytes = 8000000/u);
+  assert.match(code, /response_bytes: responseBytes/u);
   assert.doesNotMatch(code, /\.click\(|\.fill\(|submit\(/u);
 });
 
@@ -68,7 +72,7 @@ test('public Google Docs evidence uses a bounded inert HTML export reader', asyn
   );
   assert.equal(googleDocumentId('https://docs.google.com/spreadsheets/d/Doc_123/edit'), null);
   const code = buildLinkedEvidencePageRunCode({ targetUrl: documentUrl, settings });
-  assert.match(code, /maximumBytes = 1000000/u);
+  assert.match(code, /maximumBytes = 8000000/u);
   assert.match(code, /context\(\)\.request\.get\(exportUrl/u);
   assert.match(code, /maxRedirects: 5/u);
   assert.match(code, /timeout: 30000/u);
@@ -78,6 +82,40 @@ test('public Google Docs evidence uses a bounded inert HTML export reader', asyn
   assert.doesNotMatch(code, /AbortController/u);
   assert.doesNotMatch(code, /new URL\(response\.url\(\)\)/u);
   assert.doesNotMatch(code, /page\.goto|\.click\(|\.fill\(|submit\(/u);
+});
+
+test('linked evidence enforces a cumulative raw-response budget before later pages are trusted', async () => {
+  const { settings } = await marketplaceContext();
+  const rulesUrl = 'https://app.notion.com/p/Rules';
+  const formatsUrl = 'https://app.notion.com/p/Formats';
+  const result = await collectLinkedCampaignEvidence({
+    initialLinks: [
+      { label: 'Rules', url: rulesUrl },
+      { label: 'Formats', url: formatsUrl },
+    ],
+    settings: {
+      ...settings,
+      maxResponseBytesPerPage: 8_000_000,
+      maxTotalResponseBytes: 10_000_000,
+    },
+    readPage: async (url) => ({
+      status: 'captured',
+      url,
+      title: url.endsWith('/Rules') ? 'Rules' : 'Formats',
+      body: 'Bounded campaign evidence.',
+      body_truncated: false,
+      response_bytes: 6_000_000,
+      links: [],
+    }),
+  });
+  assert.equal(result.status, 'incomplete');
+  assert.equal(result.truncated, true);
+  assert.equal(result.sections.length, 1);
+  assert.equal(result.total_response_bytes, 6_000_000);
+  assert.deepEqual(result.errors, [{
+    url: formatsUrl,
+    reason: 'response_budget_exhausted',
+  }]);
 });
 
 test('Google redirect links unwrap to bounded source evidence without being followed', async () => {

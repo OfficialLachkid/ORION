@@ -80,6 +80,35 @@ test('exhausted cycle posts one compact Discord summary with rejection reasons',
   assert.deepEqual(posted[0].payload, buildCampaignCycleDiscordSummary(result));
 });
 
+test('exhausted cycle exposes the exact linked-evidence blocker in Discord', async () => {
+  const posted = [];
+  const result = await runSupervisedCampaignCycle({
+    discover: async () => ({ status: 'inspection_work_queued', queued_count: 1 }),
+    recover: async () => ({ status: 'no_recoverable_joins', recovered_count: 0 }),
+    qualify: async () => ({ status: 'idle' }),
+    intake: sequence([{
+      status: 'review',
+      job_id: 'intake-blocked',
+      intake_status: 'inspection_blocked',
+      inspection_issue: 'linked_evidence_incomplete (response_too_large) at https://docs.google.com/document/d/example/edit',
+    }, { status: 'idle' }]),
+    join: async () => ({ status: 'idle' }),
+    runtimeConfig: { env: {} },
+    channelId: 'clipping-channel',
+    sendDiscord: async (_runtime, _channel, payload) => {
+      posted.push(payload);
+      return { posted: true, messageId: 'blocked-summary' };
+    },
+    maxSteps: 10,
+    now: NOW,
+  });
+
+  assert.equal(result.status, 'candidates_exhausted');
+  assert.equal(result.rejections.length, 1);
+  assert.match(JSON.stringify(posted[0]), /response_too_large/u);
+  assert.match(JSON.stringify(posted[0]), /docs\.google\.com/u);
+});
+
 test('unexpected cycle failures alert Discord and remain visible to the caller', async () => {
   let alertCount = 0;
   await assert.rejects(() => runSupervisedCampaignCycle({

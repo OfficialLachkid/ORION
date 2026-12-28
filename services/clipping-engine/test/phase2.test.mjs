@@ -301,6 +301,8 @@ test('inspection evidence preserves topic routing when the model summary omits t
     now: NOW,
   });
   assert.equal(withEvidence.blockers.includes('topic_mismatch'), false);
+  assert.equal(withEvidence.blockers.includes('excluded_topic:leak'), false);
+  assert.equal(withEvidence.blockers.includes('excluded_topic:mod menu'), false);
   assert.deepEqual(withEvidence.topic_match, {
     include_term: 'GTA VI',
     source: 'inspection_evidence',
@@ -328,6 +330,46 @@ test('inspection evidence preserves topic routing when the model summary omits t
     include_term: 'GTA VI',
     source: 'inspection_evidence',
   });
+});
+
+test('topic exclusions distinguish prohibited material from material requested by a campaign', async () => {
+  const { searchProfile, channelProfile } = await context();
+  const safeRequirements = campaign({
+    title: 'GTA VI gameplay clips',
+    brief: 'Create ordinary gameplay edits. Prohibited content: leaks, endings, and mod menus.',
+  });
+  const safeResult = evaluateCampaignEligibility({
+    campaign: safeRequirements,
+    searchProfile,
+    channelProfile,
+    topicEvidenceText: 'Do not publish pre-release footage. Cheats are not allowed.',
+    now: NOW,
+  });
+  assert.deepEqual(
+    safeResult.blockers.filter((blocker) => blocker.startsWith('excluded_topic:')),
+    [],
+  );
+
+  const unsafeResult = evaluateCampaignEligibility({
+    campaign: campaign({
+      title: 'GTA VI leaked ending',
+      brief: 'Use pre-release footage and show the final mission.',
+    }),
+    searchProfile,
+    channelProfile,
+    now: NOW,
+  });
+  assert.equal(unsafeResult.blockers.includes('excluded_topic:leak'), true);
+  const preReleaseResult = evaluateCampaignEligibility({
+    campaign: campaign({
+      title: 'GTA VI preview footage',
+      brief: 'Use pre-release footage from the supplied source.',
+    }),
+    searchProfile,
+    channelProfile,
+    now: NOW,
+  });
+  assert.equal(preReleaseResult.blockers.includes('excluded_topic:pre-release'), true);
 });
 
 test('unknown cross-posting permits shortlist but limits the clip to one platform', async () => {
