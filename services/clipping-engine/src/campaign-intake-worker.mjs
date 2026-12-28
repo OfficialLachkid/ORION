@@ -1,5 +1,5 @@
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
-import { ClippingCampaignStore } from './campaign-store.mjs';
+import { ClippingCampaignStore, INTAKE_CONTRACT_REVISION } from './campaign-store.mjs';
 import { buildStandingDiscoveryApproval } from './discovery-orchestrator.mjs';
 import {
   createDiscoveryCandidateCacheRepository,
@@ -49,7 +49,7 @@ async function persistDiscoveryOutcome({
     const updated = recordDiscoveryOutcome(
       cache,
       sourceUrl,
-      { status, reason },
+      { status, reason, contractRevision: INTAKE_CONTRACT_REVISION },
       allocator,
       now,
     );
@@ -114,6 +114,9 @@ export async function runCampaignIntakeWorkerOnce({
     const policyRevision = createMarketplacePermissionRevision(marketplace, 'discovery');
     if (!policyRevision || input.discovery_policy_revision !== policyRevision) {
       throw new Error('Campaign intake discovery authorization revision is stale.');
+    }
+    if (input.intake_contract_revision !== INTAKE_CONTRACT_REVISION) {
+      throw new Error('Campaign intake deterministic contract revision is stale.');
     }
     const result = await intake({
       request: {
@@ -241,6 +244,7 @@ export async function runCampaignIntakeWorkerOnce({
       status: 'review',
       job_id: job.id,
       intake_status: result.status,
+      inspection_issue: issue,
       discovery_cache_updated: cache.updated,
       ...(cache.warning ? { cache_warning: cache.warning } : {}),
     };

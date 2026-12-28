@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
+import { INTAKE_CONTRACT_REVISION } from '../src/campaign-store.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import {
   recoverPreMutationInspectionJoins,
@@ -98,6 +99,9 @@ test('verified join enqueues each routed profile for evidence intake', async () 
     'podcast-proof-profile',
   ]);
   assert.ok(calls.every((item) => item.priority === 80));
+  assert.ok(calls.every(
+    (item) => item.intakeContractRevision === INTAKE_CONTRACT_REVISION,
+  ));
 });
 
 test('ambiguous join outcomes enter durable review without retry', async () => {

@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.12",
+  "schema_version": "1.13",
   "enabled": false,
   "archive_root": "/Volumes/T7/ORION/clipping",
   "scratch_root": "data/runtime/clipping",
@@ -138,6 +138,8 @@
         ],
         "max_pages_per_inspection": 12,
         "max_depth": 2,
+        "max_response_bytes_per_page": 8000000,
+        "max_total_response_bytes": 16000000,
         "max_chars_per_page": 20000,
         "max_total_chars": 80000
       },

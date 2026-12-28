@@ -21,6 +21,7 @@ import {
 } from '../src/campaign-qualifier.mjs';
 import {
   ClippingCampaignStore,
+  INTAKE_CONTRACT_REVISION,
   PRODUCTION_CONTRACT_REVISION,
   QUALIFICATION_CONTRACT_REVISION,
   SupabaseQuotaError,
@@ -301,6 +302,8 @@ test('inspection evidence preserves topic routing when the model summary omits t
     now: NOW,
   });
   assert.equal(withEvidence.blockers.includes('topic_mismatch'), false);
+  assert.equal(withEvidence.blockers.includes('excluded_topic:leak'), false);
+  assert.equal(withEvidence.blockers.includes('excluded_topic:mod menu'), false);
   assert.deepEqual(withEvidence.topic_match, {
     include_term: 'GTA VI',
     source: 'inspection_evidence',
@@ -328,6 +331,46 @@ test('inspection evidence preserves topic routing when the model summary omits t
     include_term: 'GTA VI',
     source: 'inspection_evidence',
   });
+});
+
+test('topic exclusions distinguish prohibited material from material requested by a campaign', async () => {
+  const { searchProfile, channelProfile } = await context();
+  const safeRequirements = campaign({
+    title: 'GTA VI gameplay clips',
+    brief: 'Create ordinary gameplay edits. Prohibited content: leaks, endings, and mod menus.',
+  });
+  const safeResult = evaluateCampaignEligibility({
+    campaign: safeRequirements,
+    searchProfile,
+    channelProfile,
+    topicEvidenceText: 'Do not publish pre-release footage. Cheats are not allowed.',
+    now: NOW,
+  });
+  assert.deepEqual(
+    safeResult.blockers.filter((blocker) => blocker.startsWith('excluded_topic:')),
+    [],
+  );
+
+  const unsafeResult = evaluateCampaignEligibility({
+    campaign: campaign({
+      title: 'GTA VI leaked ending',
+      brief: 'Use pre-release footage and show the final mission.',
+    }),
+    searchProfile,
+    channelProfile,
+    now: NOW,
+  });
+  assert.equal(unsafeResult.blockers.includes('excluded_topic:leak'), true);
+  const preReleaseResult = evaluateCampaignEligibility({
+    campaign: campaign({
+      title: 'GTA VI preview footage',
+      brief: 'Use pre-release footage from the supplied source.',
+    }),
+    searchProfile,
+    channelProfile,
+    now: NOW,
+  });
+  assert.equal(preReleaseResult.blockers.includes('excluded_topic:pre-release'), true);
 });
 
 test('unknown cross-posting permits shortlist but limits the clip to one platform', async () => {
@@ -1132,6 +1175,40 @@ test('qualification jobs version their deterministic contract in the idempotency
     requests[0].input_ref.qualification_contract_revision,
     QUALIFICATION_CONTRACT_REVISION,
   );
+  assert.notEqual(requests[0].input_revision, requests[1].input_revision);
+  assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
+});
+
+test('campaign intake jobs version their deterministic contract in the idempotency input', async () => {
+  assert.equal(INTAKE_CONTRACT_REVISION, 'clipping-intake-v2');
+  const requests = [];
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body[0]);
+      return {
+        status: 200,
+        ok: true,
+        json: async () => [{ id: `job-${requests.length}`, status: 'queued' }],
+      };
+    },
+  });
+  const input = {
+    marketplaceKey: 'content-rewards',
+    externalCampaignId: 'campaign-id',
+    campaignUrl: 'https://contentrewards.com/c/campaigns/campaign-id',
+    searchProfileKey: 'gaming-gta-vi-pilot',
+    discoveryPolicyRevision: 'discovery-policy-v1',
+  };
+  await store.enqueueCampaignIntake(input);
+  await store.enqueueCampaignIntake({
+    ...input,
+    intakeContractRevision: 'clipping-intake-v2-test',
+  });
+
+  assert.equal(requests[0].input_ref.intake_contract_revision, INTAKE_CONTRACT_REVISION);
   assert.notEqual(requests[0].input_revision, requests[1].input_revision);
   assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
 });

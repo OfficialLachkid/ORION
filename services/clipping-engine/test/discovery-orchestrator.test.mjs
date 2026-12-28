@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadClippingEngineConfig } from '../src/config.mjs';
+import { INTAKE_CONTRACT_REVISION } from '../src/campaign-store.mjs';
 import { queueRankedCampaignInspections } from '../src/discovery-orchestrator.mjs';
 import { createEmptyDiscoveryCandidateCache } from '../src/discovery-candidate-cache.mjs';
 
@@ -86,6 +87,10 @@ test('ranked discovery queues multiple candidates and continues after unsuitable
     ['join', 'first'],
     ['intake', 'third'],
   ]);
+  assert.equal(
+    calls.find(([type]) => type === 'intake')[1].intakeContractRevision,
+    INTAKE_CONTRACT_REVISION,
+  );
   assert.equal(result.candidates[1].queued_jobs.length, 0);
 });
 

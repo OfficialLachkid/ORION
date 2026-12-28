@@ -7,6 +7,8 @@ function compactOutcome(stage, result) {
     ...(result?.job_id ? { job_id: result.job_id } : {}),
     ...(result?.intake_status ? { intake_status: result.intake_status } : {}),
     ...(result?.join_status ? { join_status: result.join_status } : {}),
+    ...(result?.inspection_issue ? { inspection_issue: result.inspection_issue } : {}),
+    ...(result?.error ? { error: result.error } : {}),
     ...(result?.rejection ? { rejection: result.rejection } : {}),
   };
 }
@@ -14,6 +16,26 @@ function compactOutcome(stage, result) {
 function rejectionFrom(stage, result) {
   if (stage === 'intake' && result?.intake_status === 'not_shortlisted') {
     return { stage, job_id: result.job_id || null, ...(result.rejection || {}) };
+  }
+  if (stage === 'intake' && result?.intake_status === 'inspection_blocked') {
+    return {
+      stage,
+      job_id: result.job_id || null,
+      deterministic_status: 'inspection_blocked',
+      blockers: [String(result.inspection_issue || 'inspection_blocked').slice(0, 500)],
+      review: [],
+      score: null,
+    };
+  }
+  if (stage === 'intake' && result?.error) {
+    return {
+      stage,
+      job_id: result.job_id || null,
+      deterministic_status: 'intake_worker_error',
+      blockers: [String(result.error).slice(0, 500)],
+      review: [],
+      score: null,
+    };
   }
   if (stage === 'qualification' && ['not_shortlisted', 'model_skipped'].includes(result?.status)) {
     return {
@@ -40,7 +62,8 @@ export function buildCampaignCycleDiscordSummary(report) {
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
     .slice(0, 8)
     .map(([reason, count]) => `${reason}: ${count}`)
-    .join('\n') || 'No deterministic campaign rejections.';
+    .join('\n')
+    .slice(0, 1000) || 'No deterministic campaign rejections.';
   return {
     embeds: [{
       title: 'Clipping campaign cycle',

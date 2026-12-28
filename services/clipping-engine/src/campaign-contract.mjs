@@ -365,11 +365,48 @@ export function createCampaignRevisionHash(input) {
   return createHash('sha256').update(JSON.stringify(canonicalize(revisionInput))).digest('hex');
 }
 
-function includesTopic(campaign, profile, evidenceText = '') {
-  const normalizeTopicText = (value) => String(value || '')
+function normalizeTopicText(value) {
+  return String(value || '')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
+}
+
+function topicTermPattern(term) {
+  const normalized = normalizeTopicText(term);
+  if (!normalized) return null;
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replace(/\s+/gu, '\\s+');
+  return new RegExp(`(?:^|\\s)${escaped}(?:s|ed|ing)?(?:$|\\s)`, 'u');
+}
+
+const EXCLUSION_PROHIBITION_BEFORE = /\b(?:avoid|avoiding|ban|banned|cannot|can t|do not|don t|exclude|excluding|forbid|forbidden|must not|never|no|not allowed|prohibit|prohibited|refrain from|should not|without)\b/u;
+const EXCLUSION_PROHIBITION_AFTER = /^(?:\s*(?:are|is|must be|should be))?\s*(?:banned|excluded|forbidden|not allowed|prohibited)\b/u;
+const EXCLUSION_PROHIBITION_HEADING = /\b(?:avoid|do not|don t|excluded|forbidden|not allowed|prohibited|restricted)\s+(?:content|material|topics?)\b/u;
+
+export function textAffirmativelyIncludesExcludedTopic(value, term) {
+  const pattern = topicTermPattern(term);
+  if (!pattern) return false;
+  const segments = String(value || '')
+    .split(/[\r\n]+|(?<=[.!?;])\s+/gu)
+    .map(normalizeTopicText)
+    .filter(Boolean);
+  for (const [index, segment] of segments.entries()) {
+    const match = pattern.exec(segment);
+    if (!match) continue;
+    const termStart = match.index + (match[0].startsWith(' ') ? 1 : 0);
+    const before = segment.slice(Math.max(0, termStart - 120), termStart);
+    const after = segment.slice(termStart + match[0].trim().length, termStart + match[0].trim().length + 100);
+    const previous = index > 0 ? segments[index - 1] : '';
+    const prohibitedByHeading = previous.length <= 100 && EXCLUSION_PROHIBITION_HEADING.test(previous);
+    if (EXCLUSION_PROHIBITION_BEFORE.test(before)
+        || EXCLUSION_PROHIBITION_AFTER.test(after)
+        || prohibitedByHeading) continue;
+    return true;
+  }
+  return false;
+}
+
+function includesTopic(campaign, profile, evidenceText = '') {
   const campaignText = normalizeTopicText(`${campaign.title} ${campaign.brief}`);
   const evidence = normalizeTopicText(evidenceText);
   const durableMatches = campaign.evidence.topic_matches.filter((match) => (
@@ -388,10 +425,13 @@ function includesTopic(campaign, profile, evidenceText = '') {
     : profile.topic.include_terms.find((term) => evidence.includes(normalizeTopicText(term)));
   const evidenceMatch = durableIncludeMatch || transientEvidenceMatch;
   const excluded = profile.topic.exclude_terms.find((term) => (
-    campaignText.includes(normalizeTopicText(term))
-      || evidence.includes(normalizeTopicText(term))
+    textAffirmativelyIncludesExcludedTopic(campaign.title, term)
+      || textAffirmativelyIncludesExcludedTopic(campaign.brief, term)
+      || textAffirmativelyIncludesExcludedTopic(evidenceText, term)
       || durableMatches.some((match) => (
-        match.kind === 'exclude' && normalizeTopicText(match.term) === normalizeTopicText(term)
+        match.kind === 'exclude'
+          && normalizeTopicText(match.term) === normalizeTopicText(term)
+          && textAffirmativelyIncludesExcludedTopic(match.evidence_text, term)
       ))
   ));
   return {

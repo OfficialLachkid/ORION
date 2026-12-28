@@ -31,6 +31,8 @@ export function resolveLinkedEvidenceSettings(marketplace = {}) {
       allowedUrlPrefixes: [],
       maxPages: 0,
       maxDepth: 0,
+      maxResponseBytesPerPage: 0,
+      maxTotalResponseBytes: 0,
       maxCharsPerPage: 0,
       maxTotalChars: 0,
     };
@@ -40,6 +42,18 @@ export function resolveLinkedEvidenceSettings(marketplace = {}) {
     allowedUrlPrefixes: [...new Set(raw.allowed_url_prefixes.map(canonicalPrefix))],
     maxPages: boundedInteger(raw.max_pages_per_inspection, 10, 1, 20),
     maxDepth: boundedInteger(raw.max_depth, 2, 0, 3),
+    maxResponseBytesPerPage: boundedInteger(
+      raw.max_response_bytes_per_page,
+      1_000_000,
+      100_000,
+      16_000_000,
+    ),
+    maxTotalResponseBytes: boundedInteger(
+      raw.max_total_response_bytes,
+      4_000_000,
+      500_000,
+      64_000_000,
+    ),
     maxCharsPerPage: boundedInteger(raw.max_chars_per_page, 20_000, 1_000, 30_000),
     maxTotalChars: boundedInteger(raw.max_total_chars, 80_000, 5_000, 200_000),
   };
@@ -122,12 +136,14 @@ export function buildLinkedEvidencePageRunCode({ targetUrl, settings }) {
     return buildGoogleDocumentEvidenceRunCode({
       targetUrl: canonicalTarget,
       maximumChars: settings.maxCharsPerPage,
+      maximumBytes: settings.maxResponseBytesPerPage,
     });
   }
   return `async (page) => {
     const targetUrl = ${JSON.stringify(canonicalTarget)};
     const allowedPrefixes = ${JSON.stringify(settings.allowedUrlPrefixes)};
     const maximumChars = ${settings.maxCharsPerPage};
+    const maximumBytes = ${settings.maxResponseBytesPerPage};
     const allowed = (value) => allowedPrefixes.some((prefix) => String(value || '').startsWith(prefix));
     if (!allowed(targetUrl)) return { status: 'blocked_target', url: targetUrl };
     await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -135,9 +151,13 @@ export function buildLinkedEvidencePageRunCode({ targetUrl, settings }) {
     await page.waitForTimeout(1000);
     const currentUrl = page.url();
     if (!allowed(currentUrl)) return { status: 'blocked_redirect', url: currentUrl };
-    return page.evaluate(({ maximumChars: limit }) => {
+    return page.evaluate(({ maximumChars: limit, maximumResponseBytes }) => {
       const normalize = (value) => String(value || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
       const ignored = /^(?:skip to content|sign up or login|accept all|reject all|notion uses cookies.*)$/i;
+      const responseBytes = new Blob([document.documentElement?.outerHTML || '']).size;
+      if (responseBytes > maximumResponseBytes) {
+        return { status: 'response_too_large', url: location.href };
+      }
       const lines = String(document.body?.innerText || '')
         .split(/\\r?\\n/g)
         .map(normalize)
@@ -154,9 +174,10 @@ export function buildLinkedEvidencePageRunCode({ targetUrl, settings }) {
         title: normalize(document.title || document.querySelector('h1')?.textContent || ''),
         body: fullBody.slice(0, limit),
         body_truncated: fullBody.length > limit,
+        response_bytes: responseBytes,
         links,
       };
-    }, { maximumChars });
+    }, { maximumChars, maximumResponseBytes: maximumBytes });
   }`;
 }
 
@@ -175,6 +196,7 @@ export async function collectLinkedCampaignEvidence({
   const errors = [];
   const supportingLinks = [];
   let totalChars = 0;
+  let totalResponseBytes = 0;
   let truncated = false;
 
   while (queue.length > 0 && sections.length < settings.maxPages) {
@@ -192,6 +214,17 @@ export async function collectLinkedCampaignEvidence({
       errors.push({ url: candidate.url, reason: String(page?.status || 'read_failed') });
       continue;
     }
+    const responseBytes = Math.max(0, Number(page.response_bytes || 0));
+    if (responseBytes > settings.maxResponseBytesPerPage) {
+      errors.push({ url: candidate.url, reason: 'response_too_large' });
+      continue;
+    }
+    if (responseBytes > 0 && totalResponseBytes + responseBytes > settings.maxTotalResponseBytes) {
+      errors.push({ url: candidate.url, reason: 'response_budget_exhausted' });
+      truncated = true;
+      break;
+    }
+    totalResponseBytes += responseBytes;
     const body = String(page.body || '');
     const remaining = settings.maxTotalChars - totalChars;
     if (remaining <= 0) {
@@ -239,5 +272,6 @@ export async function collectLinkedCampaignEvidence({
     truncated,
     page_count: sections.length,
     total_chars: totalChars,
+    total_response_bytes: totalResponseBytes,
   };
 }

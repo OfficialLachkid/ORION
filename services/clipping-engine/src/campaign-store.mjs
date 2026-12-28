@@ -66,6 +66,7 @@ const CLAIMED_JOB_PROJECTION = [
 ].join(',');
 
 export const QUALIFICATION_CONTRACT_REVISION = 'clipping-qualification-v4';
+export const INTAKE_CONTRACT_REVISION = 'clipping-intake-v2';
 export const PRODUCTION_CONTRACT_REVISION = 'clipping-production-v1';
 export const PUBLISH_SUBMIT_CONTRACT_REVISION = 'clipping-publish-submit-v1';
 
@@ -330,6 +331,7 @@ export class ClippingCampaignStore {
     campaignUrl,
     searchProfileKey,
     discoveryPolicyRevision,
+    intakeContractRevision = INTAKE_CONTRACT_REVISION,
     priority = 0,
   }) {
     const inputRef = {
@@ -338,6 +340,7 @@ export class ClippingCampaignStore {
       campaign_url: campaignUrl,
       search_profile_key: searchProfileKey,
       discovery_policy_revision: discoveryPolicyRevision,
+      intake_contract_revision: intakeContractRevision,
     };
     const inputRevision = createJobInputRevision(inputRef);
     const subjectId = `${marketplaceKey}:${externalCampaignId}:${searchProfileKey}`;
