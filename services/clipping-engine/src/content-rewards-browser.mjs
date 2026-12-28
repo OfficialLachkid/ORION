@@ -564,7 +564,22 @@ export async function runContentRewardsInspectionJoin({
   if (settings.headed) openArgs.splice(openArgs.length - 1, 0, '--headed');
   const opened = cliRunner(settings.executable, openArgs, { cwd, env, timeoutMs: 90_000 });
   if (!opened.ok) {
-    return { status: 'browser_open_failed', policy, error: opened.stderr || opened.stdout || opened.error };
+    return {
+      status: 'browser_open_failed',
+      policy,
+      error: opened.stderr || opened.stdout || opened.error,
+      receipt: {
+        schema_version: '1.0',
+        action: 'join_campaign_for_inspection',
+        campaign_url: target.toString(),
+        access_mode: 'open',
+        policy_revision: expectedRevision,
+        idempotency_key: intent.idempotency_key,
+        observed_at: asOf.toISOString(),
+        join_attempted: false,
+        readback_status: 'browser_open_failed',
+      },
+    };
   }
   try {
     const result = cliRunner(settings.executable, [

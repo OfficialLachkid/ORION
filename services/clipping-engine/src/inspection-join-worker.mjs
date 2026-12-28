@@ -1,6 +1,11 @@
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
 import { ClippingCampaignStore } from './campaign-store.mjs';
 import { runContentRewardsInspectionJoin } from './content-rewards-browser.mjs';
+import { tryAcquireContentRewardsBrowserLock } from './content-rewards-browser-lock.mjs';
+import {
+  enqueueInspectionJoinRecovery,
+  listRecoverableInspectionJoinJobs,
+} from './inspection-join-recovery.mjs';
 
 const JOB_TYPE = 'join_campaign_for_inspection';
 
@@ -15,9 +20,23 @@ export async function runInspectionJoinWorkerOnce({
   store = null,
   workerId = `clipping-inspection-join-${process.pid}`,
   joinCampaign = runContentRewardsInspectionJoin,
+  acquireBrowserLock,
   now = new Date(),
 } = {}) {
   const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig?.env);
+  const browserLock = tryAcquireContentRewardsBrowserLock({
+    projectRoot,
+    ...(acquireBrowserLock ? { acquireLock: acquireBrowserLock } : {}),
+  });
+  if (!browserLock.acquired) {
+    return {
+      status: 'deferred_resource_busy',
+      job_type: JOB_TYPE,
+      resource: 'content_rewards_browser',
+      reason: browserLock.reason,
+    };
+  }
+  try {
   const [job] = await campaignStore.claimClippingJobsByType({
     workerId,
     jobTypes: [JOB_TYPE],
@@ -100,4 +119,26 @@ export async function runInspectionJoinWorkerOnce({
     });
     return { status: 'review', job_id: job.id, error: safeError(error) };
   }
+  } finally {
+    browserLock.release?.();
+  }
+}
+
+export async function recoverPreMutationInspectionJoins({ store, limit = 10 } = {}) {
+  if (!store) throw new Error('Inspection join recovery requires a campaign store.');
+  const reviewed = await listRecoverableInspectionJoinJobs({ store, limit });
+  const recovered = [];
+  for (const reviewJob of reviewed) {
+    const recoveryJob = await enqueueInspectionJoinRecovery({ store, reviewJob });
+    recovered.push({
+      review_job_id: reviewJob.id,
+      recovery_job_id: recoveryJob.id,
+      campaign_url: reviewJob.input_ref.campaign_url,
+    });
+  }
+  return {
+    status: recovered.length > 0 ? 'recovery_jobs_queued' : 'no_recoverable_joins',
+    recovered_count: recovered.length,
+    recovered,
+  };
 }

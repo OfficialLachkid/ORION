@@ -75,6 +75,7 @@ test('campaign intake worker persists a joined candidate and completes its durab
   const result = await runCampaignIntakeWorkerOnce({
     config,
     runtimeConfig: { env: {} },
+    acquireBrowserLock: () => () => {},
     store,
     now: NOW,
     intake: async ({ request, store: receivedStore }) => {
@@ -103,13 +104,26 @@ test('an unsuitable joined campaign completes as evaluated instead of blocking l
   const result = await runCampaignIntakeWorkerOnce({
     config,
     runtimeConfig: { env: {} },
+    acquireBrowserLock: () => () => {},
     store,
     now: NOW,
-    intake: async () => ({ status: 'not_shortlisted' }),
+    intake: async () => ({
+      status: 'not_shortlisted',
+      deterministic_assessment: {
+        score: 0,
+        eligibility: {
+          status: 'rejected',
+          blockers: ['account_bio_link_required'],
+          review: ['source_permission_not_confirmed'],
+        },
+      },
+    }),
   });
   assert.equal(result.status, 'completed');
   assert.equal(result.intake_status, 'not_shortlisted');
   assert.equal(transitions[0].outputRef.intake_status, 'not_shortlisted');
+  assert.deepEqual(transitions[0].outputRef.rejection.blockers, ['account_bio_link_required']);
+  assert.deepEqual(transitions[0].receipt.rejection.review, ['source_permission_not_confirmed']);
 });
 
 test('resource contention defers intake with a durable retry timestamp', async () => {
@@ -123,6 +137,7 @@ test('resource contention defers intake with a durable retry timestamp', async (
   const result = await runCampaignIntakeWorkerOnce({
     config,
     runtimeConfig: { env: {} },
+    acquireBrowserLock: () => () => {},
     store,
     now: NOW,
     intake: async () => ({ status: 'deferred_resource_busy', retryable: true }),
@@ -150,6 +165,7 @@ test('transient linked evidence failures retry with exact evidence and suppress 
   const result = await runCampaignIntakeWorkerOnce({
     config,
     runtimeConfig: { env: {} },
+    acquireBrowserLock: () => () => {},
     store,
     candidateCacheRepository: cache.repository,
     now: NOW,
@@ -183,6 +199,7 @@ test('non-transient inspection blockers preserve exact evidence for human review
   const result = await runCampaignIntakeWorkerOnce({
     config,
     runtimeConfig: { env: {} },
+    acquireBrowserLock: () => () => {},
     store,
     candidateCacheRepository: cache.repository,
     now: NOW,

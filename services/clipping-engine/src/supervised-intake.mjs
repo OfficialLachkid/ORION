@@ -2,7 +2,11 @@ import { resolve } from 'node:path';
 import { inspectOllamaRuntime } from '../../../scripts/lib/ollama-runtime.mjs';
 import { acquireRuntimeResourceLock } from '../../../scripts/lib/runtime-resource-lock.mjs';
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
-import { buildCampaignShortlist, normalizeCampaignImport } from './campaign-contract.mjs';
+import {
+  assessCampaignCandidate,
+  buildCampaignShortlist,
+  normalizeCampaignImport,
+} from './campaign-contract.mjs';
 import { extractCampaignWithOllama, qualifyCampaignsWithOllama } from './campaign-qualifier.mjs';
 import { runContentRewardsInspection } from './content-rewards-browser.mjs';
 import { buildCampaignShortlistDiscordPayload } from './discord-shortlist.mjs';
@@ -331,14 +335,19 @@ export async function runSupervisedCampaignIntake({
       inspection,
     );
     const campaign = applyOperatorAssumptions(policyBoundCampaign, normalized.operatorAssumptions);
-    const shortlist = buildCampaignShortlist([campaign], {
+    const assessmentContext = {
       searchProfile,
       channelProfile,
       limit: 1,
       now: asOf,
-    });
+    };
+    const deterministicAssessment = assessCampaignCandidate(campaign, assessmentContext);
+    const shortlist = buildCampaignShortlist([campaign], assessmentContext);
     if (shortlist.length === 0) {
-      return blockedResult('not_shortlisted', inspection, { campaign });
+      return blockedResult('not_shortlisted', inspection, {
+        campaign,
+        deterministic_assessment: deterministicAssessment,
+      });
     }
     if (store) {
       releaseLock?.();

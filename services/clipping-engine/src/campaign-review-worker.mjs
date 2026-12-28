@@ -7,6 +7,7 @@ import {
   upsertPersistedPendingTask,
 } from '../../discord-bot/src/pending-task-store.mjs';
 import {
+  assessCampaignCandidate,
   buildCampaignShortlist,
   createCampaignRevisionHash,
   normalizeCampaignImport,
@@ -89,23 +90,13 @@ export async function runCampaignQualificationWorkerOnce({
   const channelId = String(runtimeConfig?.channelIds?.clipping || '').trim();
   if (!channelId) throw new Error('Qualification worker requires DISCORD_CLIPPING_CHANNEL_ID.');
 
-  const [job] = await store.claimClippingJobs({ workerId, limit: 1, leaseSeconds: 900 });
+  const [job] = await store.claimClippingJobsByType({
+    workerId,
+    jobTypes: ['qualify_campaign'],
+    limit: 1,
+    leaseSeconds: 900,
+  });
   if (!job) return workerResult('idle');
-  if (job.job_type !== 'qualify_campaign') {
-    const retryAt = new Date(asOf.getTime() + 5 * 60 * 1000).toISOString();
-    await store.deferClaimedJob({
-      jobId: job.id,
-      claimToken: job.claim_token,
-      nextRetryAt: retryAt,
-      receipt: { worker_schema: WORKER_SCHEMA, deferred_job_type: job.job_type },
-      error: `Qualification worker deferred ${job.job_type} for its compatible worker.`,
-    });
-    return workerResult('incompatible_job_deferred', {
-      job_id: job.id,
-      job_type: job.job_type,
-      next_retry_at: retryAt,
-    });
-  }
 
   const campaignRow = await store.getCampaignRevision({
     campaignId: job.input_ref?.campaign_id,
@@ -147,20 +138,36 @@ export async function runCampaignQualificationWorkerOnce({
     });
     return workerResult('revision_mismatch_review', { job_id: job.id, campaign_id: campaignRow.id });
   }
-  const shortlist = buildCampaignShortlist([campaign], {
+  const assessmentContext = {
     searchProfile,
     channelProfile,
     limit: 1,
     now: asOf,
-  });
+  };
+  const deterministicAssessment = assessCampaignCandidate(campaign, assessmentContext);
+  const shortlist = buildCampaignShortlist([campaign], assessmentContext);
   if (shortlist.length === 0) {
+    const rejection = {
+      deterministic_status: deterministicAssessment.eligibility.status,
+      blockers: deterministicAssessment.eligibility.blockers.slice(0, 20),
+      review: deterministicAssessment.eligibility.review.slice(0, 20),
+      score: deterministicAssessment.score,
+    };
     await store.completeClaimedJob({
       jobId: job.id,
       claimToken: job.claim_token,
-      outputRef: { campaign_id: campaignRow.id, revision_hash: campaignRow.revision_hash },
-      receipt: { worker_schema: WORKER_SCHEMA, outcome: 'not_shortlisted' },
+      outputRef: {
+        campaign_id: campaignRow.id,
+        revision_hash: campaignRow.revision_hash,
+        rejection,
+      },
+      receipt: { worker_schema: WORKER_SCHEMA, outcome: 'not_shortlisted', rejection },
     });
-    return workerResult('not_shortlisted', { job_id: job.id, campaign_id: campaignRow.id });
+    return workerResult('not_shortlisted', {
+      job_id: job.id,
+      campaign_id: campaignRow.id,
+      rejection,
+    });
   }
 
   const lockPath = resolve(projectRoot, 'data/runtime/resource-locks/ollama.lock');

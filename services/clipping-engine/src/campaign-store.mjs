@@ -279,6 +279,8 @@ export class ClippingCampaignStore {
     policyRevision,
     searchProfileKeys = [],
     priority = 0,
+    recoveryOfJobId = null,
+    recoveryGeneration = 0,
   }) {
     if (accessMode !== 'open') {
       throw new Error('Inspection join jobs may only be enqueued for open campaigns.');
@@ -290,6 +292,10 @@ export class ClippingCampaignStore {
       access_mode: accessMode,
       policy_revision: policyRevision,
       search_profile_keys: [...new Set(searchProfileKeys)].sort(),
+      ...(recoveryOfJobId ? {
+        recovery_of_job_id: recoveryOfJobId,
+        recovery_generation: recoveryGeneration,
+      } : {}),
     };
     const inputRevision = createJobInputRevision(inputRef);
     const idempotencyKey = createJobIdempotencyKey({
