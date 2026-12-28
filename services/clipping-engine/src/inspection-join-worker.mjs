@@ -1,5 +1,5 @@
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
-import { ClippingCampaignStore } from './campaign-store.mjs';
+import { ClippingCampaignStore, INTAKE_CONTRACT_REVISION } from './campaign-store.mjs';
 import { runContentRewardsInspectionJoin } from './content-rewards-browser.mjs';
 import { tryAcquireContentRewardsBrowserLock } from './content-rewards-browser-lock.mjs';
 import {
@@ -77,6 +77,7 @@ export async function runInspectionJoinWorkerOnce({
           campaignUrl: input.campaign_url,
           searchProfileKey,
           discoveryPolicyRevision,
+          intakeContractRevision: INTAKE_CONTRACT_REVISION,
           priority: job.priority || 0,
         });
         if (!intakeJob?.id) {

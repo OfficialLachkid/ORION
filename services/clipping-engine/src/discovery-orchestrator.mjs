@@ -1,5 +1,5 @@
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
-import { ClippingCampaignStore } from './campaign-store.mjs';
+import { ClippingCampaignStore, INTAKE_CONTRACT_REVISION } from './campaign-store.mjs';
 import { runContentRewardsInspection } from './content-rewards-browser.mjs';
 import {
   allocateDiscoveryCandidates,
@@ -80,6 +80,7 @@ export async function queueRankedCampaignInspections({
     cache: priorCache,
     allocator: config.discovery_allocator,
     limit: detailLimit,
+    outcomeContractRevision: INTAKE_CONTRACT_REVISION,
     now,
   });
   let candidateCache = observeDiscoveryCandidates(
@@ -155,6 +156,7 @@ export async function queueRankedCampaignInspections({
           campaignUrl: candidate.source_url,
           searchProfileKey,
           discoveryPolicyRevision: discoveryRevision,
+          intakeContractRevision: INTAKE_CONTRACT_REVISION,
           priority,
         });
         if (!job?.id) throw new Error(`Could not persist campaign intake for ${candidate.source_url}.`);

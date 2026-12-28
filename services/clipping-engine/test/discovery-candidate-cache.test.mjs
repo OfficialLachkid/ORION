@@ -129,6 +129,39 @@ test('an unchanged completed outcome cools down and a material budget change rev
   assert.equal(revived.selected[0].allocation_reason, 'material_card_change');
 });
 
+test('a changed intake contract revives an unchanged completed outcome without deleting history', async () => {
+  const config = await loadClippingEngineConfig();
+  const allocator = config.discovery_allocator;
+  const original = candidate({ id: 'contract-change', rank: 1, budget: 10_000 });
+  let cache = createEmptyDiscoveryCandidateCache('content-rewards', NOW);
+  cache = observeDiscoveryCandidates(cache, [original], allocator, NOW);
+  cache = recordDiscoveryOutcome(
+    cache,
+    original.source_url,
+    {
+      status: 'not_shortlisted',
+      reason: 'old deterministic result',
+      contractRevision: 'clipping-intake-v1',
+    },
+    allocator,
+    NOW,
+  );
+
+  const allocation = allocateDiscoveryCandidates({
+    candidates: [original],
+    cache,
+    allocator,
+    limit: 20,
+    outcomeContractRevision: 'clipping-intake-v2',
+    now: new Date('2026-12-21T12:00:00.000Z'),
+  });
+
+  assert.equal(allocation.selected.length, 1);
+  assert.equal(allocation.selected[0].allocation_reason, 'intake_contract_changed');
+  assert.equal(cache.entries[0].last_outcome_status, 'not_shortlisted');
+  assert.equal(cache.entries[0].outcome_reason, 'old deterministic result');
+});
+
 test('an unchanged outcome becomes eligible for a bounded periodic recheck', async () => {
   const config = await loadClippingEngineConfig();
   const allocator = config.discovery_allocator;

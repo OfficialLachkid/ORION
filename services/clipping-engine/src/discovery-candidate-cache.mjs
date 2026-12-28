@@ -25,6 +25,7 @@ const CandidateCacheEntrySchema = z.object({
   last_outcome_status: z.string().max(100).default(''),
   last_outcome_recorded_at: NullableIsoDateTimeSchema.default(null),
   outcome_card_fingerprint: z.string().regex(/^[a-f0-9]{64}$/u).nullable().default(null),
+  outcome_contract_revision: z.string().max(200).default(''),
   outcome_reason: z.string().max(500).default(''),
 }).strict();
 
@@ -155,6 +156,7 @@ export function observeDiscoveryCandidates(cacheInput, candidates, allocator, no
       last_outcome_status: materialChanged ? '' : (prior?.last_outcome_status || ''),
       last_outcome_recorded_at: materialChanged ? null : (prior?.last_outcome_recorded_at || null),
       outcome_card_fingerprint: materialChanged ? null : (prior?.outcome_card_fingerprint || null),
+      outcome_contract_revision: materialChanged ? '' : (prior?.outcome_contract_revision || ''),
       outcome_reason: materialChanged ? '' : (prior?.outcome_reason || ''),
     });
   }
@@ -165,13 +167,16 @@ export function observeDiscoveryCandidates(cacheInput, candidates, allocator, no
   });
 }
 
-function allocationState(candidate, prior, nowMs, nowIso) {
+function allocationState(candidate, prior, nowMs, nowIso, outcomeContractRevision) {
   if (!prior) return { reason: 'new_candidate', stateBoost: 400 };
   const fingerprint = candidate.card_fingerprint || createDiscoveryCardFingerprint(candidate);
   if (prior.card_fingerprint !== fingerprint) {
     return { reason: 'material_card_change', stateBoost: 500 };
   }
   if (prior.outcome_card_fingerprint === fingerprint && prior.last_outcome_status) {
+    if (prior.outcome_contract_revision !== outcomeContractRevision) {
+      return { reason: 'intake_contract_changed', stateBoost: 475 };
+    }
     if (prior.next_detail_eligible_at && prior.next_detail_eligible_at <= nowIso) {
       return { reason: 'outcome_recheck_due', stateBoost: 250 };
     }
@@ -194,6 +199,7 @@ export function allocateDiscoveryCandidates({
   cache: cacheInput,
   allocator,
   limit,
+  outcomeContractRevision = '',
   now = new Date(),
 } = {}) {
   const cache = DiscoveryCandidateCacheSchema.parse(cacheInput);
@@ -206,7 +212,7 @@ export function allocateDiscoveryCandidates({
   let skippedRecent = 0;
   for (const candidate of candidates || []) {
     const prior = byUrl.get(candidate.source_url);
-    const state = allocationState(candidate, prior, nowMs, nowIso);
+    const state = allocationState(candidate, prior, nowMs, nowIso, outcomeContractRevision);
     if (state.reason === 'recently_evaluated'
         || state.reason === 'suppressed_unchanged_outcome') {
       skippedRecent += 1;
@@ -264,7 +270,7 @@ function outcomeCooldownKey(status) {
 export function recordDiscoveryOutcome(
   cacheInput,
   sourceUrl,
-  { status, reason = '' },
+  { status, reason = '', contractRevision = '' },
   allocator,
   now = new Date(),
 ) {
@@ -281,6 +287,7 @@ export function recordDiscoveryOutcome(
         last_outcome_status: String(status || 'review_required').slice(0, 100),
         last_outcome_recorded_at: nowIso,
         outcome_card_fingerprint: entry.card_fingerprint,
+        outcome_contract_revision: String(contractRevision || '').slice(0, 200),
         outcome_reason: String(reason || '').slice(0, 500),
         next_detail_eligible_at: nextEligibleAt,
       }

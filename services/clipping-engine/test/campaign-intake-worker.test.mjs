@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMarketplacePermissionRevision } from '../src/automation-policy.mjs';
 import { runCampaignIntakeWorkerOnce } from '../src/campaign-intake-worker.mjs';
+import { INTAKE_CONTRACT_REVISION } from '../src/campaign-store.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
 import {
   createEmptyDiscoveryCandidateCache,
@@ -23,6 +24,7 @@ async function fixture() {
       campaign_url: 'https://contentrewards.com/c/campaigns/campaign-1',
       search_profile_key: 'gaming-gta-vi-pilot',
       discovery_policy_revision: policyRevision,
+      intake_contract_revision: INTAKE_CONTRACT_REVISION,
     },
   };
   return { config, job };
@@ -179,6 +181,7 @@ test('transient linked evidence failures retry with exact evidence and suppress 
   assert.match(deferred.error, /docs\.google\.com/u);
   assert.equal(cache.current().entries[0].last_outcome_status, 'inspection_blocked');
   assert.equal(cache.current().entries[0].outcome_card_fingerprint, cache.current().entries[0].card_fingerprint);
+  assert.equal(cache.current().entries[0].outcome_contract_revision, INTAKE_CONTRACT_REVISION);
 });
 
 test('non-transient inspection blockers preserve exact evidence for human review', async () => {

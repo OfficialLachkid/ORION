@@ -21,6 +21,7 @@ import {
 } from '../src/campaign-qualifier.mjs';
 import {
   ClippingCampaignStore,
+  INTAKE_CONTRACT_REVISION,
   PRODUCTION_CONTRACT_REVISION,
   QUALIFICATION_CONTRACT_REVISION,
   SupabaseQuotaError,
@@ -1174,6 +1175,40 @@ test('qualification jobs version their deterministic contract in the idempotency
     requests[0].input_ref.qualification_contract_revision,
     QUALIFICATION_CONTRACT_REVISION,
   );
+  assert.notEqual(requests[0].input_revision, requests[1].input_revision);
+  assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
+});
+
+test('campaign intake jobs version their deterministic contract in the idempotency input', async () => {
+  assert.equal(INTAKE_CONTRACT_REVISION, 'clipping-intake-v2');
+  const requests = [];
+  const store = new ClippingCampaignStore({
+    supabaseUrl: 'https://example.supabase.co',
+    serviceRoleKey: 'test-key',
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      requests.push(body[0]);
+      return {
+        status: 200,
+        ok: true,
+        json: async () => [{ id: `job-${requests.length}`, status: 'queued' }],
+      };
+    },
+  });
+  const input = {
+    marketplaceKey: 'content-rewards',
+    externalCampaignId: 'campaign-id',
+    campaignUrl: 'https://contentrewards.com/c/campaigns/campaign-id',
+    searchProfileKey: 'gaming-gta-vi-pilot',
+    discoveryPolicyRevision: 'discovery-policy-v1',
+  };
+  await store.enqueueCampaignIntake(input);
+  await store.enqueueCampaignIntake({
+    ...input,
+    intakeContractRevision: 'clipping-intake-v2-test',
+  });
+
+  assert.equal(requests[0].input_ref.intake_contract_revision, INTAKE_CONTRACT_REVISION);
   assert.notEqual(requests[0].input_revision, requests[1].input_revision);
   assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
 });
