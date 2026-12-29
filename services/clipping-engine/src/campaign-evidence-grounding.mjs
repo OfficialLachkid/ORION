@@ -207,6 +207,21 @@ function explicitMinimumScope(body, scope, platform) {
   return patterns[scope]?.test(body) ? scope : 'unknown';
 }
 
+// Content Rewards documents CPM minimums as applying to each clip on each
+// platform; Pool campaigns use a different, aggregate minimum. Only apply
+// that marketplace rule when the inspected page identifies itself as CPM.
+function contentRewardsCpmMinimumScope(snapshot, body) {
+  let hostname;
+  try {
+    hostname = new URL(String(snapshot?.url || '')).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return ['contentrewards.com', 'beta.contentrewards.com'].includes(hostname)
+    && /\bCPM\b/iu.test(body)
+    && !/\bPool\s+Campaign\b/iu.test(body);
+}
+
 function explicitCurrency(body, currency) {
   if (currency === 'UNK') return 'UNK';
   return new RegExp(`\\b${escapeRegex(currency)}\\b`, 'iu').test(body) ? currency : 'UNK';
@@ -308,6 +323,7 @@ function groundedBudgetFields(value, body) {
 
 export function groundCampaignEconomics(economics, snapshot) {
   const body = normalizedBody(snapshot?.body);
+  const cpmMinimumPerClip = contentRewardsCpmMinimumScope(snapshot, body);
   const explicitPlatforms = new Set(explicitBodyPlatforms(body));
   const campaignBudget = {
     ...groundedBudgetFields(economics, body),
@@ -326,7 +342,9 @@ export function groundCampaignEconomics(economics, snapshot) {
       ...budget,
       currency: explicitCurrency(body, budget.currency),
       minimum_views: minimumViews,
-      minimum_scope: explicitMinimumScope(body, budget.minimum_scope, budget.platform),
+      minimum_scope: cpmMinimumPerClip
+        ? 'per_clip'
+        : explicitMinimumScope(body, budget.minimum_scope, budget.platform),
     };
   });
   return {

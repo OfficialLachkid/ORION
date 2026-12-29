@@ -1084,6 +1084,33 @@ test('compact campaign budget evidence overrides transposed model fields determi
   assert.equal(payoutRateOnly.remaining_budget, null);
 });
 
+test('Content Rewards CPM minimum is per clip only when the campaign type is evidenced', () => {
+  const economics = {
+    payout_terms: [{
+      platform: 'youtube_shorts',
+      currency: 'UNK',
+      per_thousand_views: 1.5,
+      minimum_payout: 37.5,
+      minimum_views: 25_000,
+      minimum_scope: 'unknown',
+    }],
+  };
+  const body = 'CPM campaign\nYouTube Shorts\n$1.50 per 1K views\nMin payout $37.50';
+  const cpm = groundCampaignEconomics(economics, {
+    url: 'https://contentrewards.com/c/campaigns/example', body,
+  });
+  assert.equal(cpm.payout_terms[0].minimum_scope, 'per_clip');
+  assert.equal(cpm.payout_terms[0].minimum_views, 25_000);
+
+  for (const snapshot of [
+    { url: 'https://contentrewards.com/c/campaigns/example', body: body.replace('CPM', 'Pool') },
+    { url: 'https://other.example/campaigns/example', body },
+    { url: 'https://contentrewards.com/c/campaigns/example', body: body.replace('CPM campaign', 'Campaign') },
+  ]) {
+    assert.equal(groundCampaignEconomics(economics, snapshot).payout_terms[0].minimum_scope, 'unknown');
+  }
+});
+
 test('Content Rewards browser discovery uses standing authorization and remains read-only', async () => {
   const { config, searchProfile } = await context();
   const marketplace = config.marketplaces.find((item) => item.key === 'content-rewards');
