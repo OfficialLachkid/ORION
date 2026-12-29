@@ -1278,6 +1278,43 @@
       }
     },
     {
+      "id": "video-channel-moxvello-youtube",
+      "name": "Moxvello",
+      "niche": "gaming-clips",
+      "content_lane": "gaming-clips",
+      "platform": "youtube_shorts",
+      "account_key": "moxvello-youtube",
+      "language": "en-US",
+      "timezone": "Europe/Amsterdam",
+      "status": "paused",
+      "schedule_slots": [
+        {
+          "hour": 8,
+          "minute": 0
+        }
+      ],
+      "workflow": {
+        "preview_visibility": "unlisted",
+        "publish_visibility": "public",
+        "require_preview_approval": true,
+        "require_publish_approval": true,
+        "delete_preview_on_reject": true
+      },
+      "youtube": {
+        "channel_id": "UCl1k9dGIAwg357nuH0BRJFg",
+        "default_category_id": "20",
+        "oauth_client_secret_path": "config/youtube/client-secret.json",
+        "oauth_refresh_token_env": "YOUTUBE_MOXVELLO_REFRESH_TOKEN"
+      },
+      "metadata": {
+        "review_thread_id": "1581992877427269815",
+        "review_parent_channel": "clipping",
+        "preview_transport": "youtube_unlisted",
+        "reuse_preview_as_publication": true,
+        "related_video_enabled": false
+      }
+    },
+    {
       "id": "video-channel-rovlix-youtube",
       "name": "Rovlix",
       "niche": "business-podcast-clips",
