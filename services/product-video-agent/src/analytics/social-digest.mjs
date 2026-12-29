@@ -2,6 +2,7 @@ import {
   buildChannelVideoAnalyticsDigest,
   buildVideoAnalyticsOverviewDigest,
 } from '../video-analytics.mjs';
+import { fetchAnalyticsSnapshotHistory } from './snapshot-reader.mjs';
 import { listEnabledAdditionalPublicationTargets } from '../social-publication-targets.mjs';
 
 export const INSTAGRAM_REELS_PLATFORM = 'instagram_reels';
@@ -142,10 +143,9 @@ export async function fetchSocialPlatformData({
   store,
   platform,
   accounts,
-  asOf,
-  windowDays,
   publicationSelect = 'id,video_id,platform,account_key,status,external_id,public_url,title,published_at,uploaded_at,created_at',
   withSnapshots = true,
+  snapshotHistoryFetcher = fetchAnalyticsSnapshotHistory,
 }) {
   if (!accounts?.length) {
     return { publications: [], latestSnapshotsByPublicationId: new Map() };
@@ -168,33 +168,20 @@ export async function fetchSocialPlatformData({
     return { publications, latestSnapshotsByPublicationId };
   }
 
-  const windowStart = startOfWindow(new Date(asOf || Date.now()), windowDays);
-  const windowPublicationIds = publications
-    .filter((publication) => {
-      const publishedAt = publication?.published_at
-        || publication?.uploaded_at
-        || publication?.created_at;
-      const parsed = publishedAt ? new Date(publishedAt) : null;
-      return parsed && !Number.isNaN(parsed.valueOf()) && parsed >= windowStart;
-    })
-    .map((publication) => normalizeText(publication.id))
-    .filter(Boolean);
-
-  if (windowPublicationIds.length === 0) {
-    return { publications, latestSnapshotsByPublicationId };
-  }
-
-  const snapshotRows = await store.fetchAnalyticsSnapshotsByPublicationIds(windowPublicationIds, {
-    select: 'publication_id,captured_at,metrics',
-    order: 'captured_at.desc',
+  // Pull the latest snapshot for every published publication, not only the
+  // ones that landed inside the digest window. buildChannelVideoAnalyticsDigest
+  // looks up `latestSnapshotsByPublicationId` for every lifetime publication
+  // when it computes all_time_views — restricting the fetch to the 7-day
+  // window made all_time_views collapse to the window's total every week.
+  const { latestByPublicationId } = await snapshotHistoryFetcher({
+    store,
+    publications,
   });
 
-  for (const row of Array.isArray(snapshotRows) ? snapshotRows : []) {
-    const publicationId = normalizeText(row?.publication_id);
-    if (!publicationId) continue;
-    if (!latestSnapshotsByPublicationId.has(publicationId)) {
-      latestSnapshotsByPublicationId.set(publicationId, row);
-    }
+  for (const [publicationId, row] of latestByPublicationId.entries()) {
+    const normalizedId = normalizeText(publicationId);
+    if (!normalizedId) continue;
+    latestSnapshotsByPublicationId.set(normalizedId, row);
   }
 
   return { publications, latestSnapshotsByPublicationId };

@@ -247,53 +247,90 @@ test('buildTikTokCadenceEmbed includes the Buffer cadence-only caveat', () => {
   assert.match(embed.fields[0].value, /Published \(7D\): 2/);
 });
 
-test('fetchSocialPlatformData filters publications by account key and fetches window snapshots', async () => {
+test('fetchSocialPlatformData filters publications by account key and fetches snapshots for every published publication', async () => {
+  // all_time_views depends on latestSnapshotsByPublicationId having an entry
+  // for every published publication, not only those within the digest window —
+  // otherwise videos published before the window contribute 0 views to the
+  // all-time total and the embed's "Views (all time)" collapses to the 7D sum.
+  let historyCalls = 0;
   const store = {
     fetchPublicationsByPlatform: async ({ platform }) => [
       { id: 'pub-a', account_key: 'poke-ig', platform, status: 'published', published_at: '2026-11-25T10:00:00.000Z' },
       { id: 'pub-b', account_key: 'other-ig', platform, status: 'published', published_at: '2026-11-25T10:00:00.000Z' },
       { id: 'pub-c', account_key: 'poke-ig', platform, status: 'published', published_at: '2026-11-01T10:00:00.000Z' },
     ],
-    fetchAnalyticsSnapshotsByPublicationIds: async (ids) => {
-      assert.deepEqual(ids, ['pub-a']);
-      return [
-        { publication_id: 'pub-a', captured_at: '2026-11-28T09:00:00.000Z', metrics: { views: 1200 } },
-      ];
-    },
+  };
+  const snapshotHistoryFetcher = async ({ publications }) => {
+    historyCalls += 1;
+    assert.deepEqual(publications.map((pub) => pub.id).sort(), ['pub-a', 'pub-c']);
+    return {
+      snapshots: [],
+      snapshotsByPublicationId: new Map(),
+      latestByPublicationId: new Map([
+        ['pub-a', { publication_id: 'pub-a', captured_at: '2026-11-28T09:00:00.000Z', metrics: { views: 1200 } }],
+        ['pub-c', { publication_id: 'pub-c', captured_at: '2026-11-15T09:00:00.000Z', metrics: { views: 46800 } }],
+      ]),
+    };
   };
   const { publications, latestSnapshotsByPublicationId } = await fetchSocialPlatformData({
     store,
     platform: INSTAGRAM_REELS_PLATFORM,
     accounts: [{ accountKey: 'poke-ig' }],
-    asOf: '2026-11-29T00:00:00.000Z',
-    windowDays: 7,
+    snapshotHistoryFetcher,
   });
+  assert.equal(historyCalls, 1);
   assert.equal(publications.length, 2);
   assert.deepEqual(publications.map((pub) => pub.id).sort(), ['pub-a', 'pub-c']);
-  assert.equal(latestSnapshotsByPublicationId.size, 1);
+  assert.equal(latestSnapshotsByPublicationId.size, 2);
   assert.equal(latestSnapshotsByPublicationId.get('pub-a').metrics.views, 1200);
+  assert.equal(latestSnapshotsByPublicationId.get('pub-c').metrics.views, 46800);
+});
+
+test('buildSocialAccountDigests reports all_time_views that exceed the 7D total when old publications have snapshots', async () => {
+  // Regression test. Before the all-publications snapshot fetch, the same
+  // digest run produced all_time_views == total_views (7D) because any
+  // publication older than the window had a null snapshot and contributed
+  // zero to the all-time sum.
+  const publications = [
+    { id: 'ig-recent', video_id: 'v-recent', account_key: 'poke-ig', platform: INSTAGRAM_REELS_PLATFORM, status: 'published', published_at: '2026-12-26T10:00:00.000Z' },
+    { id: 'ig-old', video_id: 'v-old', account_key: 'poke-ig', platform: INSTAGRAM_REELS_PLATFORM, status: 'published', published_at: '2026-10-05T10:00:00.000Z' },
+  ];
+  const latestSnapshotsByPublicationId = new Map([
+    ['ig-recent', { publication_id: 'ig-recent', captured_at: '2026-12-28T09:00:00.000Z', metrics: { views: 1500 } }],
+    ['ig-old', { publication_id: 'ig-old', captured_at: '2026-10-20T09:00:00.000Z', metrics: { views: 42000 } }],
+  ]);
+  const [digest] = buildSocialAccountDigests({
+    accounts: [{ accountKey: 'poke-ig', displayName: 'pokequizzz', channelUrl: '', timezone: 'Europe/Amsterdam' }],
+    publications,
+    latestSnapshotsByPublicationId,
+    platform: INSTAGRAM_REELS_PLATFORM,
+    asOf: '2026-12-29T12:00:00.000Z',
+    windowDays: 7,
+  });
+  assert.equal(digest.new_videos_count, 1);
+  assert.equal(digest.total_views, 1500);
+  assert.equal(digest.all_time_views, 43500);
 });
 
 test('fetchSocialPlatformData skips snapshot fetch when withSnapshots is false', async () => {
-  let snapshotCalls = 0;
+  let historyCalls = 0;
   const store = {
     fetchPublicationsByPlatform: async ({ platform }) => [
       { id: 'pub-tt', account_key: 'poke-tt', platform, status: 'published', published_at: '2026-11-27T08:00:00.000Z' },
     ],
-    fetchAnalyticsSnapshotsByPublicationIds: async () => {
-      snapshotCalls += 1;
-      return [];
-    },
+  };
+  const snapshotHistoryFetcher = async () => {
+    historyCalls += 1;
+    return { snapshots: [], snapshotsByPublicationId: new Map(), latestByPublicationId: new Map() };
   };
   const { publications, latestSnapshotsByPublicationId } = await fetchSocialPlatformData({
     store,
     platform: TIKTOK_VIDEO_PLATFORM,
     accounts: [{ accountKey: 'poke-tt' }],
-    asOf: '2026-11-29T00:00:00.000Z',
-    windowDays: 7,
     withSnapshots: false,
+    snapshotHistoryFetcher,
   });
-  assert.equal(snapshotCalls, 0);
+  assert.equal(historyCalls, 0);
   assert.equal(publications.length, 1);
   assert.equal(latestSnapshotsByPublicationId.size, 0);
 });
