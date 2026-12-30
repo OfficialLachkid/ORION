@@ -233,9 +233,6 @@ async function main() {
   printInfo('Authorization code received. Exchanging for tokens.');
 
   const tokens = await exchangeYoutubeAuthorizationCode(credentials, code, { redirectUri });
-  upsertEnvValue(PRODUCT_VIDEO_ENV_PATH, profile.youtube.oauth_refresh_token_env, tokens.refreshToken);
-  printInfo(`Refresh token saved to ${PRODUCT_VIDEO_ENV_PATH}.`);
-
   const verifiedChannel = await fetchYoutubeMineChannel(tokens.accessToken);
   printInfo(`Authorized YouTube channel: ${verifiedChannel.title || '(untitled)'} (${verifiedChannel.channelId})`);
 
@@ -250,6 +247,9 @@ async function main() {
   } else {
     printInfo(`Verified configured channel_id ${profile.youtube.channel_id}.`);
   }
+
+  upsertEnvValue(PRODUCT_VIDEO_ENV_PATH, profile.youtube.oauth_refresh_token_env, tokens.refreshToken);
+  printInfo(`Refresh token saved to ${PRODUCT_VIDEO_ENV_PATH}.`);
 
   printInfo('Next step: run the publication flow only after the configured channel_id and refresh token are both in place.');
 }
