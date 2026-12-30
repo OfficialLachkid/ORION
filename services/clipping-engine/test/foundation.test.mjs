@@ -9,6 +9,7 @@ import {
   evaluateMarketplaceAutomation,
 } from '../src/automation-policy.mjs';
 import { loadClippingEngineConfig } from '../src/config.mjs';
+import { loadPublicationChannelProfiles } from '../../product-video-agent/src/publication-channels.mjs';
 import {
   assessRuntimeResourceLock,
   assessOllamaModelHealth,
@@ -73,8 +74,18 @@ test('example config proves profiles are dynamic and disabled by default', async
   const gaming = config.channel_profiles.find((profile) => profile.key === 'gaming-pilot');
   const podcasts = config.channel_profiles.find((profile) => profile.key === 'podcast-fixture');
   assert.equal(gaming.review.discord_thread_id, '1581992877427269815');
-  assert.equal(gaming.review.preview.account_key, null);
+  assert.equal(gaming.review.preview.account_key, 'moxvello-youtube');
   assert.equal(gaming.review.preview.enabled, false);
+  assert.equal(gaming.destinations[0].account_key, 'moxvello-youtube');
+  assert.equal(gaming.destinations[0].enabled, false);
+  const publicationProfiles = await loadPublicationChannelProfiles(
+    'services/product-video-agent/publication-channels.example.json',
+  );
+  const moxvello = publicationProfiles.find((profile) => profile.account_key === 'moxvello-youtube');
+  assert.equal(moxvello.youtube.channel_id, 'UCl1k9dGIAwg357nuH0BRJFg');
+  assert.equal(moxvello.youtube.oauth_refresh_token_env, 'YOUTUBE_MOXVELLO_REFRESH_TOKEN');
+  assert.equal(moxvello.metadata.review_thread_id, gaming.review.discord_thread_id);
+  assert.equal(moxvello.status, 'paused');
   assert.equal(podcasts.review.discord_thread_id, '1581993003495587911');
   assert.equal(podcasts.review.preview.account_key, 'rovlix-youtube');
   assert.equal(podcasts.review.preview.enabled, false);

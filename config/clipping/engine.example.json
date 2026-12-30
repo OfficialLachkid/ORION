@@ -192,10 +192,10 @@
       "destinations": [
         {
           "platform": "youtube_shorts",
-          "account_key": "gta-vi-youtube-unassigned",
+          "account_key": "moxvello-youtube",
           "publication_adapter": "youtube_api",
           "enabled": false,
-          "unavailable_reason": "Dedicated GTA VI channel has not been provisioned."
+          "unavailable_reason": "Moxvello OAuth and the clipping publication canary have not been verified."
         },
         {
           "platform": "instagram_reels",
@@ -216,9 +216,9 @@
         "discord_thread_id": "1581992877427269815",
         "preview": {
           "transport": "youtube_unlisted",
-          "account_key": null,
+          "account_key": "moxvello-youtube",
           "enabled": false,
-          "unavailable_reason": "The dedicated Moxvello YouTube channel has not been provisioned.",
+          "unavailable_reason": "Moxvello OAuth and the exact-manifest preview canary have not been verified.",
           "require_campaign_destination": false,
           "reuse_as_publication_if_approved": true,
           "delete_on_reject": true,
