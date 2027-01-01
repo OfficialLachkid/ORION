@@ -1,6 +1,7 @@
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
 import { ClippingCampaignStore, INTAKE_CONTRACT_REVISION } from './campaign-store.mjs';
 import { runContentRewardsInspection } from './content-rewards-browser.mjs';
+import { hashJson } from './media-artifacts.mjs';
 import {
   allocateDiscoveryCandidates,
   createDiscoveryCandidateCacheRepository,
@@ -10,6 +11,19 @@ import {
 
 function unique(values) {
   return [...new Set((values || []).filter(Boolean))];
+}
+
+const RUNNABLE_JOB_STATUSES = new Set(['queued', 'running', 'retry', 'waiting_for_resources']);
+
+function recordQueuedJob(result, job, jobType) {
+  const reference = { job_id: job.id, job_type: jobType };
+  if (!job.status || RUNNABLE_JOB_STATUSES.has(job.status)) {
+    result.queued_jobs.push(reference);
+    return 1;
+  }
+  result.already_terminal_jobs ??= [];
+  result.already_terminal_jobs.push({ ...reference, status: job.status });
+  return 0;
 }
 
 function externalCampaignId(campaignUrl) {
@@ -95,6 +109,16 @@ export async function queueRankedCampaignInspections({
 
   for (const allocated of allocation.selected) {
     const candidate = allocated.candidate;
+    const cacheEntry = candidateCache.entries.find(
+      (entry) => entry.source_url === candidate.source_url,
+    );
+    if (!cacheEntry) throw new Error(`Discovery cache lost ${candidate.source_url}.`);
+    const discoveryInspectionId = hashJson({
+      marketplace_key: marketplace.key,
+      source_url: candidate.source_url,
+      first_seen_at: cacheEntry.first_seen_at,
+      detail_attempt: cacheEntry.detail_attempt_count + 1,
+    });
     const approval = buildStandingDiscoveryApproval({
       marketplace,
       campaignUrl: candidate.source_url,
@@ -143,11 +167,11 @@ export async function queueRankedCampaignInspections({
         accessMode: 'open',
         policyRevision: joinRevision,
         searchProfileKeys,
+        discoveryInspectionId,
         priority,
       });
       if (!job?.id) throw new Error(`Could not persist inspection join for ${candidate.source_url}.`);
-      result.queued_jobs.push({ job_id: job.id, job_type: 'join_campaign_for_inspection' });
-      queuedCount += 1;
+      queuedCount += recordQueuedJob(result, job, 'join_campaign_for_inspection');
     } else if (inspectionStatus === 'inspected') {
       for (const searchProfileKey of searchProfileKeys) {
         const job = await campaignStore.enqueueCampaignIntake({
@@ -157,11 +181,11 @@ export async function queueRankedCampaignInspections({
           searchProfileKey,
           discoveryPolicyRevision: discoveryRevision,
           intakeContractRevision: INTAKE_CONTRACT_REVISION,
+          discoveryInspectionId,
           priority,
         });
         if (!job?.id) throw new Error(`Could not persist campaign intake for ${candidate.source_url}.`);
-        result.queued_jobs.push({ job_id: job.id, job_type: 'inspect_campaign_revision' });
-        queuedCount += 1;
+        queuedCount += recordQueuedJob(result, job, 'inspect_campaign_revision');
       }
     }
     candidateCache = recordDiscoveryInspection(

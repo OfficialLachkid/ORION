@@ -78,6 +78,7 @@ export async function runInspectionJoinWorkerOnce({
           searchProfileKey,
           discoveryPolicyRevision,
           intakeContractRevision: INTAKE_CONTRACT_REVISION,
+          discoveryInspectionId: input.discovery_inspection_id ?? null,
           priority: job.priority || 0,
         });
         if (!intakeJob?.id) {

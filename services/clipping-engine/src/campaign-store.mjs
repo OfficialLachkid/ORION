@@ -304,12 +304,16 @@ export class ClippingCampaignStore {
     accessMode,
     policyRevision,
     searchProfileKeys = [],
+    discoveryInspectionId = null,
     priority = 0,
     recoveryOfJobId = null,
     recoveryGeneration = 0,
   }) {
     if (accessMode !== 'open') {
       throw new Error('Inspection join jobs may only be enqueued for open campaigns.');
+    }
+    if (discoveryInspectionId != null && !/^[a-f0-9]{64}$/u.test(discoveryInspectionId)) {
+      throw new Error('Discovery inspection ID must be a SHA-256 digest.');
     }
     const inputRef = {
       marketplace_key: marketplaceKey,
@@ -318,6 +322,9 @@ export class ClippingCampaignStore {
       access_mode: accessMode,
       policy_revision: policyRevision,
       search_profile_keys: [...new Set(searchProfileKeys)].sort(),
+      ...(discoveryInspectionId == null ? {} : {
+        discovery_inspection_id: discoveryInspectionId,
+      }),
       ...(recoveryOfJobId ? {
         recovery_of_job_id: recoveryOfJobId,
         recovery_generation: recoveryGeneration,
@@ -357,8 +364,12 @@ export class ClippingCampaignStore {
     searchProfileKey,
     discoveryPolicyRevision,
     intakeContractRevision = INTAKE_CONTRACT_REVISION,
+    discoveryInspectionId = null,
     priority = 0,
   }) {
+    if (discoveryInspectionId != null && !/^[a-f0-9]{64}$/u.test(discoveryInspectionId)) {
+      throw new Error('Discovery inspection ID must be a SHA-256 digest.');
+    }
     const inputRef = {
       marketplace_key: marketplaceKey,
       external_campaign_id: externalCampaignId,
@@ -366,6 +377,9 @@ export class ClippingCampaignStore {
       search_profile_key: searchProfileKey,
       discovery_policy_revision: discoveryPolicyRevision,
       intake_contract_revision: intakeContractRevision,
+      ...(discoveryInspectionId == null ? {} : {
+        discovery_inspection_id: discoveryInspectionId,
+      }),
     };
     const inputRevision = createJobInputRevision(inputRef);
     const subjectId = `${marketplaceKey}:${externalCampaignId}:${searchProfileKey}`;
