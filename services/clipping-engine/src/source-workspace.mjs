@@ -300,6 +300,8 @@ export async function prepareLocalClippingSource({ input, config, store, enqueue
       sourceManifestSha256: manifestSha256,
       sourceSha256,
       compositionStrategy: request.composition_strategy,
+      discordChannelId: options.discordChannelId || null,
+      discordMessageId: options.discordMessageId || null,
     }) : null;
     return {
       schema: 'orion-clipping-source-preparation.v1',

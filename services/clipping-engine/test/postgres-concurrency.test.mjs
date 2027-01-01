@@ -47,6 +47,7 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
     'supabase/migrations/20261130_create_clipping_campaign_decisions.sql',
     'supabase/migrations/20261211_record_clipping_campaign_decision.sql',
     'supabase/migrations/20261212_fix_clipping_revision_order.sql',
+    'supabase/migrations/20270101_enqueue_clipping_source_on_acceptance.sql',
   ];
 
   runPsql(`
@@ -171,6 +172,16 @@ integrationTest('disposable Postgres proves clipping claims, leases, decisions a
     `),
   ]);
   assert.deepEqual(decisionOutputs.sort(), ['f|accepted|completed', 't|accepted|completed']);
+  assert.equal(runPsql(`
+    select concat_ws('|', count(*), min(job.status),
+      min(job.input_ref->>'revision_hash'), min(job.input_ref->>'decision_id'))
+    from public.orion_jobs as job
+    where job.namespace = 'clipping'
+      and job.job_type = 'acquire_campaign_source'
+      and job.subject_id = '${campaignId}';
+  `), `1|queued|${'a'.repeat(64)}|${runPsql(`
+    select id from public.clipping_campaign_decisions where campaign_id = '${campaignId}';
+  `)}`);
   assert.equal(runPsql(`
     select concat_ws('|', campaign.status, job.status, job.completed_at is not null,
       job.receipt->'campaign_decision'->>'decision',

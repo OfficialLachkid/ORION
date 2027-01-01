@@ -15,6 +15,11 @@ import {
 import { groundCampaignQualificationResponse } from './campaign-assessment-grounding.mjs';
 import { CampaignExtractionSectionError } from './campaign-extraction-error.mjs';
 import {
+  collectLabeledSourceUrls,
+  inferCampaignSuppliedScope,
+  isCreatorOrCollectionPageUrl,
+} from './campaign-supplied-source.mjs';
+import {
   CAMPAIGN_EXTRACTION_SECTIONS,
   buildCampaignExtractionOutputSchema,
   buildCampaignExtractionPrompt,
@@ -288,17 +293,6 @@ function extractedRightsEvidence(facts, prefix, fallbackEvidenceUrl, knownUrls) 
   };
 }
 
-function labeledSourceUrls(snapshot) {
-  return normalizedHttpsUrls((snapshot?.links || [])
-    .filter((link) => /(?:source|footage|video|media)/iu.test(String(link?.label || '')))
-    .map((link) => link?.url))
-    .filter((value) => {
-      const parsed = new URL(value);
-      if (parsed.hostname === 'app.notion.com' || parsed.hostname.endsWith('.notion.so')) return false;
-      return !/\/c\/campaigns\//u.test(parsed.pathname);
-    });
-}
-
 function usableCampaignTitle(value) {
   const title = String(value || '').trim();
   return /^(?:chat|content\s+rewards?|campaign|untitled)$/iu.test(title) ? '' : title;
@@ -327,8 +321,8 @@ function labeledCreatorUrls(snapshot) {
 }
 
 function buildCampaignFromExtractedFacts({ extracted, defaults, snapshot, capturedAt }) {
-  const identity = groundIdentitySource(extracted.identity_source, snapshot);
-  const rights = groundRightsDistribution(extracted.rights_distribution_timing, snapshot);
+  let identity = groundIdentitySource(extracted.identity_source, snapshot);
+  let rights = groundRightsDistribution(extracted.rights_distribution_timing, snapshot);
   const economics = groundCampaignEconomics(
     groundReview(extracted.economics_review_performance, snapshot),
     snapshot,
@@ -344,13 +338,19 @@ function buildCampaignFromExtractedFacts({ extracted, defaults, snapshot, captur
   if (!String(identity.brief || '').trim()) missingFields.add('brief');
   const evidenceUrl = normalizedHttpsUrl(defaults?.source_url);
   const knownUrls = new Set(campaignEvidenceUrls(snapshot, defaults));
-  const suppliedSourceUrls = labeledSourceUrls(snapshot);
+  const suppliedSourceUrls = collectLabeledSourceUrls(snapshot);
   const suppliedCreatorUrls = labeledCreatorUrls(snapshot);
   const sourceMediaUrls = suppliedSourceUrls.length > 0
     ? suppliedSourceUrls
     : filterKnownUrls(identity.source_media_urls, knownUrls).filter((url) => (
       url !== evidenceUrl && url !== normalizedHttpsUrl(snapshot?.url)
+      && !isCreatorOrCollectionPageUrl(url)
     ));
+  const suppliedScope = inferCampaignSuppliedScope({
+    snapshot, mediaUrls: sourceMediaUrls, identity, rights,
+  });
+  identity = suppliedScope.identity;
+  rights = suppliedScope.rights;
   if (sourceMediaUrls.length === 0) missingFields.add('source.media_urls');
   if (identity.source_permission_status === 'missing') missingFields.add('source.permission');
   if (rights.commercial_redistribution_status === 'missing') {

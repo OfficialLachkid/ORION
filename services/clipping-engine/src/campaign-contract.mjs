@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { evaluateRemainingBudgetReachability } from './campaign-economics-policy.mjs';
+import { isCampaignMediaCandidateUrl } from './campaign-supplied-source.mjs';
 import {
   CampaignAccountRequirementsSchema,
   accountRequirementsAreLegacyUnknown,
@@ -107,6 +108,7 @@ export const CampaignImportObjectSchema = z.object({
     commercial_redistribution: RightsEvidenceSchema,
     underlying_ip_basis: z.enum([
       'explicit_license',
+      'campaign_claimed_scope',
       'published_policy',
       'operator_risk_acceptance',
       'unknown',
@@ -557,8 +559,23 @@ export function evaluateCampaignEligibility({
   }
   if (campaign.evidence.missing_fields.length > 0) review.push('campaign_fields_incomplete');
   if (!campaign.payout.eligible_view_definition) review.push('eligible_view_definition_missing');
+  const mediaCandidateCount = campaign.source.media_urls.filter(isCampaignMediaCandidateUrl).length;
+  if (mediaCandidateCount === 0) review.push('campaign_media_candidate_not_identified');
   if (!searchProfile.rights.allowed_underlying_ip_bases.includes(campaign.rights.underlying_ip_basis)) {
     blockers.push('underlying_ip_basis_not_allowed');
+  }
+  if (campaign.rights.underlying_ip_basis === 'campaign_claimed_scope') {
+    const sourceClaim = campaign.source.permission;
+    const publicationClaim = campaign.rights.commercial_redistribution;
+    if (mediaCandidateCount === 0
+        || !['claimed', 'confirmed'].includes(sourceClaim.status)
+        || !['claimed', 'confirmed'].includes(publicationClaim.status)
+        || !sourceClaim.evidence_url || !sourceClaim.evidence_text
+        || !publicationClaim.evidence_url || !publicationClaim.evidence_text) {
+      blockers.push('campaign_claimed_scope_unsubstantiated');
+    } else {
+      review.push('campaign_claimed_scope_requires_operator_review');
+    }
   }
 
   const audio = campaign.rights.audio;
@@ -656,6 +673,7 @@ export function scoreCampaignCandidate({ campaign: input, eligibility }) {
   score += Math.min(20, bestRate * 10);
   score += confirmedRights * 10;
   score += Math.min(10, eligibility.supported_destinations.length * 5);
+  if (campaign.source.media_urls.some(isCampaignMediaCandidateUrl)) score += 8;
   if (campaign.distribution.cross_posting === 'allowed') score += 5;
   score += eligibility.payout_reachability?.score_adjustment || 0;
   score += eligibility.budget_reachability?.score_adjustment || 0;

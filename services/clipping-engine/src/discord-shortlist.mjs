@@ -1,5 +1,6 @@
 import { buildApprovalButtons } from '../../discord-bot/src/approval-buttons.mjs';
 import { formatAccountRequirements } from './campaign-account-requirements.mjs';
+import { isCampaignMediaCandidateUrl } from './campaign-supplied-source.mjs';
 
 function truncate(value, maximum) {
   const text = String(value || '').replace(/\s+/gu, ' ').trim();
@@ -162,6 +163,15 @@ export function buildCampaignShortlistDiscordPayload(shortlistItem, options = {}
           ),
           inline: false,
         },
+        ...(campaign.rights.underlying_ip_basis === 'campaign_claimed_scope' ? [{
+          name: 'Campaign-supplied source claim',
+          value: truncate([
+            `${campaign.source.media_urls.filter(isCampaignMediaCandidateUrl).length} video/file candidate(s); not downloaded or verified.`,
+            `Campaign evidence: ${campaign.source.permission.evidence_text.replace(/https?:\/\/\S+/gu, '[link in evidence]')}`,
+            'This is a campaign claim for its supplied material, not proof it owns third-party footage.',
+          ].join('\n'), 1024),
+          inline: false,
+        }] : []),
         {
           name: 'Cross-posting',
           value: campaign.distribution.cross_posting === 'unknown'
@@ -178,7 +188,7 @@ export function buildCampaignShortlistDiscordPayload(shortlistItem, options = {}
         }] : []),
         { name: 'Revision', value: revisionHash, inline: false },
       ],
-      footer: { text: 'Acceptance does not authorize publication or marketplace submission.' },
+      footer: { text: 'Acceptance does not start media production and does not authorize publication or marketplace submission.' },
       timestamp: task.submitted_at,
     }],
     components: buildApprovalButtons(task.task_id, {

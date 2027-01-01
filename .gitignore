@@ -193,6 +193,10 @@ hive-mind-prompt-*.txt
 config/discord/channel-map.json
 config/discord/approval-rules.json
 
+# Mac-local clipping canary switches; checked-in examples remain disabled.
+config/clipping/engine.json
+config/clipping/media-recipes/local-canary-v1.runtime.json
+
 # Local Supabase runtime config
 config/supabase/.env
 

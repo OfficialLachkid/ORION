@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
@@ -102,12 +103,16 @@ export const ClippingMediaRecipeSchema = z.object({
 });
 
 export const DEFAULT_CLIPPING_MEDIA_RECIPE_PATH = 'config/clipping/media-recipes/local-canary-v1.json';
+export const LOCAL_CLIPPING_MEDIA_RECIPE_PATH = 'config/clipping/media-recipes/local-canary-v1.runtime.json';
 
 export async function loadClippingMediaRecipe(
   recipePath = DEFAULT_CLIPPING_MEDIA_RECIPE_PATH,
   projectRoot = process.cwd(),
 ) {
-  const absolutePath = isAbsolute(recipePath) ? recipePath : resolve(projectRoot, recipePath);
+  const selectedPath = recipePath === DEFAULT_CLIPPING_MEDIA_RECIPE_PATH
+    && existsSync(resolve(projectRoot, LOCAL_CLIPPING_MEDIA_RECIPE_PATH))
+    ? LOCAL_CLIPPING_MEDIA_RECIPE_PATH : recipePath;
+  const absolutePath = isAbsolute(selectedPath) ? selectedPath : resolve(projectRoot, selectedPath);
   return ClippingMediaRecipeSchema.parse(JSON.parse(await readFile(absolutePath, 'utf8')));
 }
 

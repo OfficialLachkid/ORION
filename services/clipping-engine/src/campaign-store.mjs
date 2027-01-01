@@ -235,6 +235,31 @@ export class ClippingCampaignStore {
     return rows?.[0] || null;
   }
 
+  async getCampaignDecision({ campaignId, revisionHash, decisionId }) {
+    const query = [
+      `select=${DECISION_PROJECTION}`,
+      `id=eq.${encodeURIComponent(decisionId)}`,
+      `campaign_id=eq.${encodeURIComponent(campaignId)}`,
+      `revision_hash=eq.${encodeURIComponent(revisionHash)}`,
+      'limit=1',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/clipping_campaign_decisions?${query}`);
+    return rows?.[0] || null;
+  }
+
+  async getSourceJobForDecision({ campaignId, decisionId }) {
+    const query = [
+      'select=id,status',
+      'namespace=eq.clipping',
+      'job_type=eq.acquire_campaign_source',
+      `subject_id=eq.${encodeURIComponent(campaignId)}`,
+      `input_ref->>decision_id=eq.${encodeURIComponent(decisionId)}`,
+      'limit=1',
+    ].join('&');
+    const rows = await this.request(`/rest/v1/orion_jobs?${query}`);
+    return rows?.[0] || null;
+  }
+
   async enqueueQualification({
     campaignId,
     revisionHash,
@@ -377,6 +402,8 @@ export class ClippingCampaignStore {
     sourceManifestSha256,
     sourceSha256,
     compositionStrategy,
+    discordChannelId = null,
+    discordMessageId = null,
     productionContractRevision = PRODUCTION_CONTRACT_REVISION,
     priority = 0,
   }) {
@@ -424,6 +451,8 @@ export class ClippingCampaignStore {
           priority,
           max_attempts: 3,
           input_ref: inputRef,
+          discord_channel_id: discordChannelId,
+          discord_message_id: discordMessageId,
         }],
       },
     );
@@ -558,6 +587,17 @@ export class ClippingCampaignStore {
       },
     );
     return rows || [];
+  }
+
+  async recoverStaleClippingJobs({ limit = 25, retryDelaySeconds = 0 } = {}) {
+    return this.request('/rest/v1/rpc/recover_stale_orion_jobs?select=id,job_type,status', {
+      method: 'POST',
+      body: {
+        p_namespace: 'clipping',
+        p_limit: Math.max(1, Math.min(25, Number(limit || 25))),
+        p_retry_delay_seconds: Math.max(0, Math.min(3600, Number(retryDelaySeconds || 0))),
+      },
+    });
   }
 
   async claimClippingJobsByType({ workerId, jobTypes, limit = 1, leaseSeconds = 900 }) {

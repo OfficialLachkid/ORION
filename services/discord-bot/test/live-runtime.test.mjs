@@ -28,6 +28,7 @@ import {
   searchApprovalMessageInThreads,
   sendDiscordApiRequest,
   scheduleAssetExpansionReleaseWorker,
+  scheduleClippingAcceptedMediaWorker,
   scheduleDigitalAssetDistributionPreparationWorker,
   scheduleItchPublicationWorker,
   scheduleItchThemeRevisionWorker,
@@ -337,6 +338,24 @@ test('research generation worker is detached from the Discord interaction lifecy
   assert.equal(calls[0].command, process.execPath);
   assert.match(calls[0].args[0], /generation-worker\.mjs$/u);
   assert.deepEqual(calls[0].args.slice(1), ['--job', '/tmp/research/job.json']);
+  assert.equal(calls[0].options.detached, true);
+  assert.deepEqual(calls[1], { unref: true });
+});
+
+test('accepted clipping media starts one detached worker without publishing in the callback', () => {
+  const calls = [];
+  const scheduled = scheduleClippingAcceptedMediaWorker({
+    spawnImpl(command, args, options) {
+      calls.push({ command, args, options });
+      return { unref() { calls.push({ unref: true }); } };
+    },
+  });
+  assert.equal(scheduled, true);
+  assert.equal(calls[0].command, process.execPath);
+  assert.match(calls[0].args[0], /clipping-engine\/index\.mjs$/u);
+  assert.deepEqual(calls[0].args.slice(1), [
+    'accepted-media-once', '--execute-accepted-media', '--post-to-discord',
+  ]);
   assert.equal(calls[0].options.detached, true);
   assert.deepEqual(calls[1], { unref: true });
 });

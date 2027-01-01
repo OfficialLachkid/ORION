@@ -59,5 +59,15 @@ export async function persistClippingCampaignDecision({
   if (result?.duplicate) {
     throw new Error(`Clipping campaign revision was already ${result.decision}.`);
   }
-  return result;
+  if (result?.decision !== 'accepted' || !decisionStore.getSourceJobForDecision) return result;
+  try {
+    const mediaJob = await decisionStore.getSourceJobForDecision({
+      campaignId, decisionId: result.id,
+    });
+    return { ...result, source_job_id: mediaJob?.id || null,
+      source_job_status: mediaJob?.status || 'missing' };
+  } catch {
+    // The acceptance has already committed. Do not misreport it as rejected.
+    return { ...result, source_job_id: null, source_job_status: 'unverified' };
+  }
 }

@@ -42,6 +42,12 @@ import {
   groundReview,
   groundRightsDistribution,
 } from '../src/campaign-evidence-grounding.mjs';
+import {
+  collectLabeledSourceUrls,
+  inferCampaignSuppliedScope,
+  isCampaignMediaCandidateUrl,
+  isCreatorOrCollectionPageUrl,
+} from '../src/campaign-supplied-source.mjs';
 
 const NOW = new Date('2026-11-30T12:00:00.000Z');
 
@@ -871,7 +877,7 @@ test('campaign extraction sends the complete strict contract to Ollama', async (
   assert.equal(extracted.performance_snapshot.participant_count, null);
   assert.equal(extracted.account_requirements.bio_link.status, 'required');
   assert.equal(extracted.account_requirements.bio_link.minimum_duration_days, 30);
-  assert.deepEqual(extracted.source.media_urls, [input.source.media_urls[0]]);
+  assert.deepEqual(extracted.source.media_urls, []);
   assert.deepEqual(extracted.source_creator.channel_urls, [input.source_creator.channel_urls[0]]);
   assert.equal(JSON.stringify(extracted).includes('attacker.example'), false);
   assert.deepEqual(extracted.evidence.urls, [...new Set([
@@ -1025,9 +1031,92 @@ test('campaign footage plus post-and-submit instructions ground claimed publicat
   assert.equal(rights.commercial_redistribution_evidence_url, guidelineUrl);
   assert.match(rights.commercial_redistribution_evidence_text, /Use real campaign footage/u);
   assert.match(rights.commercial_redistribution_evidence_text, /Post and submit/u);
-  assert.equal(rights.underlying_ip_basis, 'explicit_license');
+  assert.equal(rights.underlying_ip_basis, 'campaign_claimed_scope');
   assert.equal(rights.underlying_ip_evidence_url, guidelineUrl);
   assert.equal(rights.audio_basis, 'unknown');
+});
+
+test('campaign source candidates include direct video and Drive files, never creator pages or Drive folders', () => {
+  const video = 'https://crusercontent.com/organizations/one/campaigns/references/videos/trailer.mp4';
+  const driveFile = 'https://drive.google.com/file/d/abcDEF123/view?usp=sharing';
+  const driveOpen = 'https://drive.google.com/open?id=abcDEF123';
+  const driveDownload = 'https://drive.google.com/uc?export=download&id=abcDEF123';
+  const driveFolder = 'https://drive.google.com/drive/folders/abcDEF123';
+  const creatorPage = 'https://www.youtube.com/@creator';
+  assert.equal(isCampaignMediaCandidateUrl(video), true);
+  assert.equal(isCampaignMediaCandidateUrl(driveFile), true);
+  assert.equal(isCampaignMediaCandidateUrl(driveOpen), true);
+  assert.equal(isCampaignMediaCandidateUrl(driveDownload), true);
+  assert.equal(isCampaignMediaCandidateUrl(driveFolder), false);
+  assert.equal(isCampaignMediaCandidateUrl(creatorPage), false);
+  assert.equal(isCreatorOrCollectionPageUrl(driveFolder), true);
+  assert.equal(isCreatorOrCollectionPageUrl(creatorPage), true);
+  assert.deepEqual(collectLabeledSourceUrls({ links: [
+    { label: '0 Revlords trailer.mp4', url: video },
+    { label: 'Source file', url: driveFile },
+    { label: 'Footage folder', url: driveFolder },
+    { label: 'Creator video channel', url: creatorPage },
+  ] }), [video, driveFile]);
+});
+
+test('campaign-supplied clip-and-post claim is evidence-bound and cannot auto-confirm rights', () => {
+  const sourceUrl = 'https://drive.google.com/file/d/abcDEF123/view';
+  const guidelineUrl = 'https://docs.google.com/document/d/brief/edit';
+  const snapshot = {
+    url: 'https://beta.contentrewards.com/c/campaigns/revlords',
+    body: 'See the campaign brief.',
+    evidenceSections: [{
+      source_url: guidelineUrl,
+      body: [
+        'We will provide the trailer and car art.',
+        'Make a new short vertical video from the trailer.',
+        'Post it publicly as an Instagram Reel.',
+      ].join('\n'),
+    }],
+  };
+  const identity = { source_permission_status: 'missing' };
+  const rights = { commercial_redistribution_status: 'missing', underlying_ip_basis: 'unknown' };
+  const inferred = inferCampaignSuppliedScope({ snapshot, mediaUrls: [sourceUrl], identity, rights });
+  assert.equal(inferred.identity.source_permission_status, 'claimed');
+  assert.equal(inferred.rights.commercial_redistribution_status, 'claimed');
+  assert.equal(inferred.rights.underlying_ip_basis, 'campaign_claimed_scope');
+  assert.equal(inferred.identity.source_permission_evidence_url, guidelineUrl);
+  assert.match(inferred.identity.source_permission_evidence_text, /Post it publicly/u);
+  assert.deepEqual(inferCampaignSuppliedScope({
+    snapshot, mediaUrls: ['https://www.youtube.com/@creator'], identity, rights,
+  }).identity, identity);
+  assert.deepEqual(inferCampaignSuppliedScope({
+    snapshot: { ...snapshot, body: 'Do not edit or publish this footage.' },
+    mediaUrls: [sourceUrl], identity, rights,
+  }).rights, rights);
+});
+
+test('claimed campaign scope requires a media candidate and evidence before operator acceptance', async () => {
+  const { searchProfile, channelProfile } = await context();
+  const base = campaign();
+  const evidence = {
+    status: 'claimed',
+    evidence_url: base.source_url,
+    evidence_text: 'Use the supplied footage to make and publish a short clip.',
+  };
+  const candidate = campaign({
+    source: { media_urls: ['https://drive.google.com/file/d/abcDEF123/view'], permission: evidence },
+    rights: {
+      ...base.rights,
+      commercial_redistribution: evidence,
+      underlying_ip_basis: 'campaign_claimed_scope',
+      underlying_ip_evidence_url: base.source_url,
+    },
+  });
+  const allowed = evaluateCampaignEligibility({ campaign: candidate, searchProfile, channelProfile, now: NOW });
+  assert.equal(allowed.blockers.includes('underlying_ip_basis_not_allowed'), false);
+  assert.equal(allowed.blockers.includes('campaign_claimed_scope_unsubstantiated'), false);
+  assert.equal(allowed.review.includes('campaign_claimed_scope_requires_operator_review'), true);
+  const noFile = evaluateCampaignEligibility({
+    campaign: { ...candidate, source: { ...candidate.source, media_urls: ['https://www.youtube.com/@creator'] } },
+    searchProfile, channelProfile, now: NOW,
+  });
+  assert.equal(noFile.blockers.includes('campaign_claimed_scope_unsubstantiated'), true);
 });
 
 test('compact campaign budget evidence overrides transposed model fields deterministically', () => {
