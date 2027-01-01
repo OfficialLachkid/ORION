@@ -86,7 +86,7 @@ export function groundRightsDistribution(rights, snapshot) {
         commercial_redistribution_evidence_text: publicationPermission.text,
         ...(rights.underlying_ip_basis === 'unknown'
           ? {
-            underlying_ip_basis: 'explicit_license',
+            underlying_ip_basis: 'campaign_claimed_scope',
             underlying_ip_evidence_url: publicationPermission.source_url,
           }
           : {}),

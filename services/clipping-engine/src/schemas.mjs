@@ -158,6 +158,7 @@ const ChannelProfileSchema = z.object({
 
 const UnderlyingIpBasisSchema = z.enum([
   'explicit_license',
+  'campaign_claimed_scope',
   'published_policy',
   'operator_risk_acceptance',
 ]);

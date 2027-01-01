@@ -300,6 +300,7 @@
         "campaign_source_license_required": true,
         "allowed_underlying_ip_bases": [
           "explicit_license",
+          "campaign_claimed_scope",
           "published_policy",
           "operator_risk_acceptance"
         ],
@@ -358,6 +359,7 @@
         "campaign_source_license_required": true,
         "allowed_underlying_ip_bases": [
           "explicit_license",
+          "campaign_claimed_scope",
           "published_policy"
         ],
         "allowed_audio_rights_bases": [
