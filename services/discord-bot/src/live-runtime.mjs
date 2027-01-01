@@ -64,6 +64,8 @@ import {
   publicClippingPublishSubmitDecisionError,
 } from '../../clipping-engine/src/publish-submit-decision.mjs';
 import { buildClippingPublishSubmitCard } from '../../clipping-engine/src/publish-submit-review.mjs';
+import { loadClippingEngineConfig } from '../../clipping-engine/src/config.mjs';
+import { loadClippingMediaRecipe } from '../../clipping-engine/src/media-recipe.mjs';
 import {
   buildPokeQuizzDeleteTask,
   buildPokeQuizzFeedbackRegenerationTask,
@@ -400,6 +402,21 @@ export function scheduleResearchGenerationWorker(jobPath, options = {}) {
     return true;
   } catch (error) {
     process.stderr.write(`Could not start research generation worker: ${error.message}\n`);
+    return false;
+  }
+}
+
+export function scheduleClippingAcceptedMediaWorker(options = {}) {
+  try {
+    const spawnImpl = options.spawnImpl || spawn;
+    const child = spawnImpl(process.execPath, [
+      `${projectRoot}/services/clipping-engine/index.mjs`,
+      'accepted-media-once', '--execute-accepted-media', '--post-to-discord',
+    ], { cwd: projectRoot, detached: true, stdio: 'ignore' });
+    child.unref();
+    return true;
+  } catch (error) {
+    process.stderr.write(`Could not start accepted clipping media worker: ${error.message}\n`);
     return false;
   }
 }
@@ -2188,6 +2205,8 @@ export async function runLiveDiscordBot(config) {
                 config,
               });
               result.decision.clippingDecisionPersisted = Boolean(domainDecision);
+              result.decision.clippingSourceJobId = domainDecision?.source_job_id || '';
+              result.decision.clippingSourceJobStatus = domainDecision?.source_job_status || 'missing';
               const previewDecision = await persistClippingPreviewDecision({
                 task: pendingApprovalTask,
                 decision: result.decision,
@@ -2493,6 +2512,8 @@ export async function runLiveDiscordBot(config) {
                 config,
               });
               result.decision.clippingDecisionPersisted = Boolean(domainDecision);
+              result.decision.clippingSourceJobId = domainDecision?.source_job_id || '';
+              result.decision.clippingSourceJobStatus = domainDecision?.source_job_status || 'missing';
             } catch (error) {
               await postChannelMessage(
                 token,
@@ -3213,11 +3234,32 @@ export async function runLiveDiscordBot(config) {
       recordTaskStateChange(pendingTask, accepted ? 'approved' : 'rejected', {
         approvalWaitMs,
       });
+      let mediaEnabled = false;
+      let mediaWorkerScheduled = false;
+      if (accepted && decision.clippingSourceJobId) {
+        try {
+          const [engine, recipe] = await Promise.all([
+            loadClippingEngineConfig(),
+            loadClippingMediaRecipe(),
+          ]);
+          mediaEnabled = engine.enabled && engine.media.production_enabled && recipe.enabled;
+          if (mediaEnabled) mediaWorkerScheduled = scheduleClippingAcceptedMediaWorker();
+        } catch (error) {
+          process.stderr.write(`Could not check clipping media switches: ${error.message}\n`);
+        }
+      }
+      const acceptedBody = !decision.clippingSourceJobId
+        ? `${decision.taskId} was accepted, but its source job could not be verified. Check the acceptance migration and durable queue before retrying media work.`
+        : mediaWorkerScheduled
+          ? `${decision.taskId} was accepted. Source acquisition and one preview clip are starting; publication still needs a separate approval.`
+          : mediaEnabled
+            ? `${decision.taskId} was accepted and source acquisition queued, but its worker could not start. Run the accepted-media canary command.`
+            : `${decision.taskId} was accepted and source acquisition queued. Media production is paused by its kill switches.`;
       await fanOutOutboundEvents(token, config, [{
         channelKey: 'clipping',
         type: 'clipping_campaign_decision',
         body: accepted
-          ? `${decision.taskId} was accepted for the exact inspected revision. Media production remains disabled.`
+          ? acceptedBody
           : `${decision.taskId} was rejected. No media production was started.`,
         metadata: {
           taskId: decision.taskId,
@@ -3227,7 +3269,10 @@ export async function runLiveDiscordBot(config) {
           actor: decision.actor || '',
           actorId: decision.actorId || '',
           reason: decision.reason || '',
-          mediaProductionEnabled: false,
+          mediaProductionEnabled: mediaEnabled,
+          sourceJobId: decision.clippingSourceJobId || '',
+          sourceJobStatus: decision.clippingSourceJobStatus || 'missing',
+          mediaWorkerScheduled,
         },
       }], trackedTaskMessages);
       return;
@@ -3530,6 +3575,17 @@ export async function runLiveDiscordBot(config) {
       process.stdout.write(
         `Manual image startup: channel ${channel.created ? 'created' : 'ready'}, ${cleanup.cleaned.length} cleaned, ${recovery.recovered.length} recovered, ${recovery.runnable.length} runnable.\n`,
       );
+    }
+    try {
+      const [clippingEngine, clippingRecipe] = await Promise.all([
+        loadClippingEngineConfig(),
+        loadClippingMediaRecipe(),
+      ]);
+      if (clippingEngine.enabled && clippingEngine.media.production_enabled && clippingRecipe.enabled) {
+        scheduleClippingAcceptedMediaWorker();
+      }
+    } catch (error) {
+      process.stderr.write(`Clipping media startup recovery was unavailable: ${error.message}\n`);
     }
     const cleanupTimer = setInterval(() => {
       void cleanupAbandonedManualImageJobs({ config: manualConfig }).catch((error) => {

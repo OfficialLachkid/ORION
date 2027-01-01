@@ -1,15 +1,20 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { ClippingEngineConfigSchema } from './schemas.mjs';
 import { createMarketplacePermissionRevision } from './automation-policy.mjs';
 
 export const DEFAULT_CLIPPING_CONFIG_PATH = 'config/clipping/engine.example.json';
+export const LOCAL_CLIPPING_CONFIG_PATH = 'config/clipping/engine.json';
 
 export async function loadClippingEngineConfig(
   configPath = DEFAULT_CLIPPING_CONFIG_PATH,
   projectRoot = process.cwd(),
 ) {
-  const absolutePath = isAbsolute(configPath) ? configPath : resolve(projectRoot, configPath);
+  const selectedPath = configPath === DEFAULT_CLIPPING_CONFIG_PATH
+    && existsSync(resolve(projectRoot, LOCAL_CLIPPING_CONFIG_PATH))
+    ? LOCAL_CLIPPING_CONFIG_PATH : configPath;
+  const absolutePath = isAbsolute(selectedPath) ? selectedPath : resolve(projectRoot, selectedPath);
   const parsed = JSON.parse(await readFile(absolutePath, 'utf8'));
   return ClippingEngineConfigSchema.parse(parsed);
 }

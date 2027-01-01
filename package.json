@@ -106,6 +106,7 @@
     "clipping:qualify-once": "node services/clipping-engine/index.mjs qualify-once",
     "clipping:provision-workspace": "node services/clipping-engine/index.mjs provision-workspace",
     "clipping:prepare-source": "node services/clipping-engine/index.mjs prepare-source",
+    "clipping:accepted-media-once": "node services/clipping-engine/index.mjs accepted-media-once",
     "clipping:validate-media-recipe": "node services/clipping-engine/index.mjs validate-media-recipe",
     "clipping:benchmark-media": "node services/clipping-engine/index.mjs benchmark-media",
     "clipping:prepare-publication-review": "node services/clipping-engine/index.mjs prepare-publication-review",

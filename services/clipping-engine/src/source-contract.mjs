@@ -4,7 +4,12 @@ import { CompositionStrategySchema } from './schemas.mjs';
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 
 export const LocalSourcePermissionSchema = z.object({
-  basis: z.enum(['campaign_supplied_assets', 'creator_written_permission', 'operator_owned']),
+  basis: z.enum([
+    'campaign_supplied_assets',
+    'campaign_claimed_scope_operator_accepted',
+    'creator_written_permission',
+    'operator_owned',
+  ]),
   evidence_url: z.string().url(),
   evidence_revision: z.string().min(1).max(200),
   allows_editing: z.literal(true),

@@ -1,6 +1,8 @@
 import { isAbsolute, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
+import { sendDiscordChannelMessage } from '../../scripts/lib/discord-post.mjs';
 import { loadRuntimeConfig } from '../lib/runtime-config.mjs';
 import { buildCampaignShortlist } from './src/campaign-contract.mjs';
 import { buildCampaignShortlistDiscordPayload } from './src/discord-shortlist.mjs';
@@ -15,7 +17,7 @@ import {
 } from './src/media-recipe.mjs';
 import { MediaBenchmarkRequestSchema } from './src/media-contract.mjs';
 import { runClippingMediaBenchmark } from './src/media-benchmark.mjs';
-import { atomicWriteMediaJson, hashMediaFile } from './src/media-artifacts.mjs';
+import { atomicWriteMediaJson, hashJson, hashMediaFile } from './src/media-artifacts.mjs';
 import {
   buildClippingPublicationReviewManifest,
   ClippingPublicationReviewRequestSchema,
@@ -37,6 +39,8 @@ import { normalizeMarketplaceSubmissionRequest } from './src/marketplace-submiss
 import { resolveMarketplaceSubmissionAdapter } from './src/marketplace-submission-registry.mjs';
 import { ensureRealDirectoryInside } from './src/media-path-safety.mjs';
 import { runClippingPublishSubmitWorkerOnce } from './src/publish-submit-worker.mjs';
+import { runClippingSourceAcquisitionWorkerOnce } from './src/source-acquisition-worker.mjs';
+import { runClippingProductionWorkerOnce } from './src/clip-production-worker.mjs';
 import {
   findPublicationChannelProfile,
   loadPublicationChannelProfiles,
@@ -417,6 +421,92 @@ export async function prepareClippingSource({
   });
 }
 
+export async function executeAcceptedClippingMediaOnce({
+  configPath,
+  recipePath,
+  channelsPath,
+  projectRoot,
+  runtimeConfig = loadRuntimeConfig(),
+  store,
+  execute = false,
+  postToDiscord = false,
+  sourceWorker = runClippingSourceAcquisitionWorkerOnce,
+  productionWorker = runClippingProductionWorkerOnce,
+  benchmarkRunner = runClippingMediaBenchmark,
+  previewRunner = publishClippingPreviewReview,
+} = {}) {
+  if (!execute || !postToDiscord) {
+    throw new Error('Accepted clipping media requires explicit execution and Discord review authorization.');
+  }
+  const root = projectRoot || process.cwd();
+  const selectedChannelsPath = channelsPath || (
+    existsSync(resolve(root, 'services/product-video-agent/publication-channels.json'))
+      ? 'services/product-video-agent/publication-channels.json'
+      : 'services/product-video-agent/publication-channels.example.json'
+  );
+  const [config, recipe] = await Promise.all([
+    loadClippingEngineConfig(configPath, root),
+    loadClippingMediaRecipe(recipePath, root),
+  ]);
+  if (!config.enabled || !config.media.production_enabled || !recipe.enabled) {
+    throw new Error('Clipping engine, media-production switch and recipe must all be enabled.');
+  }
+  const campaignStore = store || ClippingCampaignStore.fromEnv(runtimeConfig.env);
+  try {
+    await campaignStore.recoverStaleClippingJobs?.({ limit: 25, retryDelaySeconds: 0 });
+    const source = await sourceWorker({ config, runtimeConfig, store: campaignStore, projectRoot: root });
+    const production = await productionWorker({
+      config, recipe, runtimeConfig, store: campaignStore, projectRoot: root,
+      benchmark: benchmarkRunner,
+      publishPreview: async ({ reviewRequest, rendered }) => {
+        const workspace = inspectClippingWorkspace(config);
+        if (!workspace.ready) throw new Error(`Clipping workspace unavailable: ${workspace.reason}.`);
+        const requestPath = resolve(
+          workspace.paths.manifests,
+          rendered.campaign_id,
+          rendered.revision_hash,
+          rendered.benchmark_id,
+          'publication-review-request.json',
+        );
+        if (existsSync(requestPath)) {
+          if (await hashMediaFile(requestPath) !== hashJson(reviewRequest)) {
+            throw new Error('Existing publication-review request differs from the accepted media revision.');
+          }
+        } else {
+          await atomicWriteMediaJson(requestPath, reviewRequest);
+        }
+        return previewRunner({
+          inputPath: requestPath,
+          benchmarkManifestPath: rendered.manifest_path,
+          configPath,
+          channelsPath: selectedChannelsPath,
+          projectRoot: root,
+          runtimeConfig,
+          store: campaignStore,
+          execute: true,
+          postToDiscord: true,
+        });
+      },
+    });
+    const attention = [source, production].filter((item) =>
+      ['review', 'deferred_resource_busy'].includes(item?.status));
+    if (attention.length && runtimeConfig?.channelIds?.clipping) {
+      await sendDiscordChannelMessage(runtimeConfig, runtimeConfig.channelIds.clipping, {
+        content: `Clipping media needs attention: ${attention.map((item) =>
+          `${item.job_type}: ${item.status}`).join('; ')}. See the durable jobs and campaign thread; no publication was approved.`,
+      }).catch(() => {});
+    }
+    return { schema: 'orion-clipping-accepted-media-cycle.v1', source, production };
+  } catch (error) {
+    if (runtimeConfig?.channelIds?.clipping) {
+      await sendDiscordChannelMessage(runtimeConfig, runtimeConfig.channelIds.clipping, {
+        content: 'Clipping media worker stopped before completing its cycle. Inspect durable job state; no publication was approved.',
+      }).catch(() => {});
+    }
+    throw error;
+  }
+}
+
 export async function prepareClippingPublicationReview({
   inputPath,
   benchmarkManifestPath,
@@ -673,6 +763,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const executeCampaignIntake = process.argv.includes('--execute-campaign-intake');
   const executeSupervisedCycle = process.argv.includes('--execute-supervised-cycle');
   const executePublishSubmit = process.argv.includes('--execute-publish-submit');
+  const executeAcceptedMedia = process.argv.includes('--execute-accepted-media');
   const includeDisabledProfiles = process.argv.includes('--include-disabled-profiles');
   const benchmarkManifestFlagIndex = process.argv.indexOf('--benchmark-manifest');
   const benchmarkManifestPath = benchmarkManifestFlagIndex >= 0
@@ -721,6 +812,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
             ? await provisionClippingWorkspace({ configPath })
             : command === 'prepare-source'
               ? await prepareClippingSource({ inputPath, configPath, enqueue })
+              : command === 'accepted-media-once'
+                ? await executeAcceptedClippingMediaOnce({
+                  configPath, recipePath, channelsPath,
+                  execute: executeAcceptedMedia, postToDiscord,
+                })
               : command === 'validate-media-recipe'
                 ? await validateClippingMediaRecipe({ recipePath })
                 : command === 'benchmark-media'
