@@ -77,6 +77,7 @@ test('verified join enqueues each routed profile for evidence intake', async () 
         access_mode: 'open',
         policy_revision: policyRevision,
         search_profile_keys: ['podcast-proof-profile', 'gaming-gta-vi-pilot'],
+        discovery_inspection_id: 'a'.repeat(64),
       },
     }],
     enqueueCampaignIntake: async (input) => {
@@ -102,6 +103,7 @@ test('verified join enqueues each routed profile for evidence intake', async () 
   assert.ok(calls.every(
     (item) => item.intakeContractRevision === INTAKE_CONTRACT_REVISION,
   ));
+  assert.ok(calls.every((item) => item.discoveryInspectionId === 'a'.repeat(64)));
 });
 
 test('ambiguous join outcomes enter durable review without retry', async () => {

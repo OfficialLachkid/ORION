@@ -211,3 +211,95 @@ test('one detail failure is cached for retry and does not block later candidates
   assert.deepEqual(calls, ['continues', 'also-continues']);
   assert.equal(result.queued_count, 2);
 });
+
+test('a material card change enqueues a new durable inspection attempt', async () => {
+  const config = await loadClippingEngineConfig();
+  const marketplace = config.marketplaces.find((item) => item.key === 'content-rewards');
+  const repository = memoryCacheRepository();
+  const queued = [];
+  const store = {
+    async enqueueCampaignIntake(input) {
+      queued.push(input);
+      return { id: `intake-${queued.length}`, status: 'queued' };
+    },
+  };
+  const candidate = rankedCandidate(1, 'changed');
+  const options = {
+    config,
+    marketplace,
+    runtimeConfig: { env: {} },
+    store,
+    candidateCacheRepository: repository,
+    inspectCampaign: async () => ({ status: 'inspected', access_mode: 'open' }),
+  };
+  const discover = (cardFingerprint) => ({
+    status: 'ranked_for_read_only_inspection',
+    discovered_count: 1,
+    ranked_count: 1,
+    candidates: [{ ...candidate, card_fingerprint: cardFingerprint }],
+  });
+  const first = await queueRankedCampaignInspections({
+    ...options,
+    discovery: discover('a'.repeat(64)),
+    now: NOW,
+  });
+  const unchanged = await queueRankedCampaignInspections({
+    ...options,
+    discovery: discover('a'.repeat(64)),
+    now: new Date('2026-12-18T10:01:00.000Z'),
+  });
+  const changed = await queueRankedCampaignInspections({
+    ...options,
+    discovery: discover('b'.repeat(64)),
+    now: new Date('2026-12-18T10:02:00.000Z'),
+  });
+
+  assert.equal(first.queued_count, 1);
+  assert.equal(unchanged.queued_count, 0);
+  assert.equal(changed.candidates[0].allocation_reason, 'material_card_change');
+  assert.equal(changed.queued_count, 1);
+  assert.ok(queued.every((item) => /^[a-f0-9]{64}$/u.test(item.discoveryInspectionId)));
+  assert.notEqual(queued[0].discoveryInspectionId, queued[1].discoveryInspectionId);
+  assert.deepEqual(changed.candidates[0].queued_jobs, [{
+    job_id: 'intake-2',
+    job_type: 'inspect_campaign_revision',
+  }]);
+  assert.equal(repository.snapshot().entries[0].detail_attempt_count, 2);
+
+  await queueRankedCampaignInspections({
+    ...options,
+    candidateCacheRepository: memoryCacheRepository(),
+    discovery: discover('a'.repeat(64)),
+    now: new Date('2027-02-01T10:00:00.000Z'),
+  });
+  assert.notEqual(queued[0].discoveryInspectionId, queued[2].discoveryInspectionId);
+});
+
+test('a deduplicated terminal job is reported but never counted as fresh work', async () => {
+  const config = await loadClippingEngineConfig();
+  const marketplace = config.marketplaces.find((item) => item.key === 'content-rewards');
+  const result = await queueRankedCampaignInspections({
+    discovery: {
+      status: 'ranked_for_read_only_inspection',
+      discovered_count: 1,
+      ranked_count: 1,
+      candidates: [rankedCandidate(1, 'replayed')],
+    },
+    config,
+    marketplace,
+    runtimeConfig: { env: {} },
+    candidateCacheRepository: memoryCacheRepository(),
+    store: {
+      async enqueueCampaignIntake() { return { id: 'existing-job', status: 'completed' }; },
+    },
+    inspectCampaign: async () => ({ status: 'inspected', access_mode: 'open' }),
+    now: NOW,
+  });
+  assert.equal(result.queued_count, 0);
+  assert.deepEqual(result.candidates[0].queued_jobs, []);
+  assert.deepEqual(result.candidates[0].already_terminal_jobs, [{
+    job_id: 'existing-job',
+    job_type: 'inspect_campaign_revision',
+    status: 'completed',
+  }]);
+});

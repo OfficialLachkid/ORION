@@ -1323,10 +1323,16 @@ test('campaign intake jobs version their deterministic contract in the idempoten
     ...input,
     intakeContractRevision: 'clipping-intake-v2-test',
   });
+  await store.enqueueCampaignIntake({ ...input, discoveryInspectionId: 'a'.repeat(64) });
+  await store.enqueueCampaignIntake({ ...input, discoveryInspectionId: 'a'.repeat(64) });
+  await store.enqueueCampaignIntake({ ...input, discoveryInspectionId: 'b'.repeat(64) });
 
   assert.equal(requests[0].input_ref.intake_contract_revision, INTAKE_CONTRACT_REVISION);
   assert.notEqual(requests[0].input_revision, requests[1].input_revision);
   assert.notEqual(requests[0].idempotency_key, requests[1].idempotency_key);
+  assert.equal(requests[2].input_ref.discovery_inspection_id, 'a'.repeat(64));
+  assert.equal(requests[2].idempotency_key, requests[3].idempotency_key);
+  assert.notEqual(requests[3].idempotency_key, requests[4].idempotency_key);
 });
 
 test('clip production jobs bind accepted campaign, source manifest and composition recipe', async () => {
