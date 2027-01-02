@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { resolve as resolvePath } from 'node:path';
 import {
   BufferApiClient,
+  BufferPublicationApiError,
   BufferPublicationUncertainError,
   fetchBufferPublicationStatus,
   prepareBufferPublication,
@@ -214,6 +215,102 @@ test('publishBufferVideo reports an uncertain write when create times out and re
     }),
     BufferPublicationUncertainError,
   );
+});
+
+test('publishBufferVideo recovers a server-side post when Buffer returns HTTP 200 + "operation was aborted due to timeout"', async () => {
+  // Real error payload observed repeatedly on live TikTok publications
+  // (2026-12-22 → 2027-01-02): Buffer returned HTTP 200 with a GraphQL
+  // errors[] carrying "The operation was aborted due to timeout". The
+  // post often DID get created server-side — previous classifier treated
+  // this as a DEFINITE failure and skipped recoverVideoPost, marking the
+  // publication `failed` while the post was live on TikTok.
+  const bufferTimeoutPayload = JSON.stringify([
+    {
+      message: 'The operation was aborted due to timeout',
+      path: ['createPost'],
+    },
+  ]);
+  let recoverCalled = false;
+  const result = await publishBufferVideo({
+    publication,
+    videoRow: { id: 'video-1' },
+    target,
+    projectRoot: '/workspace',
+    asOf: '2027-01-02T12:00:00.000Z',
+    statImpl: async () => ({ size: 6_638_795 }),
+    hashFileImpl: async () => 'a'.repeat(64),
+    stagingClient: {
+      async stageFile() {
+        return {
+          objectPath: 'buffer/publication-target-buffer/random.mp4',
+          publicUrl: 'https://project.supabase.co/video.mp4',
+          sizeBytes: 6_638_795,
+        };
+      },
+      async removeObject() {},
+    },
+    bufferClient: {
+      async createVideoPost() {
+        throw new BufferPublicationApiError(
+          `Buffer API request failed (200): ${bufferTimeoutPayload}`,
+          { status: 200, payload: { errors: [{ message: 'The operation was aborted due to timeout', path: ['createPost'] }] } },
+        );
+      },
+      async recoverVideoPost() {
+        recoverCalled = true;
+        return {
+          id: 'buffer-post-recovered-1',
+          status: 'sent',
+          externalLink: 'https://www.tiktok.com/@pokequizz7/video/recovered',
+          sentAt: '2027-01-02T12:00:30.000Z',
+          createdAt: '2027-01-02T12:00:00.000Z',
+        };
+      },
+    },
+  });
+
+  assert.equal(recoverCalled, true, 'classifier must let timeout fall through to recoverVideoPost');
+  assert.equal(result.status, 'published');
+  assert.equal(result.externalId, 'buffer-post-recovered-1');
+  assert.equal(result.recovered, true);
+});
+
+test('publishBufferVideo still rejects a genuine Buffer API failure as definite', async () => {
+  // Guardrail: the transport-timeout carve-out must NOT relax classification
+  // for other Buffer errors (auth, validation, mutation errors). Those stay
+  // DEFINITE and re-throw immediately without touching recoverVideoPost.
+  let recoverCalled = false;
+  await assert.rejects(
+    () => publishBufferVideo({
+      publication,
+      videoRow: { id: 'video-1' },
+      target,
+      projectRoot: '/workspace',
+      asOf: '2027-01-02T12:00:00.000Z',
+      statImpl: async () => ({ size: 6_638_795 }),
+      hashFileImpl: async () => 'a'.repeat(64),
+      stagingClient: {
+        async stageFile() {
+          return {
+            objectPath: 'buffer/publication-target-buffer/random.mp4',
+            publicUrl: 'https://project.supabase.co/video.mp4',
+            sizeBytes: 6_638_795,
+          };
+        },
+      },
+      bufferClient: {
+        async createVideoPost() {
+          throw new BufferPublicationApiError(
+            'Buffer API request failed (401): {"errors":[{"message":"Unauthorized"}]}',
+            { status: 401, payload: { errors: [{ message: 'Unauthorized' }] } },
+          );
+        },
+        async recoverVideoPost() { recoverCalled = true; return null; },
+      },
+    }),
+    BufferPublicationApiError,
+  );
+  assert.equal(recoverCalled, false, 'non-timeout API errors must NOT reach recoverVideoPost');
 });
 
 test('fetchBufferPublicationStatus removes staging only after Buffer reports sent', async () => {

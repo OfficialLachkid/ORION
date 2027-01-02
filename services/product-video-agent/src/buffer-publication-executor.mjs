@@ -60,8 +60,49 @@ function mapBufferStatus(status) {
   return 'publishing';
 }
 
+// Transport-layer abort / timeout phrases that can show up WRAPPED inside
+// a BufferPublicationApiError — either in its message or in a GraphQL
+// errors[].message Buffer returned with HTTP 200. These indicate the
+// CLIENT lost its round-trip, NOT that the createPost mutation failed
+// server-side. When this is what happened we must treat the outcome as
+// uncertain and fall through to recoverVideoPost (which does a Buffer
+// lookup by staged video URL) instead of marking the publication
+// `failed` — in practice the post often did get created and is already
+// live on TikTok.
+//
+// Real example (2026-12-22 → 2027-01-02, multiple rows):
+//   Buffer API request failed (200): [{"message":"The operation was aborted due to timeout","path":["createPost"],…}]
+const TRANSPORT_TIMEOUT_MESSAGE_PATTERNS = Object.freeze([
+  /\baborted\b.{0,40}\btimeout\b/iu,
+  /\btimeout\b.{0,40}\baborted\b/iu,
+  /\boperation\b.{0,40}\btimed? ?out\b/iu,
+  /\btimed out\b/iu,
+  /\bETIMEDOUT\b/u,
+  /\bECONNRESET\b/u,
+  /\bECONNREFUSED\b/u,
+  /\bENETUNREACH\b/u,
+  /\bsocket hang up\b/iu,
+  /\bfetch failed\b/iu,
+]);
+
+function matchesTransportTimeout(text) {
+  const haystack = String(text || '');
+  if (!haystack) return false;
+  return TRANSPORT_TIMEOUT_MESSAGE_PATTERNS.some((pattern) => pattern.test(haystack));
+}
+
 function isDefiniteBufferApiError(error) {
-  return error instanceof BufferPublicationApiError;
+  if (!(error instanceof BufferPublicationApiError)) return false;
+  // A transport-level timeout wrapped inside BufferPublicationApiError is
+  // not a definite failure. Check the top-level message first.
+  if (matchesTransportTimeout(error?.message)) return false;
+  // Then check Buffer's own GraphQL errors array — "The operation was
+  // aborted due to timeout" lives there on HTTP 200 + errors payloads.
+  const graphqlErrors = Array.isArray(error?.payload?.errors) ? error.payload.errors : [];
+  for (const entry of graphqlErrors) {
+    if (matchesTransportTimeout(entry?.message)) return false;
+  }
+  return true;
 }
 
 function getRecoveryWindow(asOf) {
