@@ -218,6 +218,147 @@ export async function deliverPublicationFailureAlerts({
   return { publications: updatedPublications, results };
 }
 
+// True when a publication previously had a failure alert delivered to
+// Discord but the publication has since reached a terminal success state
+// (workflow_state `published`) and nobody has posted the "resolved"
+// follow-up yet. Real case this guards: an IG session-expired alert fires,
+// the next retry/reslot succeeds, but the Discord embed still reads
+// "publication needs attention" a day later.
+function isPendingPublicationFailureAlertResolution(publication = {}) {
+  const metadata = lifecycleMetadata(publication);
+  if (normalizeText(publication.status).toLowerCase() !== 'published') return false;
+  if (metadata.publication_failure_alert_status !== 'sent') return false;
+  if (metadata.publication_failure_alert_resolved_at) return false;
+  return Boolean(normalizeText(metadata.publication_failure_alert_channel_id));
+}
+
+export function buildPublicationFailureAlertResolvedPayload(publication = {}) {
+  const metadata = lifecycleMetadata(publication);
+  const platform = platformLabel(publication.platform);
+  const publicUrl = normalizeText(publication.public_url);
+  const originalReason = normalizeText(metadata.publication_failure_alert_reason);
+  const originalError = normalizeText(metadata.publication_failure_alert_error);
+  const fields = [
+    { name: 'Platform', value: platform, inline: true },
+    { name: 'Account', value: publicationAccount(publication), inline: true },
+    { name: 'State', value: 'published', inline: true },
+    ...(publication.title
+      ? [{ name: 'Video', value: normalizeText(publication.title), inline: false }]
+      : []),
+    ...(originalReason
+      ? [{ name: 'Earlier alert reason', value: originalReason, inline: false }]
+      : []),
+    ...(originalError
+      ? [{ name: 'Earlier error', value: originalError.slice(0, 500), inline: false }]
+      : []),
+    { name: 'Publication', value: normalizeText(publication.id) || 'Unknown', inline: false },
+    ...(publication.external_id
+      ? [{ name: 'Remote ID', value: normalizeText(publication.external_id), inline: false }]
+      : []),
+    ...(publicUrl
+      ? [{ name: 'Post', value: `[Open post](${publicUrl})`, inline: false }]
+      : []),
+  ];
+  return buildNoticeDiscordPayload({
+    title: `${platform} publication recovered`,
+    description: 'The publication that previously needed attention has reached the published state. No further action required.',
+    color: EMBED_COLORS.success,
+    fields,
+    footerText: 'O.R.I.O.N. multi-platform publication alert',
+    allowedMentions: { parse: [] },
+  });
+}
+
+// Posts a "publication recovered" follow-up to the same Discord channel
+// the original failure alert went to, and marks the alert metadata
+// resolved so this doesn't re-fire on later runs. Idempotent: publications
+// already carrying `publication_failure_alert_resolved_at` are skipped.
+// A failure to post to Discord is non-fatal — metadata update is retried
+// with `resolved_at` left empty so the next run tries again.
+export async function deliverPublicationFailureAlertResolutions({
+  store,
+  publications = [],
+  runtimeConfig = {},
+  asOf = new Date().toISOString(),
+  dryRun = false,
+  sendDiscordMessage = sendDiscordChannelMessage,
+}) {
+  if (!store?.updatePublication) {
+    throw new Error('Publication failure alert resolution requires publication update support.');
+  }
+  const updatedPublications = [];
+  const results = [];
+
+  for (const publication of publications) {
+    if (!isPendingPublicationFailureAlertResolution(publication)) {
+      updatedPublications.push(publication);
+      continue;
+    }
+    const metadata = lifecycleMetadata(publication);
+    const channelId = normalizeText(metadata.publication_failure_alert_channel_id);
+
+    if (dryRun) {
+      updatedPublications.push(publication);
+      results.push(alertResult(publication, 'publication_failure_alert_resolution_due', {
+        reason: channelId ? 'alert_resolution_pending' : 'alerts_channel_missing',
+      }));
+      continue;
+    }
+
+    let delivery;
+    try {
+      delivery = channelId
+        ? await sendDiscordMessage(
+          runtimeConfig,
+          channelId,
+          buildPublicationFailureAlertResolvedPayload(publication),
+          { explicit: true },
+        )
+        : { posted: false, reason: 'alerts_channel_missing' };
+    } catch (error) {
+      delivery = {
+        posted: false,
+        reason: 'discord_exception',
+        error: error.message || String(error),
+      };
+    }
+
+    const posted = delivery?.posted === true;
+    const alertError = posted
+      ? ''
+      : normalizeText(delivery?.error || delivery?.reason || 'discord_delivery_failed');
+    const updated = await store.updatePublication(publication.id, {
+      metadata: {
+        ...metadata,
+        publication_failure_alert_required: false,
+        ...(posted
+          ? {
+            publication_failure_alert_resolved_at: asOf,
+            publication_failure_alert_resolved_message_id: delivery.messageId || '',
+            publication_failure_alert_resolution_delivery_error: '',
+          }
+          : {
+            publication_failure_alert_resolution_last_attempt_at: asOf,
+            publication_failure_alert_resolution_delivery_error: alertError,
+          }),
+      },
+    }, {
+      currentPublication: publication,
+      returnRepresentation: false,
+      queryClass: 'social_publication_failure_alert_resolution_update',
+    }) || publication;
+    updatedPublications.push(updated);
+    results.push(alertResult(updated, posted
+      ? 'publication_failure_alert_resolved'
+      : 'publication_failure_alert_resolution_pending', {
+      reason: posted ? 'recovery_reported' : alertError,
+      message_id: delivery?.messageId || '',
+    }));
+  }
+
+  return { publications: updatedPublications, results };
+}
+
 export async function persistAndDeliverPublicationFailureAlert({
   store,
   publication,

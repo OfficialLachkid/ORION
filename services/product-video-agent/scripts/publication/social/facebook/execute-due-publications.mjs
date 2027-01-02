@@ -17,6 +17,7 @@ import {
 } from '../../../../src/facebook-publication-executor.mjs';
 import { FacebookPublicationValidationError } from '../../../../src/facebook-publication.mjs';
 import {
+  deliverPublicationFailureAlertResolutions,
   deliverPublicationFailureAlerts,
   deliverSocialPublicationLifecycleAlerts,
   persistAndDeliverPublicationFailureAlert,
@@ -161,6 +162,8 @@ export async function executeDueFacebookPublications(options = {}, dependencies 
     || deliverSocialPublicationLifecycleAlerts;
   const deliverFailureAlerts = dependencies.deliverPublicationFailureAlerts
     || deliverPublicationFailureAlerts;
+  const deliverFailureAlertResolutionsImpl = dependencies.deliverPublicationFailureAlertResolutions
+    || deliverPublicationFailureAlertResolutions;
   const fetched = await loadSocialPublicationCandidates({
     store,
     platform: FACEBOOK_REEL_PLATFORM,
@@ -204,8 +207,20 @@ export async function executeDueFacebookPublications(options = {}, dependencies 
       ? { sendDiscordMessage: dependencies.sendDiscordMessage }
       : {}),
   });
+  // Resolve lingering failure-alert embeds for candidates that already
+  // reached `published` on a previous run (idempotent no-op otherwise).
+  const failureAlertResolutions = await deliverFailureAlertResolutionsImpl({
+    store,
+    publications: alerts.publications,
+    runtimeConfig,
+    asOf,
+    dryRun,
+    ...(dependencies.sendDiscordMessage
+      ? { sendDiscordMessage: dependencies.sendDiscordMessage }
+      : {}),
+  });
   const dueCandidates = limitSocialItems(
-    alerts.publications
+    failureAlertResolutions.publications
       .map((publication) => ({
         publication,
         dueAction: publishNow
@@ -221,7 +236,12 @@ export async function executeDueFacebookPublications(options = {}, dependencies 
     publication: await hydratePublication(store, publication),
     dueAction,
   })));
-  const results = [...lifecycle.results, ...failureAlerts.results, ...alerts.results];
+  const results = [
+    ...lifecycle.results,
+    ...failureAlerts.results,
+    ...alerts.results,
+    ...failureAlertResolutions.results,
+  ];
 
   for (const { publication, dueAction } of due) {
     if (dryRun) {
