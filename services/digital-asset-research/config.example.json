@@ -35,7 +35,7 @@
     "provider": "ollama",
     "endpoint": "http://127.0.0.1:11434",
     "model": "llama3.1:8b",
-    "timeout_ms": 180000
+    "timeout_ms": 300000
   },
   "discord": {
     "category_name": "DIGITAL ASSETS",
