@@ -23,6 +23,7 @@ import {
   syncInstagramAutoCommentState,
 } from '../../../../src/instagram-auto-comments.mjs';
 import {
+  deliverPublicationFailureAlertResolutions,
   deliverPublicationFailureAlerts,
   deliverSocialPublicationLifecycleAlerts,
   persistAndDeliverPublicationFailureAlert,
@@ -204,6 +205,8 @@ export async function executeDueInstagramPublications(options = {}, dependencies
     || deliverSocialPublicationLifecycleAlerts;
   const deliverFailureAlerts = dependencies.deliverPublicationFailureAlerts
     || deliverPublicationFailureAlerts;
+  const deliverFailureAlertResolutionsImpl = dependencies.deliverPublicationFailureAlertResolutions
+    || deliverPublicationFailureAlertResolutions;
   const commentingEnabled = normalizeBoolean(runtimeConfig.env?.INSTAGRAM_COMMENTING_ENABLED);
   const channelsPath = getStringOption(
     options,
@@ -263,8 +266,20 @@ export async function executeDueInstagramPublications(options = {}, dependencies
       ? { sendDiscordMessage: dependencies.sendDiscordMessage }
       : {}),
   });
+  // Resolve lingering failure-alert embeds for candidates that already
+  // reached `published` on a previous run (idempotent no-op otherwise).
+  const failureAlertResolutions = await deliverFailureAlertResolutionsImpl({
+    store,
+    publications: alerts.publications,
+    runtimeConfig,
+    asOf,
+    dryRun,
+    ...(dependencies.sendDiscordMessage
+      ? { sendDiscordMessage: dependencies.sendDiscordMessage }
+      : {}),
+  });
   const dueCandidates = withLimit(
-    alerts.publications
+    failureAlertResolutions.publications
       .map((publication) => ({
         publication,
         dueAction: resolveInstagramDueAction(publication, asOf, maxLatenessHours),
@@ -276,7 +291,12 @@ export async function executeDueInstagramPublications(options = {}, dependencies
     publication: await hydratePublication(store, publication),
     dueAction,
   })));
-  const results = [...lifecycle.results, ...failureAlerts.results, ...alerts.results];
+  const results = [
+    ...lifecycle.results,
+    ...failureAlerts.results,
+    ...alerts.results,
+    ...failureAlertResolutions.results,
+  ];
 
   const runAutoComment = async (publication) => {
     if (!commentingEnabled) {

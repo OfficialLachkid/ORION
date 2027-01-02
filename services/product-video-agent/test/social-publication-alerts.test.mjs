@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildPublicationFailureAlertMetadata,
   buildPublicationFailureAlertPayload,
+  buildPublicationFailureAlertResolvedPayload,
   buildSocialPublicationLifecycleAlertPayload,
+  deliverPublicationFailureAlertResolutions,
   deliverPublicationFailureAlerts,
   deliverSocialPublicationLifecycleAlerts,
   resolveSocialPublicationLifecycleAction,
@@ -288,4 +290,134 @@ test('manual lifecycle resolution rejects unsupported outcomes', async () => {
     }),
     /must be one of/u,
   );
+});
+
+// ── Failure-alert resolution when a publication later publishes ─────────
+
+function buildResolvedCandidate(overrides = {}) {
+  return {
+    id: 'publication-resolved-ig-1',
+    video_id: 'video-2',
+    platform: 'instagram_reels',
+    account_key: 'trivamon-instagram',
+    status: 'published',
+    external_id: 'instagram-media-42',
+    public_url: 'https://www.instagram.com/reel/abc123/',
+    title: 'Sample Reel',
+    metadata: {
+      workflow_state: 'published',
+      publication_failure_alert_status: 'sent',
+      publication_failure_alert_fingerprint: 'fingerprint-1',
+      publication_failure_alert_action: 'instagram_publish_failed',
+      publication_failure_alert_reason: 'instagram_graph_api_error',
+      publication_failure_alert_error: 'Session has expired on ...',
+      publication_failure_alert_channel_id: 'channel-alerts-1',
+      publication_failure_alerted_at: '2027-01-01T17:00:00.000Z',
+    },
+    ...overrides,
+  };
+}
+
+test('deliverPublicationFailureAlertResolutions posts a recovery embed and marks metadata resolved', async () => {
+  const sent = [];
+  const patched = [];
+  const store = {
+    async updatePublication(id, patch) {
+      patched.push({ id, patch });
+      return { id, metadata: patch.metadata };
+    },
+  };
+  const { publications, results } = await deliverPublicationFailureAlertResolutions({
+    store,
+    publications: [buildResolvedCandidate()],
+    runtimeConfig: {},
+    asOf: '2027-01-02T12:00:00.000Z',
+    sendDiscordMessage: async (_config, channelId, payload) => {
+      sent.push({ channelId, payload });
+      return { posted: true, channelId, messageId: 'recovered-msg-1' };
+    },
+  });
+
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].channelId, 'channel-alerts-1', 'must post to the same channel the original alert went to');
+  assert.match(sent[0].payload.embeds[0].title, /Instagram publication recovered/u);
+  assert.match(sent[0].payload.embeds[0].description, /reached the published state/iu);
+
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].patch.metadata.publication_failure_alert_resolved_at, '2027-01-02T12:00:00.000Z');
+  assert.equal(patched[0].patch.metadata.publication_failure_alert_resolved_message_id, 'recovered-msg-1');
+  assert.equal(patched[0].patch.metadata.publication_failure_alert_required, false);
+
+  assert.equal(results[0].action, 'publication_failure_alert_resolved');
+  assert.equal(publications[0].metadata.publication_failure_alert_resolved_at, '2027-01-02T12:00:00.000Z');
+});
+
+test('deliverPublicationFailureAlertResolutions is idempotent — skips publications already marked resolved', async () => {
+  const sent = [];
+  let patchCount = 0;
+  const store = {
+    async updatePublication() { patchCount += 1; return null; },
+  };
+  await deliverPublicationFailureAlertResolutions({
+    store,
+    publications: [
+      buildResolvedCandidate({
+        metadata: {
+          ...buildResolvedCandidate().metadata,
+          publication_failure_alert_resolved_at: '2027-01-01T23:45:00.000Z',
+          publication_failure_alert_resolved_message_id: 'already-resolved-1',
+        },
+      }),
+    ],
+    sendDiscordMessage: async (_config, channelId, payload) => {
+      sent.push({ channelId, payload });
+      return { posted: true, messageId: 'should-not-fire' };
+    },
+  });
+  assert.equal(sent.length, 0, 'no Discord post for already-resolved alert');
+  assert.equal(patchCount, 0, 'no DB write for already-resolved alert');
+});
+
+test('deliverPublicationFailureAlertResolutions leaves a publication alone when it is not yet published', async () => {
+  const sent = [];
+  let patchCount = 0;
+  const store = { async updatePublication() { patchCount += 1; return null; } };
+  await deliverPublicationFailureAlertResolutions({
+    store,
+    publications: [
+      buildResolvedCandidate({ status: 'publishing' }),
+      buildResolvedCandidate({ status: 'failed' }),
+    ],
+    sendDiscordMessage: async (_config, channelId, payload) => {
+      sent.push({ channelId, payload });
+      return { posted: true, messageId: 'should-not-fire' };
+    },
+  });
+  assert.equal(sent.length, 0, 'only terminal published state triggers the resolve path');
+  assert.equal(patchCount, 0);
+});
+
+test('deliverPublicationFailureAlertResolutions marks retry-due when Discord delivery fails', async () => {
+  const patched = [];
+  const store = {
+    async updatePublication(id, patch) { patched.push(patch.metadata); return null; },
+  };
+  await deliverPublicationFailureAlertResolutions({
+    store,
+    publications: [buildResolvedCandidate()],
+    asOf: '2027-01-02T12:00:00.000Z',
+    sendDiscordMessage: async () => ({ posted: false, reason: 'discord_delivery_failed' }),
+  });
+  assert.equal(patched.length, 1);
+  assert.equal(patched[0].publication_failure_alert_resolved_at, undefined, 'resolved_at stays empty so we retry next run');
+  assert.equal(patched[0].publication_failure_alert_resolution_delivery_error, 'discord_delivery_failed');
+  assert.equal(patched[0].publication_failure_alert_required, false);
+});
+
+test('buildPublicationFailureAlertResolvedPayload includes the original reason for auditability', () => {
+  const payload = buildPublicationFailureAlertResolvedPayload(buildResolvedCandidate());
+  const fields = payload.embeds[0].fields;
+  assert.ok(fields.some((f) => f.name === 'Earlier alert reason' && f.value === 'instagram_graph_api_error'));
+  assert.ok(fields.some((f) => f.name === 'Earlier error' && f.value.startsWith('Session has expired')));
+  assert.ok(fields.some((f) => f.name === 'Post' && f.value.includes('Open post')));
 });

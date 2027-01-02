@@ -40,6 +40,7 @@ import {
   loadSocialPublicationCandidates,
 } from '../../../../src/social-publication-runtime.mjs';
 import {
+  deliverPublicationFailureAlertResolutions,
   deliverPublicationFailureAlerts,
   deliverSocialPublicationLifecycleAlerts,
   persistAndDeliverPublicationFailureAlert,
@@ -329,6 +330,8 @@ export async function executeDueSocialPublications(options = {}, dependencies = 
     dependencies.fetchBufferPublicationStatus || fetchBufferPublicationStatus;
   const deliverFailureAlertsImpl = dependencies.deliverPublicationFailureAlerts
     || deliverPublicationFailureAlerts;
+  const deliverFailureAlertResolutionsImpl = dependencies.deliverPublicationFailureAlertResolutions
+    || deliverPublicationFailureAlertResolutions;
   const deliverLifecycleAlertsImpl = dependencies.deliverSocialPublicationLifecycleAlerts
     || deliverSocialPublicationLifecycleAlerts;
   const fetchedPublications = await loadSocialPublicationCandidates({
@@ -374,7 +377,21 @@ export async function executeDueSocialPublications(options = {}, dependencies = 
       ? { sendDiscordMessage: dependencies.sendDiscordMessage }
       : {}),
   });
-  const publications = lifecycleAlerts.publications;
+  // Resolve lingering failure-alert embeds for candidates that already
+  // reached `published` on a previous run. Cheap and idempotent — the
+  // resolver short-circuits on everything that isn't published + alerted
+  // + not-yet-resolved, so this is a no-op for the happy path.
+  const failureAlertResolutions = await deliverFailureAlertResolutionsImpl({
+    store,
+    publications: lifecycleAlerts.publications,
+    runtimeConfig,
+    asOf,
+    dryRun,
+    ...(dependencies.sendDiscordMessage
+      ? { sendDiscordMessage: dependencies.sendDiscordMessage }
+      : {}),
+  });
+  const publications = failureAlertResolutions.publications;
   const dueCandidates = withLimit(
     publications
       .map((publication) => ({
@@ -392,6 +409,7 @@ export async function executeDueSocialPublications(options = {}, dependencies = 
     ...lifecycleReconciliation.results,
     ...failureAlerts.results,
     ...lifecycleAlerts.results,
+    ...failureAlertResolutions.results,
   ];
 
   for (const { publication, dueAction } of duePublications) {
