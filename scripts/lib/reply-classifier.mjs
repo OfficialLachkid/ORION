@@ -73,6 +73,16 @@ const OPT_OUT_MARKERS_HIGH = Object.freeze([
   'geen contact meer',
   'stuur geen mails',
   'stop met mailen',
+  // Additional Dutch phrasings we saw miss in real replies (2027-01-02):
+  //   - "Stuur mij geen verdere berichten" — "stuur mij geen" +
+  //     "stuur geen berichten" both cover variants.
+  //   - Recipients sometimes phrase it as a consent statement
+  //     ("Ik heb geen toestemming gegeven voor commerciële e-mails");
+  //     that's an unambiguous HARD opt-out, not a soft no.
+  'stuur mij geen',
+  'stuur geen berichten',
+  'geen toestemming voor commerciele',
+  'geen toestemming voor commerciële',
   // English
   'unsubscribe',
   'remove me',
@@ -84,10 +94,16 @@ const OPT_OUT_MARKERS_HIGH = Object.freeze([
 ]);
 
 const OPT_OUT_MARKERS_LOW = Object.freeze([
-  // Dutch — "not interested" style; often a soft no, sometimes a hard no
+  // Dutch — "not interested" style; often a soft no, sometimes a hard no.
+  // Known typos are listed alongside the canonical spelling so a dropped 'e'
+  // (real reply 2027-01-01: "Geen intresse") still routes to the
+  // soft-opt-out review path.
   'geen interesse',
+  'geen intresse',
   'niet geinteresseerd',
   'niet geïnteresseerd',
+  'niet intresseerd',
+  'niet geintresseerd',
   'geen behoefte',
   'geen belangstelling',
   'niet nodig',

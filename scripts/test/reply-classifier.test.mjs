@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyThreadReply, detectOptOutInText, extractGmailMessageBodyText } from '../lib/reply-classifier.mjs';
 
-const OURS = 'vbjtechservices@gmail.com';
+const OURS = 'sender@example.com';
 
 // Encode plain text as base64url the way Gmail returns it in message parts.
 function b64url(text) {
@@ -159,4 +159,59 @@ test('extractGmailMessageBodyText handles nested multipart parts', () => {
     },
   };
   assert.ok(extractGmailMessageBodyText(nested).includes('afmelden aub'));
+});
+
+// ── Regression tests: phrasings that slipped past the detector in real mail ──
+
+test('detectOptOutInText catches "Stuur mij geen verdere berichten" as HIGH (real miss 2027-01-02)', () => {
+  const r = detectOptOutInText('Ik heb geen toestemming gegeven voor commerciële e-mails. Stuur mij geen verdere berichten');
+  assert.equal(r.level, 'high');
+  // Both signals are in the body; either match is enough to route to opt_out.
+  assert.ok(
+    r.matched.some((m) => m.startsWith('stuur mij geen') || m.startsWith('geen toestemming voor commerci')),
+    `expected one of the new markers, got ${JSON.stringify(r.matched)}`,
+  );
+});
+
+test('detectOptOutInText catches the consent-withheld phrasing on its own', () => {
+  const r = detectOptOutInText('Wij geven geen toestemming voor commerciele e-mails.');
+  assert.equal(r.level, 'high');
+  assert.ok(r.matched.includes('geen toestemming voor commerciele'));
+});
+
+test('detectOptOutInText catches "stuur geen berichten" (and its "…meer" variant) as HIGH', () => {
+  assert.equal(detectOptOutInText('stuur geen berichten meer, svp.').level, 'high');
+  assert.equal(detectOptOutInText('Stuur mij geen berichten over uw diensten.').level, 'high');
+});
+
+test('detectOptOutInText catches the "geen intresse" typo as LOW (real miss 2027-01-01)', () => {
+  const r = detectOptOutInText('Geen intresse');
+  assert.equal(r.level, 'low', 'typo must still route to operator review');
+  assert.ok(r.matched.includes('geen intresse'));
+});
+
+test('detectOptOutInText catches the "niet intresseerd" typo as LOW', () => {
+  const r = detectOptOutInText('Wij zijn op dit moment niet intresseerd, bedankt.');
+  assert.equal(r.level, 'low');
+  assert.ok(r.matched.includes('niet intresseerd'));
+});
+
+test('classifyThreadReply flips to opt_out for the consent-refusal phrasing', () => {
+  const thread = [
+    msg(OURS, 'over uw website'),
+    msg('info@example.nl', 'RE: over uw website', [], 'Ik heb geen toestemming gegeven voor commerciële e-mails. Stuur mij geen verdere berichten'),
+  ];
+  const r = classifyThreadReply(thread, OURS);
+  assert.equal(r.kind, 'opt_out');
+  assert.equal(r.optOut.level, 'high');
+});
+
+test('classifyThreadReply keeps soft-opt-out routing for the typo form', () => {
+  const thread = [
+    msg(OURS, 'over uw website'),
+    msg('info@example.nl', 'Re: over uw website', [], 'Geen intresse\n\nOp ma 30 dec 2026 ...'),
+  ];
+  const r = classifyThreadReply(thread, OURS);
+  assert.equal(r.kind, 'reply', 'typo stays in soft-opt-out path (operator decides)');
+  assert.equal(r.optOut?.level, 'low');
 });
